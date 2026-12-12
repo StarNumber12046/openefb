@@ -1,5 +1,6 @@
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -14,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 use tracing::warn;
 
-use super::AppState;
+use super::{app_archive::ArchiveLookup, AppState};
 
 const ACCEPT_RANGES: HeaderName = HeaderName::from_static("accept-ranges");
 const CACHE_MODE: HeaderName = HeaderName::from_static("x-efbx-cache-mode");
@@ -26,6 +27,7 @@ enum CachePolicy {
     Dynamic,
     Index,
     StaticImage,
+    AppAsset,
     Static,
 }
 
@@ -69,6 +71,21 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
     } else {
         segments
     };
+
+    if file_segments.len() >= 2 {
+        let app_name = &file_segments[0];
+        let virtual_path = file_segments[1..].join("/");
+        match state.archives.lookup(app_name, &virtual_path).await {
+            Ok(ArchiveLookup::Found(bytes)) => {
+                return serve_archive_entry(bytes, &virtual_path, method, request.headers()).await;
+            }
+            Ok(ArchiveLookup::Missing) => {}
+            Err(error) => {
+                warn!(%error, app = %app_name, "failed to load an encrypted application archive");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        }
+    }
 
     let path = match resolve_file(frontend_root, &file_segments).await {
         Ok(ResolveOutcome::File(path)) => path,
@@ -175,7 +192,75 @@ async fn serve_file(
                 .expect("a valid content range"),
         );
     }
-    apply_cache_headers(response_headers, cache_policy(request_path));
+    apply_cache_headers(response_headers, cache_policy(request_path, false));
+
+    response
+}
+
+async fn serve_archive_entry(
+    bytes: Arc<Vec<u8>>,
+    request_path: &str,
+    method: Method,
+    headers: &HeaderMap,
+) -> Response {
+    let length = bytes.len() as u64;
+    let byte_range = parse_byte_range(headers.get(RANGE), length);
+
+    let (status, start, response_length) = match byte_range {
+        ByteRange::Full => (StatusCode::OK, 0, length),
+        ByteRange::Partial { start, end } => (
+            StatusCode::PARTIAL_CONTENT,
+            start,
+            end.saturating_sub(start).saturating_add(1),
+        ),
+        ByteRange::Invalid => {
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+            response.headers_mut().insert(
+                CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes */{length}")).unwrap(),
+            );
+            response
+                .headers_mut()
+                .insert(CONTENT_LENGTH, HeaderValue::from_static("0"));
+            response
+                .headers_mut()
+                .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            return response;
+        }
+    };
+
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        let start = usize::try_from(start).expect("a valid archive range start");
+        let end = start
+            .checked_add(usize::try_from(response_length).expect("a valid archive range length"))
+            .expect("a valid archive range end");
+        Body::from(bytes[start..end].to_vec())
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+
+    let response_headers = response.headers_mut();
+    let mut content_type = content_type(request_path, false);
+    if content_type == "text/html" {
+        content_type = "text/html; charset=utf-8";
+    }
+    response_headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response_headers.insert(
+        CONTENT_LENGTH,
+        HeaderValue::from_str(&response_length.to_string()).expect("a valid content length"),
+    );
+    response_headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let ByteRange::Partial { start, end } = byte_range {
+        response_headers.insert(
+            CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {start}-{end}/{length}"))
+                .expect("a valid content range"),
+        );
+    }
+    apply_cache_headers(response_headers, cache_policy(request_path, true));
 
     response
 }
@@ -331,7 +416,7 @@ fn parse_byte_range(header: Option<&HeaderValue>, length: u64) -> ByteRange {
     ByteRange::Partial { start, end }
 }
 
-fn cache_policy(request_path: &str) -> CachePolicy {
+fn cache_policy(request_path: &str, app_asset: bool) -> CachePolicy {
     let clean_path = request_path
         .split(['?', '#'])
         .next()
@@ -346,6 +431,8 @@ fn cache_policy(request_path: &str) -> CachePolicy {
         CachePolicy::Index
     } else if clean_path.starts_with("img/") {
         CachePolicy::StaticImage
+    } else if app_asset {
+        CachePolicy::AppAsset
     } else {
         CachePolicy::Static
     }
@@ -380,6 +467,13 @@ fn apply_cache_headers(headers: &mut HeaderMap, policy: CachePolicy) {
                 HeaderValue::from_static("public, max-age=86400"),
             );
             headers.insert(CACHE_MODE, HeaderValue::from_static("static-image-24h"));
+        }
+        CachePolicy::AppAsset => {
+            headers.insert(
+                CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400"),
+            );
+            headers.insert(CACHE_MODE, HeaderValue::from_static("app-asset-24h"));
         }
         CachePolicy::Static => {
             headers.insert(

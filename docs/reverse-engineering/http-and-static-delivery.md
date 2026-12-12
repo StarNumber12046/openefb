@@ -63,8 +63,11 @@ There is one important precedence detail: shell HTML that reaches
 `SetStaticCacheHeaders`. That prepared response uses
 `no-store, no-cache, must-revalidate, max-age=0`, `Pragma: no-cache`,
 `Expires: 0`, `Referrer-Policy: same-origin`, and the `EFBX-Resources` cookie;
-it does not add `X-efbX-Cache-Mode`. The Rust disk-only slice currently applies
-the table directly until HTML bootstrap injection is ported.
+it does not add `X-efbX-Cache-Mode`. Archived HTML first receives the normal
+static cache classification and then has its cache-control, pragma, and
+expiry headers replaced by `PrepareHtmlResponse`, so its
+`X-efbX-Cache-Mode` value remains present. The Rust disk-only slice currently
+applies the table directly until HTML bootstrap injection is ported.
 
 Disk files and archived entries support a single HTTP byte range. A valid range returns `206` with `Content-Range`; an invalid range returns `416` with `Content-Range: bytes */<length>`.
 
@@ -96,14 +99,30 @@ The disk-backed delivery layer is implemented in
 - maps `/` and `/index.html` to the shell `index.html`, while
   `/index_login.html` remains an independently served disk file.
 
+The encrypted archive layer is implemented in
+`crates/openefb-server/src/app_archive.rs`. It:
+
+- accepts a 16-, 24-, or 32-byte key after Base64 decoding and rejects other
+  key sizes,
+- decrypts with AES-CBC, an all-zero IV, and PKCS7 padding,
+- parses the plaintext as a ZIP archive and normalizes entry names to
+  case-insensitive, forward-slash paths,
+- caches the decrypted archive and decoded entry bytes per application,
+- discards decoded archives when the session key changes,
+- evicts application archives after 60 seconds without access,
+- gives archive entries precedence over same-named disk files, and
+- leaves the disk file as the fallback when an archive or entry is absent.
+
 The shell discovers the frontend in this order:
 
 1. `OPENEFB_FRONTEND_ROOT`,
 2. an `efbFiles` directory beside the executable,
 3. `%ProgramFiles%\efbX\efbFiles` (and the `ProgramW6432` variant).
 
-Encrypted archive lookup takes precedence over the disk fallback for an
-application path once the authenticated AES key is available.
+The authenticated validation response currently supplies a 32-byte AES key.
+The Rust implementation was also verified against the installed encrypted
+`js/app.bin`: it decoded and served the installed `common.js` entry without
+placing the key or proprietary archive contents in this repository.
 
 ## Porting consequences
 

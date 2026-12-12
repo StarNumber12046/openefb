@@ -16,16 +16,16 @@ model.
   mutex behavior,
 - `crates/openefb-server` — Axum connector on TCP port `35810`, health/status
   endpoints, safe static-file delivery with the original MIME/cache/range
-  behavior, structured logging, and graceful shutdown,
+  behavior, and AES-CBC/PKCS7 encrypted `app.bin` archive delivery,
 - `crates/openefb-shell` — GPUI desktop shell with a persistent WebView2 child,
   original browser arguments, the `efbX-WebView` user-agent marker, resize
   handling, and explicit disposal before the parent HWND is destroyed.
 
-The desktop WebView and the disk-backed static delivery layer are working. The
-shell discovers the installed `efbFiles` tree (or uses
-`OPENEFB_FRONTEND_ROOT`) without committing proprietary frontend payloads.
-Decrypting and serving the installed `app.bin` modules remains the next
-compatibility milestone.
+The desktop WebView, disk-backed static delivery, and encrypted application
+archive layer are working. The shell discovers the installed `efbFiles` tree
+(or uses `OPENEFB_FRONTEND_ROOT`) without committing proprietary frontend
+payloads. The authenticated session supplies the Base64 AES key in memory;
+the key and decrypted assets are not written to the repository or persisted.
 
 ## Development
 
@@ -43,7 +43,7 @@ shell otherwise checks its sibling `efbFiles` directory and then the installed
 
 - `GET /openefb/health`
 - `GET /openefb/status`
-- `GET /` and the frontend's disk-backed static paths
+- `GET /` and the frontend's disk-backed and encrypted static paths
 
 ## Documentation
 

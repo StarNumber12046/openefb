@@ -1,11 +1,15 @@
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use openefb_server::{spawn_server, ServerConfig};
+use zip::{write::SimpleFileOptions, ZipWriter};
 
 static NEXT_TEST_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
@@ -32,6 +36,45 @@ struct TestFrontend {
     root: PathBuf,
 }
 
+fn test_archive_key() -> [u8; 32] {
+    [0x42; 32]
+}
+
+fn test_archive_key_base64() -> String {
+    BASE64.encode(test_archive_key())
+}
+
+fn encrypted_test_archive() -> Vec<u8> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .start_file("common.js", SimpleFileOptions::default())
+        .expect("start common.js");
+    writer
+        .write_all(b"archive-common-js")
+        .expect("write common.js");
+    writer
+        .start_file("Assets/Widget.js", SimpleFileOptions::default())
+        .expect("start widget.js");
+    writer
+        .write_all(b"archive-widget-js")
+        .expect("write widget.js");
+    let archive = writer
+        .finish()
+        .expect("finish the test ZIP archive")
+        .into_inner();
+
+    let key = test_archive_key();
+    let iv = [0_u8; 16];
+    let encryptor = cbc::Encryptor::<aes::Aes256>::new_from_slices(&key, &iv)
+        .expect("valid AES-256 key and IV");
+    let mut buffer = vec![0_u8; archive.len() + 16];
+    buffer[..archive.len()].copy_from_slice(&archive);
+    encryptor
+        .encrypt_padded_mut::<Pkcs7>(&mut buffer, archive.len())
+        .expect("encrypt the test archive")
+        .to_vec()
+}
+
 impl TestFrontend {
     fn create() -> Self {
         let sequence = NEXT_TEST_DIRECTORY.fetch_add(1, Ordering::Relaxed);
@@ -45,12 +88,17 @@ impl TestFrontend {
         ));
         let root = base.join("efbFiles");
         fs::create_dir_all(root.join("img")).expect("create the test frontend root");
+        fs::create_dir_all(root.join("js")).expect("create the test application directory");
         fs::write(root.join("index.html"), "<html>shell</html>").expect("write index.html");
         fs::write(root.join("index_login.html"), "<html>login</html>")
             .expect("write index_login.html");
         fs::write(root.join("site.css"), "body { color: white; }").expect("write site.css");
         fs::write(root.join("asset.txt"), "0123456789").expect("write asset.txt");
         fs::write(root.join("img").join("logo.svg"), "<svg/>").expect("write logo.svg");
+        fs::write(root.join("js").join("common.js"), "disk-common-js")
+            .expect("write the disk application file");
+        fs::write(root.join("js").join("app.bin"), encrypted_test_archive())
+            .expect("write the encrypted application archive");
         fs::write(base.join("secret.txt"), "secret").expect("write a file outside the root");
 
         Self { base, root }
@@ -189,6 +237,75 @@ fn serves_frontend_files_with_the_original_cache_policies() {
     assert_eq!(image.header("content-type"), Some("image/svg+xml"));
     assert_eq!(image.header("cache-control"), Some("public, max-age=86400"));
     assert_eq!(image.header("x-efbx-cache-mode"), Some("static-image-24h"));
+
+    server.shutdown();
+}
+
+#[test]
+fn encrypted_application_archives_override_disk_files_after_authentication() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    let before_authentication = http_get(server.local_addr, "/js/common.js");
+    assert_eq!(before_authentication.status, 200);
+    assert_eq!(before_authentication.body, b"disk-common-js");
+
+    server
+        .set_archive_key_base64(&test_archive_key_base64())
+        .expect("configure the archive key");
+
+    let archived = http_get(server.local_addr, "/js/common.js");
+    assert_eq!(archived.status, 200);
+    assert_eq!(archived.body, b"archive-common-js");
+    assert_eq!(
+        archived.header("content-type"),
+        Some("application/javascript")
+    );
+    assert_eq!(
+        archived.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    assert_eq!(
+        archived.header("x-efbx-cache-mode"),
+        Some("dynamic-asset-no-cache")
+    );
+
+    let case_insensitive = http_get(server.local_addr, "/js/assets/widget.js");
+    assert_eq!(case_insensitive.status, 200);
+    assert_eq!(case_insensitive.body, b"archive-widget-js");
+
+    let partial = http_request(
+        server.local_addr,
+        "GET",
+        "/js/common.js",
+        &[("Range", "bytes=9-13")],
+    );
+    assert_eq!(partial.status, 206);
+    assert_eq!(partial.body, b"ommon");
+    assert_eq!(partial.header("content-range"), Some("bytes 9-13/17"));
+
+    let status = http_get(server.local_addr, "/openefb/status");
+    assert!(String::from_utf8_lossy(&status.body).contains("\"archiveKeyConfigured\":true"));
+
+    server.shutdown();
+}
+
+#[test]
+fn rejects_invalid_archive_session_keys_without_restarting() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    assert!(server.set_archive_key_base64("not base64").is_err());
+    assert!(server
+        .set_archive_key_base64(&BASE64.encode([0_u8; 17]))
+        .is_err());
+
+    server
+        .set_archive_key_base64(&test_archive_key_base64())
+        .expect("configure a valid archive key");
+    let response = http_get(server.local_addr, "/js/common.js");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, b"archive-common-js");
 
     server.shutdown();
 }

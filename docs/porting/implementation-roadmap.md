@@ -23,7 +23,7 @@ behind it.
 - [x] Add a WebView2 adapter for the unchanged frontend.
 - [x] Reproduce safe disk static-file delivery, cache headers, MIME types, and
       byte ranges.
-- [ ] Reproduce encrypted `app.bin` loading and per-app caching.
+- [x] Reproduce encrypted `app.bin` loading and per-app caching.
 - [ ] Reproduce HTML injection and frontend response headers.
 - [ ] Reproduce frontend origin, authentication, and security assumptions.
 - [ ] Integrate the installed frontend with the Rust connector.
