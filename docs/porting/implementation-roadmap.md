@@ -35,13 +35,13 @@ behind it.
       backup, hourly history and atomic replacement.
 - [x] Port the OAuth callback and account/session bootstrap.
 - [ ] Integrate the installed frontend with the Rust connector.
-- [ ] Port the remaining shared routes (`/efbx/simdata`, `/simdata/status`).
+- [x] Port the remaining shared routes (`/efbx/simdata`, `/simdata/status`).
 
 ## Phase 3 — simulator connection
 
 - [ ] Model SimConnect as its own crate seam.
 - [ ] Preserve connection/recovery behavior from the original connector.
-- [ ] Expose simulator status through the server.
+- [x] Expose simulator status through the server.
 - [ ] Add aircraft-profile loading.
 
 ## Phase 4 — aircraft and GSX integration

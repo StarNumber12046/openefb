@@ -1,5 +1,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
@@ -13,6 +15,9 @@ const VALIDATE_URL: &str = "https://api2.efbx.io/auth/validate.php";
 const REFRESH_URL: &str = "https://api2.efbx.io/auth/refreshTokens.php";
 const APP_STREAM_URL: &str = "https://api2.efbx.io/version/checkVersion.php";
 const APP_CATALOGUE_URL: &str = "https://efbx.io/php/getUserApps.php";
+
+/// The user group that the original reports before the version check ran.
+const UNKNOWN_USER_GROUP: i64 = -1;
 
 /// The original connector accepts these aliases for the validated user id.
 const USER_ID_KEYS: &[&str] = &["userId", "userID"];
@@ -166,6 +171,11 @@ pub struct AuthenticatedSession {
 pub struct AccountSessionService {
     client: Client,
     config: AccountSessionConfig,
+    /// The user group that the version check reported.
+    ///
+    /// The original keeps the group in a static field that starts at `-1`
+    /// and that the simulator status reports.
+    user_group: Arc<AtomicI64>,
 }
 
 impl AccountSessionService {
@@ -174,7 +184,18 @@ impl AccountSessionService {
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|error| SessionError::Http(error.to_string()))?;
-        Ok(Self { client, config })
+        Ok(Self {
+            client,
+            config,
+            user_group: Arc::new(AtomicI64::new(UNKNOWN_USER_GROUP)),
+        })
+    }
+
+    /// The user group of the account.
+    ///
+    /// The original reports `-1` until the version check has named a group.
+    pub fn user_group(&self) -> i64 {
+        self.user_group.load(Ordering::Acquire)
     }
 
     /// Restores the account session from the original `Settings.json`.
@@ -289,6 +310,8 @@ impl AccountSessionService {
                 _ => None,
             })
             .ok_or(SessionError::InvalidResponse("invalid_app_stream"))?;
+
+        self.user_group.store(group, Ordering::Release);
 
         match group {
             0 => Ok("public".to_owned()),

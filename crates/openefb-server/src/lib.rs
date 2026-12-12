@@ -22,6 +22,9 @@ mod endpoint_policy;
 mod frontend_api;
 mod oauth;
 mod settings_file;
+mod sim_api;
+mod sim_probe;
+mod sim_state;
 mod static_files;
 
 pub use account_session::{
@@ -32,6 +35,7 @@ pub use app_archive::ArchiveKeyError;
 pub use app_catalogue::AppCatalogueEntry;
 pub use connector_api::ApiAccountError;
 pub use oauth::OAuthConfig;
+pub use sim_state::{AccountStatus, Location, PayloadStation, SimState};
 
 pub const CONNECTOR_PORT: u16 = 35810;
 pub const CONNECTOR_LOOPBACK_ORIGIN: &str = "http://127.0.0.1:35810";
@@ -57,6 +61,8 @@ pub struct ServerHandle {
     app_data: frontend_api::AppDataPaths,
     device_identity: Arc<std::sync::RwLock<Option<String>>>,
     session_authenticated: Arc<AtomicBool>,
+    sim_state: Arc<sim_state::SimStateStore>,
+    account_status: Arc<std::sync::RwLock<sim_state::AccountStatus>>,
 }
 
 impl ServerHandle {
@@ -88,7 +94,45 @@ impl ServerHandle {
         // non-empty access code.
         self.session_authenticated
             .store(!session.access_token.trim().is_empty(), Ordering::Release);
+        // The simulator status reports the subscription of the account.
+        if let Ok(mut status) = self.account_status.write() {
+            status.is_premium = session.premium;
+            status.is_founder = session.founder;
+        }
         Ok(())
+    }
+
+    /// Publishes the latest snapshot of the simulator.
+    ///
+    /// The original keeps the telemetry of the aircraft in the static
+    /// `Location` class. The simulator adapter of the Rust connector
+    /// publishes the same values here.
+    pub fn publish_sim_state(&self, state: SimState) {
+        self.sim_state.publish(state);
+    }
+
+    /// Removes the published snapshot of the simulator.
+    pub fn clear_sim_state(&self) {
+        self.sim_state.clear();
+    }
+
+    /// The published snapshot of the simulator.
+    pub fn sim_state(&self) -> SimState {
+        self.sim_state.snapshot()
+    }
+
+    /// Applies the account facts that the simulator status reports.
+    pub fn set_account_status(&self, status: sim_state::AccountStatus) {
+        if let Ok(mut configured) = self.account_status.write() {
+            *configured = status;
+        }
+    }
+
+    /// Applies the user group that the version check reported.
+    pub fn set_user_group(&self, user_group: i64) {
+        if let Ok(mut configured) = self.account_status.write() {
+            configured.user_group = user_group;
+        }
     }
 
     /// Selects the original `%APPDATA%\efbX` directory.
@@ -200,6 +244,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let device_identity = Arc::new(std::sync::RwLock::new(None));
     let session_authenticated = Arc::new(AtomicBool::new(false));
     let sim_data = Arc::new(frontend_api::SimDataStore::default());
+    let sim_state = Arc::new(sim_state::SimStateStore::default());
+    let account_status = Arc::new(std::sync::RwLock::new(sim_state::AccountStatus::default()));
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -213,6 +259,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         device_identity: Arc::clone(&device_identity),
         session_authenticated: Arc::clone(&session_authenticated),
         sim_data,
+        sim_state: Arc::clone(&sim_state),
+        account_status: Arc::clone(&account_status),
     };
     let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -248,6 +296,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         app_data,
         device_identity,
         session_authenticated,
+        sim_state,
+        account_status,
     })
 }
 
@@ -291,6 +341,8 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
         "/efbx/simdata/storedata" => {
             frontend_api::sim_data_store(State(state), method, request).await
         }
+        "/efbx/simdata" => sim_api::sim_data(State(state), method).await,
+        "/simdata/status" => sim_api::sim_status(State(state), method).await,
         "/efbx/admin/macent" => frontend_api::device_identity(State(state), method).await,
         "/efbx/private-store" => frontend_api::private_store(State(state), method, request).await,
         _ if method == Method::POST => {
@@ -318,12 +370,22 @@ struct AppState {
     device_identity: Arc<std::sync::RwLock<Option<String>>>,
     session_authenticated: Arc<AtomicBool>,
     sim_data: Arc<frontend_api::SimDataStore>,
+    sim_state: Arc<sim_state::SimStateStore>,
+    account_status: Arc<std::sync::RwLock<sim_state::AccountStatus>>,
 }
 
 impl AppState {
     /// Whether a verified efbX account session is available.
     fn session_is_authenticated(&self) -> bool {
         self.session_authenticated.load(Ordering::Acquire)
+    }
+
+    /// The account facts that the simulator status reports.
+    fn account_status(&self) -> sim_state::AccountStatus {
+        self.account_status
+            .read()
+            .map(|status| *status)
+            .unwrap_or_default()
     }
 }
 
@@ -335,6 +397,7 @@ async fn health() -> Json<serde_json::Value> {
 }
 
 async fn status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let snapshot = state.sim_state.snapshot();
     Json(json!({
         "app": state.app_name,
         "version": state.app_version,
@@ -345,5 +408,7 @@ async fn status(State(state): State<AppState>) -> Json<serde_json::Value> {
         "accountBound": state.api_access.signed_in_account().is_some(),
         "sessionAuthenticated": state.session_is_authenticated(),
         "appDataRoot": state.app_data.root().map(|root| root.display().to_string()),
+        "simulatorConnected": snapshot.connected,
+        "simulatorRunning": snapshot.running,
     }))
 }

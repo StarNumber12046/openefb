@@ -143,7 +143,7 @@ fn frontend_root() -> Option<PathBuf> {
 /// The original connector validates the stored access token before it starts
 /// the standard server, so the restored session is applied before the
 /// WebView is attached.
-fn restore_session() -> Option<(AuthenticatedSession, Vec<AppCatalogueEntry>)> {
+fn restore_session() -> Option<(AuthenticatedSession, Vec<AppCatalogueEntry>, i64)> {
     let service = match AccountSessionService::new(AccountSessionConfig::default()) {
         Ok(service) => service,
         Err(error) => {
@@ -180,7 +180,7 @@ fn restore_session() -> Option<(AuthenticatedSession, Vec<AppCatalogueEntry>)> {
             }
         };
 
-        Some((session, catalogue))
+        Some((session, catalogue, service.user_group()))
     })
 }
 
@@ -214,9 +214,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     server.set_oauth_user_data_root(user_data_root());
     server.set_app_data_root(Some(openefb_server::default_app_data_root()));
 
-    if let Some((session, catalogue)) = restore_session() {
+    if let Some((session, catalogue, user_group)) = restore_session() {
         info!(user_id = %session.user_id, "The efbX account session was restored");
         server.apply_session(&session, &catalogue)?;
+        // The original reports the user group of the version check in the
+        // simulator status.
+        server.set_user_group(user_group);
     }
 
     info!(address = %server.local_addr, "OpenEFB server listening");

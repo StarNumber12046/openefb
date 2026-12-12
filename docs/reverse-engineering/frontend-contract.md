@@ -253,6 +253,115 @@ The route answers `{"macEnt":"<installation identity>"}` and bypasses the
 normal API authorization. It is the route the account portal uses to read the
 installation identity, which is why its origin is restricted.
 
+## The simulator routes
+
+### `GET /efbx/simdata`
+
+The original keeps the telemetry of the aircraft in the static `Location`
+class and the connection state in the static `Data` class. The route is the
+default branch of the shared switch, so `GET`, `PUT` and `DELETE` all reach
+it and the path matches without regard to case.
+
+The connector computes the freshness of the snapshot and writes the cache
+headers before it decides on an answer:
+
+```csharp
+bool fresh = DateTime.UtcNow - Location.UpdateTime <= TimeSpan.FromSeconds(2.0);
+context.Response.Headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0";
+context.Response.Headers["Pragma"] = "no-cache";
+```
+
+It then answers:
+
+| Situation | Status | Body |
+|---|---|---|
+| the simulator runs, the aircraft has a title and the snapshot is fresh | 200 | the telemetry document |
+| `Location.title` is `null` | 404 | `{"error":"no data yet"}` |
+| everything else | 503 | `{"error":"simulator not running or data stale"}` |
+
+All three answers carry the two cache headers and the `application/json`
+content type.
+
+`Location.title` starts as the string `None` and not as `null`, and
+`Location.UpdateTime` starts as `DateTime.MinValue`. A connector that has not
+received an aircraft report yet therefore answers `503` and not `404`. The
+`404` answer needs an adapter that explicitly publishes a missing title.
+
+The telemetry document is written in the declaration order of the original:
+
+```text
+Title, Simulator, AircraftFolder, AircraftProfile, AircraftIdentity,
+AircraftCfgGeneral, GsxAircraftConfig, GsxVersion, Notifications,
+Pmdg737MainCargoHydraulicWaitDirection, Doors, DoorDiagnostics, Latitude,
+Longitude, VertSpeed, Heading, HeadingTrue, Track, TrackTrue, Pressure,
+VisibilityM, Speed, GroundSpeed, MagVar, Pitch, Roll, FOB, GW, WeightBalance,
+AGL, Day, Year, ZuluTime, GearPCT, AltitudeAMSL, IndicatedAltitude, OnGround,
+ParkingBrakeSet, SimRate, SimRateActive, EnginesRunning, FuelingStatus,
+FinalLoadsheet, PmdgElectricalPower, PmdgCduConnection, Pmdg737,
+PmdgConnections, GroundEquipmentConnections, GsxLVars
+```
+
+The `WeightBalance` section repeats the weights in pounds and kilograms and
+rounds them with `Math.Round`, which resolves an exact midpoint towards the
+even neighbour. The Rust connector reproduces that rule with
+`sim_state::round_to_even`, because Rust's `round` resolves a midpoint away
+from zero.
+
+The `SimRate` is the simulation rate of the simulator, with a rate of zero or
+less replaced by one. `SimRateActive` is `true` when that rate differs from
+one by more than `0.01`.
+
+### `GET /simdata/status`
+
+The route always answers `200` with a status document. The frontend polls it
+to learn whether a simulator is running, so it never refuses the request.
+
+The document is written in the declaration order of the original:
+
+```text
+userGroup, isPremium, isFounder, gsxRemoteRunning, gsxRemoteAvailable,
+gsxRemoteV2Connected, gsxRemoteV2Running, gsxRemoteV2Available,
+gsxRemoteV2Port, couatlRunning, couatlAddonsiniExists, UiVerbosityIs2,
+couatlRemoteServerPort, couatlRemoteServerPortFound,
+flightSimulator2024Running, flightSimulator2020Running,
+anyFlightSimulatorRunning, flightSimulatorWindow,
+flightSimulatorWindowMinimized, simConnected, loadedIn, couatlStarted,
+menuOpen
+```
+
+The values come from five different places:
+
+| Value | Source |
+|---|---|
+| `userGroup` | the version check of the account, `-1` before it ran |
+| `isPremium`, `isFounder` | the flags of the validated account session |
+| `gsxRemote*`, `couatlStarted`, `menuOpen` | the GSX remote API client |
+| `couatlRunning` | a process whose name starts with `couatl64_MSFS` |
+| `couatlAddonsiniExists`, `UiVerbosityIs2`, `couatlRemoteServerPort*` | `%APPDATA%\Virtuali\CouatlAddons.ini` |
+| `flightSimulator2024Running` | a process named `FlightSimulator2024` |
+| `flightSimulator2020Running` | a process named `FlightSimulator` |
+| `anyFlightSimulatorRunning` | the two process checks combined |
+| `flightSimulatorWindow` | the visible window whose title contains `Microsoft Flight Simulator` |
+| `flightSimulatorWindowMinimized` | that window, when it is minimized |
+| `simConnected` | the SimConnect session, when the snapshot is younger than two seconds |
+| `loadedIn` | the position of the aircraft |
+
+`loadedIn` is `true` when the simulator is connected and the aircraft is at a
+position that is neither the origin of the world nor below a thousand feet:
+
+```csharp
+double num = Math.Round(Location.latitude, 2);
+double lonRounded = Math.Round(Location.longitude, 3);
+bool isZeroOrigin = num == 0.0 && (lonRounded == 0.0 || lonRounded == 90.0);
+bool isLowAltitude = Location.AltitudeAMSL < -1000.0;
+bool loadedIn = simConnected && !isZeroOrigin && !isLowAltitude;
+```
+
+The `CouatlAddons.ini` file holds the settings of the GSX installation. The
+original ignores empty lines, comments and section headers and only reads the
+`ui_verbosity` and `remote_server_port` keys. The port defaults to `8744` and
+is only replaced by a value between `1` and `65535`.
+
 ## Rust implementation status
 
 `crates/openefb-server/src/frontend_api.rs` implements the shared routes,
@@ -267,6 +376,15 @@ and header rules:
   credential preservation and the atomic indented write,
 - the simulator data cache and the private store reproduce the original
   paths, limits and answers.
+
+`crates/openefb-server/src/sim_state.rs` keeps the simulator state in one
+place. The adapter publishes a snapshot and the server serves it. The module
+also reproduces the rounding rule of .NET and the defaults of the static
+`Location` and `Data` classes of the original.
+
+`crates/openefb-server/src/sim_probe.rs` reproduces the process, window and
+`CouatlAddons.ini` probes, and `crates/openefb-server/src/sim_api.rs` serves
+the two simulator routes.
 
 `crates/openefb-server/src/app_catalogue.rs` keeps the application
 identifier of every installed folder so that the private store can hash the

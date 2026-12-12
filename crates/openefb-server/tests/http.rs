@@ -8,7 +8,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use openefb_server::{spawn_server, AppCatalogueEntry, AuthenticatedSession, ServerConfig};
+use openefb_server::{
+    spawn_server, AppCatalogueEntry, AuthenticatedSession, Location, PayloadStation, ServerConfig,
+    SimState,
+};
 use sha2::{Digest, Sha256};
 use zip::{write::SimpleFileOptions, ZipWriter};
 
@@ -1300,5 +1303,269 @@ fn separates_the_private_store_json_failures() {
     assert_eq!(trailing.body, br#"{"ok":false,"error":"invalid_json"}"#);
 
     let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+/// The simulator state that the adapter of a running simulator publishes.
+fn running_sim_state() -> SimState {
+    SimState {
+        connected: true,
+        running: true,
+        updated_at: Some(SystemTime::now()),
+        title: Some("A320".to_owned()),
+        aircraft_folder: Some("Airbus A320".to_owned()),
+        indicated_altitude_feet: 12_345.0,
+        location: Location {
+            latitude: 51.4,
+            longitude: -0.19,
+            gross_weight: 120_000.0,
+            fuel_on_board: 20_000.0,
+            empty_weight: 90_000.0,
+            max_gross_weight: 150_000.0,
+            centre_of_gravity_percent: 0.25,
+            payload_station_count: 2.0,
+            payload_stations: vec![PayloadStation {
+                index: 1,
+                name: "FWD HOLD".to_owned(),
+                weight_pounds: 1_000.0,
+            }],
+            engines_running: vec![true, false],
+            ..Location::default()
+        },
+        ..SimState::default()
+    }
+}
+
+#[test]
+fn serves_the_simulator_telemetry_like_the_original() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original starts with the title `None`, no connection and a
+    // simulator that is not running. It refuses the telemetry with the
+    // status of a stale simulator.
+    let refused = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(refused.status, 503);
+    assert_eq!(
+        refused.body,
+        br#"{"error":"simulator not running or data stale"}"#
+    );
+    assert_eq!(
+        refused.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    assert_eq!(refused.header("pragma"), Some("no-cache"));
+    assert_eq!(refused.header("content-type"), Some("application/json"));
+    // The original removes the permissive origin for its API routes.
+    assert_eq!(refused.header("access-control-allow-origin"), None);
+    assert_eq!(
+        refused.header("access-control-allow-methods"),
+        Some("GET, POST, PUT, DELETE, OPTIONS")
+    );
+
+    // A fresh snapshot of a running simulator is served in full.
+    server.publish_sim_state(running_sim_state());
+    let served = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(served.status, 200);
+    assert_eq!(
+        served.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    assert_eq!(served.header("pragma"), Some("no-cache"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&served.body).expect("valid telemetry JSON");
+    assert_eq!(body["Title"], serde_json::Value::String("A320".to_owned()));
+    assert_eq!(
+        body["AircraftFolder"],
+        serde_json::Value::String("Airbus A320".to_owned())
+    );
+    assert_eq!(body["Latitude"], serde_json::json!(51.4));
+    assert_eq!(body["Longitude"], serde_json::json!(-0.19));
+    assert_eq!(body["IndicatedAltitude"], serde_json::json!(12345.0));
+    assert_eq!(body["EnginesRunning"], serde_json::json!([true, false]));
+    assert_eq!(body["SimRate"], serde_json::json!(1.0));
+    assert_eq!(body["SimRateActive"], serde_json::json!(false));
+    assert_eq!(
+        body["WeightBalance"]["GrossWeightLb"],
+        serde_json::json!(120000.0)
+    );
+    assert_eq!(
+        body["WeightBalance"]["GrossWeightKg"],
+        serde_json::json!(54431.1)
+    );
+    assert_eq!(
+        body["WeightBalance"]["ZeroFuelWeightLb"],
+        serde_json::json!(100000.0)
+    );
+    assert_eq!(body["WeightBalance"]["CgPercent"], serde_json::json!(25.0));
+    assert_eq!(
+        body["WeightBalance"]["PayloadStationCount"],
+        serde_json::json!(2.0)
+    );
+    assert_eq!(
+        body["WeightBalance"]["PayloadStations"][0]["Name"],
+        serde_json::Value::String("FWD HOLD".to_owned())
+    );
+
+    // The original refuses a snapshot that is older than two seconds.
+    let mut stale = running_sim_state();
+    stale.updated_at = Some(SystemTime::now() - Duration::from_secs(3));
+    server.publish_sim_state(stale);
+    let refused = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(refused.status, 503);
+    assert_eq!(
+        refused.body,
+        br#"{"error":"simulator not running or data stale"}"#
+    );
+
+    // A simulator that has not reported an aircraft at all is reported as
+    // missing instead of stale.
+    server.publish_sim_state(SimState {
+        title: None,
+        ..SimState::default()
+    });
+    let missing = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(missing.status, 404);
+    assert_eq!(missing.body, br#"{"error":"no data yet"}"#);
+    assert_eq!(
+        missing.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+
+    // The original dispatches the route without regard to the case of the
+    // path.
+    let mixed_case = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/SimData",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(mixed_case.status, 404);
+    assert_eq!(mixed_case.body, br#"{"error":"no data yet"}"#);
+
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_simulator_status_like_the_original() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original always answers the status route, even when no simulator
+    // is running.
+    let status = http_request(
+        server.local_addr,
+        "GET",
+        "/simdata/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(status.status, 200);
+    assert_eq!(status.header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&status.body).expect("valid status JSON");
+    for key in [
+        "userGroup",
+        "isPremium",
+        "isFounder",
+        "gsxRemoteRunning",
+        "gsxRemoteAvailable",
+        "gsxRemoteV2Connected",
+        "gsxRemoteV2Running",
+        "gsxRemoteV2Available",
+        "gsxRemoteV2Port",
+        "couatlRunning",
+        "couatlAddonsiniExists",
+        "UiVerbosityIs2",
+        "couatlRemoteServerPort",
+        "couatlRemoteServerPortFound",
+        "flightSimulator2024Running",
+        "flightSimulator2020Running",
+        "anyFlightSimulatorRunning",
+        "flightSimulatorWindow",
+        "flightSimulatorWindowMinimized",
+        "simConnected",
+        "loadedIn",
+        "couatlStarted",
+        "menuOpen",
+    ] {
+        assert!(body.get(key).is_some(), "the status reports {key}");
+    }
+    assert_eq!(body["userGroup"], serde_json::json!(-1));
+    assert_eq!(body["isPremium"], serde_json::json!(false));
+    assert_eq!(body["isFounder"], serde_json::json!(false));
+    assert_eq!(body["simConnected"], serde_json::json!(false));
+    assert_eq!(body["loadedIn"], serde_json::json!(false));
+    assert_eq!(
+        body["flightSimulatorWindow"]["Found"],
+        serde_json::json!(false)
+    );
+
+    // The account facts of the original reach the status document.
+    let mut session = test_session();
+    session.premium = true;
+    session.founder = true;
+    server
+        .apply_session(&session, &[])
+        .expect("apply the test session");
+    server.set_user_group(2);
+
+    // A connected simulator that reports a position is loaded in.
+    server.publish_sim_state(running_sim_state());
+
+    let status = http_request(
+        server.local_addr,
+        "GET",
+        "/simdata/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(status.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&status.body).expect("valid status JSON");
+    assert_eq!(body["userGroup"], serde_json::json!(2));
+    assert_eq!(body["isPremium"], serde_json::json!(true));
+    assert_eq!(body["isFounder"], serde_json::json!(true));
+    assert_eq!(body["simConnected"], serde_json::json!(true));
+    assert_eq!(body["loadedIn"], serde_json::json!(true));
+
+    // The origin of the world is not a loaded-in position.
+    let mut state = running_sim_state();
+    state.location.latitude = 0.0;
+    state.location.longitude = 0.0;
+    server.publish_sim_state(state);
+    let status = http_request(
+        server.local_addr,
+        "GET",
+        "/simdata/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value = serde_json::from_slice(&status.body).expect("valid status JSON");
+    assert_eq!(body["loadedIn"], serde_json::json!(false));
+
     server.shutdown();
 }
