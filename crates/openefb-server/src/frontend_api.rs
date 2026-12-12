@@ -16,31 +16,10 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use super::settings_file::{self, SettingsError, SettingsFile};
 use super::AppState;
 
 const CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
-
-/// The refresh credentials that never reach the frontend.
-const REFRESH_CREDENTIAL_KEYS: &[&str] = &[
-    "refreshToken",
-    "temp_refreshToken",
-    "vatsimRefreshToken",
-    "simbrief_refresh_token",
-    "refresh_token",
-];
-
-/// The account connection values that the client-safe settings drop before
-/// the account-owned connections are applied again.
-const ROOT_CONNECTION_KEYS: &[&str] = &[
-    "vatsimAccessToken",
-    "vatsimRefreshToken",
-    "vatsimUser",
-    "simbrief_access_token",
-    "simbrief_refresh_token",
-    "simbrief_expires_in",
-    "simbrief_token_type",
-    "simbrief_refresh_token_available",
-];
 
 /// The largest settings document the connector accepts.
 const MAX_SETTINGS_BYTES: usize = 16 * 1024 * 1024;
@@ -103,23 +82,6 @@ impl SimDataStore {
     }
 }
 
-/// The failures that the settings routes report.
-#[derive(Debug)]
-enum SettingsError {
-    /// The stored settings file cannot be parsed.
-    InvalidStored,
-    /// The request body is not a JSON object.
-    InvalidRequest,
-    /// The settings file cannot be written.
-    Io(std::io::Error),
-}
-
-impl From<std::io::Error> for SettingsError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
 /// Reads the client-safe settings document.
 ///
 /// The original removes the refresh credentials at every depth, drops the
@@ -129,125 +91,20 @@ fn client_safe_settings(
     paths: &AppDataPaths,
     vatsim: Option<&Map<String, Value>>,
 ) -> Result<Value, SettingsError> {
-    let mut settings = match paths.settings_path() {
-        Some(path) => read_client_settings_document(&path)?,
+    let mut document = match paths.settings_path() {
+        Some(path) => SettingsFile::read(&path)?,
         None => Map::new(),
     };
 
-    include_privacy_consent(&mut settings, paths.privacy_consent_path().as_deref());
+    include_privacy_consent(&mut document, paths.privacy_consent_path().as_deref());
 
-    remove_refresh_credentials(&mut settings);
-    remove_root_connection_values(&mut settings);
+    settings_file::remove_refresh_credentials(&mut document);
+    settings_file::remove_root_connection_values(&mut document);
 
-    apply_vatsim_connection(&mut settings, vatsim);
-    apply_navigraph_connection(&mut settings);
+    apply_vatsim_connection(&mut document, vatsim);
+    apply_navigraph_connection(&mut document);
 
-    Ok(Value::Object(settings))
-}
-/// Stores a settings document that the frontend sent.
-///
-/// The original keeps the refresh credentials of the live settings file, so a
-/// frontend that never received the credentials cannot delete them.
-fn store_settings(paths: &AppDataPaths, body: &str) -> Result<(), SettingsError> {
-    let mut replacement = match serde_json::from_str::<Value>(body) {
-        Ok(Value::Object(map)) => map,
-        _ => return Err(SettingsError::InvalidRequest),
-    };
-
-    let settings_path = paths.settings_path().ok_or(SettingsError::InvalidRequest)?;
-
-    match read_live_settings_document(&settings_path)? {
-        Some(existing) => preserve_refresh_credentials(&existing, &mut replacement),
-        None => {
-            remove_refresh_credentials(&mut replacement);
-            remove_root_connection_values(&mut replacement);
-        }
-    }
-
-    write_settings_document(&settings_path, &Value::Object(replacement))?;
-    Ok(())
-}
-
-/// Reads the settings file for the frontend.
-///
-/// A missing or empty file is an empty document. A malformed file is an
-/// error, exactly like the original parser.
-fn read_client_settings_document(path: &Path) -> Result<Map<String, Value>, SettingsError> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(error) => return Err(SettingsError::Io(error)),
-    };
-
-    if bytes.iter().all(|byte| byte.is_ascii_whitespace()) {
-        return Ok(Map::new());
-    }
-
-    match serde_json::from_slice::<Value>(&bytes) {
-        Ok(Value::Object(map)) => Ok(map),
-        _ => Err(SettingsError::InvalidStored),
-    }
-}
-
-/// Reads the live settings file before it is replaced.
-///
-/// The original refuses to replace a settings file that it cannot parse, so
-/// an empty or malformed file is reported as an error here.
-fn read_live_settings_document(path: &Path) -> Result<Option<Map<String, Value>>, SettingsError> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(SettingsError::Io(error)),
-    };
-
-    if bytes.iter().all(|byte| byte.is_ascii_whitespace()) {
-        return Err(SettingsError::InvalidStored);
-    }
-
-    match serde_json::from_slice::<Value>(&bytes) {
-        Ok(Value::Object(map)) => Ok(Some(map)),
-        _ => Err(SettingsError::InvalidStored),
-    }
-}
-
-/// Writes the settings document the way the original connector does.
-fn write_settings_document(path: &Path, settings: &Value) -> Result<(), std::io::Error> {
-    let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "the settings path has no parent directory",
-        )
-    })?;
-    std::fs::create_dir_all(parent)?;
-
-    let temporary = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temporary)?;
-        file.write_all(&format_settings_json(settings))?;
-        file.sync_all()?;
-    }
-    if let Err(error) = std::fs::rename(&temporary, path) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error);
-    }
-    Ok(())
-}
-
-/// Formats a settings document like the original connector.
-///
-/// The original serializes with an indented writer that uses the platform
-/// newline and does not append a trailing newline.
-fn format_settings_json(settings: &Value) -> Vec<u8> {
-    let mut text = serde_json::to_string_pretty(settings).unwrap_or_else(|_| "{}".to_owned());
-    if cfg!(windows) {
-        text = text.replace('\n', "\r\n");
-    }
-    text.into_bytes()
+    Ok(Value::Object(document))
 }
 
 /// Adds the privacy consent block to the settings document.
@@ -273,101 +130,6 @@ fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(Value::Object(map)) => Some(map),
         _ => None,
-    }
-}
-
-/// Removes the refresh credentials at every depth.
-fn remove_refresh_credentials(map: &mut Map<String, Value>) {
-    map.retain(|key, _| {
-        !REFRESH_CREDENTIAL_KEYS
-            .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(key))
-    });
-    for child in map.values_mut() {
-        remove_refresh_credentials_in_value(child);
-    }
-}
-
-/// Removes the refresh credentials from a nested value.
-fn remove_refresh_credentials_in_value(value: &mut Value) {
-    match value {
-        Value::Object(map) => remove_refresh_credentials(map),
-        Value::Array(items) => {
-            for item in items {
-                remove_refresh_credentials_in_value(item);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Removes the account connection values from the `root` section.
-fn remove_root_connection_values(settings: &mut Map<String, Value>) {
-    if let Some(root) = settings.get_mut("root").and_then(Value::as_object_mut) {
-        for key in ROOT_CONNECTION_KEYS {
-            root.remove(*key);
-        }
-    }
-}
-
-/// Removes every `simbrief_refresh_token_available` marker.
-fn remove_refresh_token_markers(map: &mut Map<String, Value>) {
-    map.remove("simbrief_refresh_token_available");
-    for child in map.values_mut() {
-        remove_refresh_token_markers_in_value(child);
-    }
-}
-
-/// Removes every `simbrief_refresh_token_available` marker from a nested
-/// value.
-fn remove_refresh_token_markers_in_value(value: &mut Value) {
-    match value {
-        Value::Object(map) => remove_refresh_token_markers(map),
-        Value::Array(items) => {
-            for item in items {
-                remove_refresh_token_markers_in_value(item);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Copies the refresh credentials of the live settings into the replacement.
-///
-/// The VATSIM and Navigraph refresh tokens are owned by their own files and
-/// are not copied.
-fn preserve_refresh_credentials(
-    existing: &Map<String, Value>,
-    replacement: &mut Map<String, Value>,
-) {
-    remove_refresh_credentials(replacement);
-    remove_root_connection_values(replacement);
-    remove_refresh_token_markers(replacement);
-
-    let Some(existing_root) = existing.get("root").and_then(Value::as_object) else {
-        return;
-    };
-
-    let credentials = existing_root.iter().filter(|(key, _)| {
-        REFRESH_CREDENTIAL_KEYS
-            .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(key))
-            && !key.eq_ignore_ascii_case("vatsimRefreshToken")
-            && !key.eq_ignore_ascii_case("simbrief_refresh_token")
-    });
-    if credentials.clone().count() == 0 {
-        return;
-    }
-
-    let replacement_root = replacement
-        .entry("root".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !replacement_root.is_object() {
-        *replacement_root = Value::Object(Map::new());
-    }
-    let replacement_root = replacement_root.as_object_mut().expect("an object");
-    for (key, value) in credentials {
-        replacement_root.insert(key.clone(), value.clone());
     }
 }
 
@@ -450,7 +212,11 @@ pub(crate) async fn settings_store(
         Err(status) => return status.into_response(),
     };
 
-    match store_settings(&state.app_data, &String::from_utf8_lossy(&body)) {
+    let Some(settings_path) = state.app_data.settings_path() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+
+    match SettingsFile::store_body(&settings_path, &String::from_utf8_lossy(&body)) {
         Ok(()) => text_response("Settings data received and stored successfully."),
         Err(SettingsError::InvalidRequest) | Err(SettingsError::InvalidStored) => {
             let mut response = json_response(json!({
@@ -738,23 +504,7 @@ fn read_private_store(path: &Path) -> Result<Map<String, Value>, PrivateStoreErr
 /// Writes the private store document of one application.
 fn write_private_store(folder: &Path, path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     std::fs::create_dir_all(folder)?;
-
-    let temporary = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    if let Err(error) = std::fs::rename(&temporary, path) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error);
-    }
-    Ok(())
+    settings_file::write_document_atomically(path, bytes)
 }
 
 /// The failures of the private-store request parser.
@@ -966,10 +716,9 @@ fn private_store_success(headers: &HeaderMap, value: Value) -> Response {
 mod tests {
     use super::{
         apply_navigraph_connection, apply_vatsim_connection, client_safe_settings,
-        format_settings_json, include_privacy_consent, preserve_refresh_credentials,
-        remove_refresh_credentials, remove_root_connection_values, sha256_hex_uppercase,
-        store_settings, AppDataPaths,
+        include_privacy_consent, sha256_hex_uppercase, AppDataPaths,
     };
+    use crate::settings_file::SettingsFile;
     use serde_json::{json, Map, Value};
 
     fn temporary_root(name: &str) -> std::path::PathBuf {
@@ -978,88 +727,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("create the test directory");
         directory
-    }
-
-    #[test]
-    fn removes_the_refresh_credentials_at_every_depth() {
-        let mut settings = json!({
-            "root": { "refreshToken": "a", "temp_refreshToken": "b", "keep": 1 },
-            "nested": { "deep": { "refresh_token": "c", "vatsimRefreshToken": "d" } }
-        })
-        .as_object()
-        .cloned()
-        .expect("an object");
-        remove_refresh_credentials(&mut settings);
-
-        assert_eq!(settings["root"]["keep"], json!(1));
-        assert!(settings["root"].get("refreshToken").is_none());
-        assert!(settings["root"].get("temp_refreshToken").is_none());
-        assert!(settings["nested"]["deep"].get("refresh_token").is_none());
-        assert!(settings["nested"]["deep"]
-            .get("vatsimRefreshToken")
-            .is_none());
-    }
-
-    #[test]
-    fn drops_the_account_connection_values_from_the_root() {
-        let mut settings = json!({
-            "root": {
-                "vatsimAccessToken": "a",
-                "vatsimUser": {},
-                "simbrief_access_token": "b",
-                "simbrief_refresh_token_available": true,
-                "keep": 2
-            }
-        })
-        .as_object()
-        .cloned()
-        .expect("an object");
-        remove_root_connection_values(&mut settings);
-
-        assert_eq!(settings["root"]["keep"], json!(2));
-        assert!(settings["root"].get("vatsimAccessToken").is_none());
-        assert!(settings["root"].get("vatsimUser").is_none());
-        assert!(settings["root"].get("simbrief_access_token").is_none());
-        assert!(settings["root"]
-            .get("simbrief_refresh_token_available")
-            .is_none());
-    }
-
-    #[test]
-    fn keeps_the_refresh_credentials_of_the_live_settings() {
-        let existing = json!({
-            "root": {
-                "refreshToken": "keep-me",
-                "temp_refreshToken": "keep-me-too",
-                "vatsimRefreshToken": "owned-elsewhere",
-                "simbrief_refresh_token": "owned-elsewhere",
-                "accessCode": "drop-me"
-            }
-        })
-        .as_object()
-        .cloned()
-        .expect("an object");
-
-        let mut replacement = json!({
-            "root": { "accessCode": "replacement" },
-            "nested": { "simbrief_refresh_token_available": true }
-        })
-        .as_object()
-        .cloned()
-        .expect("an object");
-        preserve_refresh_credentials(&existing, &mut replacement);
-
-        assert_eq!(replacement["root"]["refreshToken"], json!("keep-me"));
-        assert_eq!(
-            replacement["root"]["temp_refreshToken"],
-            json!("keep-me-too")
-        );
-        assert!(replacement["root"].get("vatsimRefreshToken").is_none());
-        assert!(replacement["root"].get("simbrief_refresh_token").is_none());
-        assert_eq!(replacement["root"]["accessCode"], json!("replacement"));
-        assert!(replacement["nested"]
-            .get("simbrief_refresh_token_available")
-            .is_none());
     }
 
     #[test]
@@ -1143,10 +810,9 @@ mod tests {
         std::fs::write(directory.join("Settings.json"), b"not json")
             .expect("write the settings file");
 
-        let paths = AppDataPaths::default();
-        paths.set_root(Some(directory.clone()));
-
-        assert!(store_settings(&paths, r#"{"root":{}}"#).is_err());
+        assert!(
+            SettingsFile::store_body(&directory.join("Settings.json"), r#"{"root":{}}"#).is_err()
+        );
         assert_eq!(
             std::fs::read_to_string(directory.join("Settings.json")).expect("read"),
             "not json"
@@ -1164,11 +830,11 @@ mod tests {
         )
         .expect("write the settings file");
 
-        let paths = AppDataPaths::default();
-        paths.set_root(Some(directory.clone()));
-
-        store_settings(&paths, r#"{"root":{"loggedInUserID":"5374"},"new":true}"#)
-            .expect("store the settings");
+        SettingsFile::store_body(
+            &directory.join("Settings.json"),
+            r#"{"root":{"loggedInUserID":"5374"},"new":true}"#,
+        )
+        .expect("store the settings");
 
         let stored: Value =
             serde_json::from_slice(&std::fs::read(directory.join("Settings.json")).expect("read"))
@@ -1177,17 +843,6 @@ mod tests {
         assert_eq!(stored["new"], json!(true));
 
         let _ = std::fs::remove_dir_all(&directory);
-    }
-
-    #[test]
-    fn formats_the_settings_document_like_the_original() {
-        let settings = json!({ "root": { "a": 1 } });
-        let bytes = format_settings_json(&settings);
-        let text = String::from_utf8(bytes).expect("UTF-8 settings");
-
-        assert!(text.starts_with("{\n") || text.starts_with("{\r\n"));
-        assert!(!text.ends_with('\n'));
-        assert!(text.contains("  \"root\": {"));
     }
 
     #[test]

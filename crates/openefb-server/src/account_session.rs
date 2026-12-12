@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 use super::app_catalogue::AppCatalogueEntry;
 use super::device_identity::DeviceIdentityStore;
+use super::settings_file::{SettingsError, SettingsFile};
 
 const VALIDATE_URL: &str = "https://api2.efbx.io/auth/validate.php";
 const REFRESH_URL: &str = "https://api2.efbx.io/auth/refreshTokens.php";
@@ -124,6 +125,23 @@ impl From<std::io::Error> for SessionError {
     }
 }
 
+/// Reads the original `Settings.json` document.
+///
+/// A missing or blank file is an empty document. A malformed file is an
+/// error, like the original parser.
+fn read_settings(path: &Path) -> Result<Value, SessionError> {
+    SettingsFile::read(path)
+        .map(Value::Object)
+        .map_err(|error| match error {
+            SettingsError::Io(error) => SessionError::Io(error),
+            SettingsError::InvalidStored => SessionError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the efbX settings file is invalid",
+            )),
+            SettingsError::InvalidRequest => SessionError::LocalStorageUnavailable,
+        })
+}
+
 /// A validated efbX account session.
 #[derive(Debug, Clone)]
 pub struct AuthenticatedSession {
@@ -165,7 +183,7 @@ impl AccountSessionService {
     /// persisted refresh token is used to obtain a new access token before
     /// the session is validated again.
     pub async fn restore(&self) -> Result<AuthenticatedSession, SessionError> {
-        let settings = SettingsFile::read(&self.config.settings_path)?;
+        let settings = read_settings(&self.config.settings_path)?;
         let root = SettingsRoot::from_settings(&settings);
         let access_code = root.access_code.trim().to_owned();
         if access_code.is_empty() {
@@ -440,7 +458,7 @@ impl AccountSessionService {
         user_id: &str,
         founder: bool,
     ) -> Result<(), SessionError> {
-        let mut settings = SettingsFile::read(&self.config.settings_path)?;
+        let mut settings = read_settings(&self.config.settings_path)?;
         let root = settings
             .as_object_mut()
             .ok_or(SessionError::LocalStorageUnavailable)?
@@ -497,7 +515,7 @@ impl AccountSessionService {
     }
 
     fn update_root_settings(&self, updates: &[(String, String)]) -> Result<(), SessionError> {
-        let mut settings = SettingsFile::read(&self.config.settings_path)?;
+        let mut settings = read_settings(&self.config.settings_path)?;
         let document = settings
             .as_object_mut()
             .ok_or(SessionError::LocalStorageUnavailable)?;
@@ -526,67 +544,6 @@ impl AccountSessionService {
             ),
             None => DeviceIdentityStore::new(self.config.device_identity_path.clone()),
         }
-    }
-}
-
-/// Reads and atomically writes the original `Settings.json` document.
-struct SettingsFile;
-
-impl SettingsFile {
-    fn read(path: &Path) -> Result<Value, SessionError> {
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Value::Object(Map::new()));
-            }
-            Err(error) => return Err(SessionError::Io(error)),
-        };
-
-        if bytes.iter().all(|byte| byte.is_ascii_whitespace()) {
-            return Ok(Value::Object(Map::new()));
-        }
-
-        serde_json::from_slice(&bytes).map_err(|error| {
-            SessionError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("the efbX settings file is invalid: {error}"),
-            ))
-        })
-    }
-
-    fn write(path: &Path, settings: &Value) -> Result<(), std::io::Error> {
-        let parent = path.parent().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "the settings path has no parent directory",
-            )
-        })?;
-        std::fs::create_dir_all(parent)?;
-
-        let mut bytes = serde_json::to_vec_pretty(settings).map_err(|error| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("could not serialize the efbX settings: {error}"),
-            )
-        })?;
-        bytes.push(b'\n');
-
-        let temporary = path.with_extension(format!("json.tmp.{}", std::process::id()));
-        {
-            use std::io::Write;
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(&temporary)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-        }
-        if let Err(error) = std::fs::rename(&temporary, path) {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(error);
-        }
-        Ok(())
     }
 }
 

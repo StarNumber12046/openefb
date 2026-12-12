@@ -835,6 +835,100 @@ fn stores_the_settings_document_and_keeps_the_refresh_credentials() {
 }
 
 #[test]
+fn repairs_a_corrupt_settings_file_from_its_backup_at_startup() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(app_data.join("Settings.json"), b"not json")
+        .expect("write the corrupt settings file");
+    fs::write(
+        app_data.join("Settings.backup.json"),
+        br#"{"root":{"loggedInUserID":"12345","accessCode":"restored"}}"#,
+    )
+    .expect("write the settings backup");
+
+    server.set_app_data_root(Some(app_data.clone()));
+    server.bind_account("12345").expect("bind the test account");
+
+    let repaired: serde_json::Value =
+        serde_json::from_slice(&fs::read(app_data.join("Settings.json")).expect("read"))
+            .expect("valid repaired settings");
+    assert_eq!(
+        repaired["root"]["accessCode"],
+        serde_json::Value::String("restored".into())
+    );
+
+    let preserved: Vec<_> = fs::read_dir(&app_data)
+        .expect("list the app data directory")
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("Settings.corrupt.")
+        })
+        .collect();
+    assert_eq!(preserved.len(), 1, "the corrupt file was not preserved");
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn keeps_a_last_known_good_backup_and_an_hourly_history() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"refreshToken":"keep-me","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let stored = http_post(
+        server.local_addr,
+        "/efbx/settings/store",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/json"),
+        ],
+        br#"{"root":{"loggedInUserID":"12345"},"saved":true}"#,
+    );
+    assert_eq!(stored.status, 200);
+
+    let backup: serde_json::Value =
+        serde_json::from_slice(&fs::read(app_data.join("Settings.backup.json")).expect("read"))
+            .expect("valid settings backup");
+    assert_eq!(
+        backup["root"]["refreshToken"],
+        serde_json::Value::String("keep-me".into())
+    );
+    assert!(
+        backup["saved"].is_null(),
+        "the backup was taken after the save"
+    );
+
+    let history = fs::read_dir(app_data.join("SettingsBackups"))
+        .expect("read the history directory")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(history.len(), 1, "unexpected history files: {history:?}");
+    assert!(
+        history[0].starts_with("Settings_") && history[0].ends_with(".json"),
+        "unexpected history file: {history:?}"
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
 fn stores_and_reads_the_simulator_data_cache() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();

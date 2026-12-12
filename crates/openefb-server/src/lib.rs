@@ -21,6 +21,7 @@ mod device_identity;
 mod endpoint_policy;
 mod frontend_api;
 mod oauth;
+mod settings_file;
 mod static_files;
 
 pub use account_session::{
@@ -93,9 +94,14 @@ impl ServerHandle {
     /// Selects the original `%APPDATA%\efbX` directory.
     ///
     /// The directory holds the shared settings file, the privacy consent and
-    /// the private application data of every account.
+    /// the private application data of every account. The settings file is
+    /// repaired immediately, exactly like the original connector does when
+    /// it starts.
     pub fn set_app_data_root(&self, root: Option<std::path::PathBuf>) {
-        self.app_data.set_root(root);
+        self.app_data.set_root(root.clone());
+        if let Some(root) = root {
+            settings_file::SettingsFile::ensure_healthy_on_startup(&root.join("Settings.json"));
+        }
     }
 
     /// Publishes the installation-bound device identity of this session.

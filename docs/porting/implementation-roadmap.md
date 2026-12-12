@@ -31,6 +31,8 @@ behind it.
       headers.
 - [x] Reproduce the shared frontend persistence API: settings, simulator data,
       and the per-application private store.
+- [x] Reproduce the `Settings.json` lifecycle: startup repair, last-known-good
+      backup, hourly history and atomic replacement.
 - [x] Port the OAuth callback and account/session bootstrap.
 - [ ] Integrate the installed frontend with the Rust connector.
 - [ ] Port the remaining shared routes (`/efbx/simdata`, `/simdata/status`).

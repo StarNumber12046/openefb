@@ -151,6 +151,40 @@ A stored body answers `200` with the plain text
 Settings data received and stored successfully.
 ```
 
+### The `Settings.json` lifecycle
+
+The connector treats `%APPDATA%\efbX\Settings.json` as a durable document
+rather than a scratch file. `Program.Main` calls
+`WebServer.EnsureSettingsHealthyOnStartup()` before it reads the access code
+from the settings, so the repair happens first.
+
+`EnsureSettingsHealthyOnStartup` creates the directory, then:
+
+- keeps a valid file as it is and seeds the backup timestamps from the files
+  that already exist,
+- copies a file that cannot be parsed to
+  `Settings.corrupt.<yyyyMMdd_HHmmssfff>.json` and preserves the original,
+- restores the newest valid backup when the file is missing or damaged. The
+  last-known-good backup `Settings.backup.json` is preferred, then the
+  historical backups in `SettingsBackups` from the newest to the oldest,
+- writes `{}` when no valid backup exists.
+
+`MaybeBackupExistingSettingsUnsafe` runs before every write and keeps two
+kinds of copy:
+
+| File | Interval | Contents |
+| --- | --- | --- |
+| `Settings.backup.json` | 5 minutes | the file as it was before the write |
+| `SettingsBackups/Settings_<yyyyMMdd_HHmmss>.json` | 1 hour | the file as it was before the write |
+
+The history directory keeps the newest 20 files. The backup timestamps are
+seeded from the modification times of the files that already exist, so a
+restart does not rewrite them immediately.
+
+`WriteSettingsTextAtomicallyUnsafe` writes a temporary file next to the
+destination, validates that the temporary file can be parsed and then moves it
+over the destination. A temporary file that cannot be validated is not moved.
+
 ### `GET /efbx/simdata/getdata` and `POST /efbx/simdata/storedata`
 
 `storedata` keeps the request body in a single process-wide string and

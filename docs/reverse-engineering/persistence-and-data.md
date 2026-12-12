@@ -19,6 +19,13 @@ The connector uses two Windows user roots:
   - primary settings and per-user account/session data,
   - watched for external edits,
   - has a backup/recovery path on invalid or unreadable JSON.
+- `Settings.backup.json`
+  - the last-known-good copy of `Settings.json`, refreshed at most every
+    five minutes before a write.
+- `SettingsBackups\Settings_<yyyyMMdd_HHmmss>.json`
+  - hourly history of the settings file, newest 20 files kept.
+- `Settings.corrupt.<yyyyMMdd_HHmmssfff>.json`
+  - preserved copy of a settings file that could not be parsed.
 - `PrivacyConsent.json`
   - privacy/aggregate-usage consent.
 - `ThresholdConsent.json`
@@ -75,3 +82,5 @@ navigation dataset and is loaded independently of the cloud API.
 3. Device identity is hashed, not stored as a raw machine identifier.
 4. Window placement and WebView2 data are separate from settings.
 5. Caches are disposable, but navdata/airport readiness affects startup.
+6. The settings file is repaired at startup, backed up before every write and
+   replaced atomically, so an interrupted write cannot truncate it.
