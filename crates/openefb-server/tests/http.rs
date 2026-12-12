@@ -1682,6 +1682,93 @@ fn serves_the_simulator_telemetry_like_the_original() {
 }
 
 #[test]
+fn serves_the_simconnect_health_and_reconnect_routes_like_the_original() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The health route lives in the shared switch of the original, so every
+    // method except `POST` reaches it.
+    let health = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simconnect/health",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(health.status, 200);
+    assert_eq!(health.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value = serde_json::from_slice(&health.body).expect("valid health JSON");
+    assert_eq!(body["session"], serde_json::json!(0));
+    assert_eq!(body["connected"], serde_json::json!(false));
+    assert_eq!(body["running"], serde_json::json!(false));
+    assert_eq!(body["locationConnected"], serde_json::json!(false));
+    assert_eq!(
+        body["aircraftTitle"],
+        serde_json::Value::String("None".to_owned())
+    );
+    assert_eq!(body["pollCount"], serde_json::json!(0));
+    assert!(body["lastAircraftCallbackUtc"].is_null());
+    assert_eq!(body["recovery"]["pending"], serde_json::json!(false));
+    assert_eq!(
+        body["recovery"]["reason"],
+        serde_json::Value::String("".to_owned())
+    );
+
+    // The access policy of the original registers the route for `GET` only,
+    // so another method is denied before it reaches the handler.
+    let put = http_request(
+        server.local_addr,
+        "PUT",
+        "/efbx/SimConnect/Health",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(put.status, 403);
+    assert_eq!(put.header("x-efbx-access-error"), Some("page_not_allowed"));
+
+    // The reconnect is a diagnostic action, so the original only accepts it
+    // with the diagnostic header.
+    let denied = http_post(
+        server.local_addr,
+        "/efbx/simconnect/reconnect",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(denied.status, 403);
+    assert_eq!(denied.header("content-type"), Some("application/json"));
+    assert_eq!(
+        denied.body,
+        br#"{"error":"local_diagnostic_request_required"}"#
+    );
+
+    // With the diagnostic header the request is accepted, but there is no
+    // simulator on the test machine, so the connector refuses it.
+    let refused = http_post(
+        server.local_addr,
+        "/efbx/simconnect/reconnect",
+        &[
+            ("X-EFBX-Access", &token),
+            ("X-EFBX-Diagnostic-Reconnect", "1"),
+        ],
+        b"",
+    );
+    assert_eq!(refused.status, 409);
+    assert_eq!(refused.header("content-type"), Some("application/json"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&refused.body).expect("valid reconnect JSON");
+    assert_eq!(body["accepted"], serde_json::json!(false));
+    assert_eq!(
+        body["reason"],
+        serde_json::Value::String("simulator_process_not_running".to_owned())
+    );
+    assert!(body["health"]["session"].is_number());
+
+    server.shutdown();
+}
+
+#[test]
 fn serves_the_simulator_status_like_the_original() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();

@@ -1,0 +1,497 @@
+//! The adapter that connects the transport with the lifecycle.
+//!
+//! The original connector owns one `SimConnect` session and drives it from
+//! two loops: the connection loop and the poll loop. This module owns the
+//! same state machine, but behind the transport trait, so that it can be
+//! tested with a fake transport.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use crate::definition::{aircraft_status, DefinitionSet, ENGINE_COUNT};
+use crate::lifecycle::{Lifecycle, RecoveryReason};
+use crate::telemetry::{decode_aircraft_status, map_sample, AircraftStatusSample, Telemetry};
+use crate::transport::{
+    ObjectRequest, ObjectType, Period, SimConnectTransport, SimEvent, TransportError,
+    CONNECTOR_NAME,
+};
+
+/// The id of the data definition of the aircraft status.
+pub const AIRCRAFT_STATUS_DEFINITION: u32 = 0;
+
+/// The id of the data definition of the fuel capacities.
+pub const FUEL_CAPACITY_DEFINITION: u32 = 1;
+
+/// The id of the data definition of the fuel levels.
+pub const FUEL_FILL_DEFINITION: u32 = 2;
+
+/// The id of the request of the aircraft status.
+pub const AIRCRAFT_DATA_REQUEST: u32 = 0;
+
+/// The id of the request of the fuel capacities.
+pub const FUEL_CAPACITY_REQUEST: u32 = 1;
+
+/// The id of the request of the fuel levels.
+pub const FUEL_FILL_REQUEST: u32 = 2;
+
+/// The flag of a data request.
+pub const DATA_REQUEST_FLAG_DEFAULT: u32 = 0;
+
+/// The state of the adapter.
+#[derive(Debug, Clone, Default)]
+pub struct AdapterState {
+    /// Whether the session is established.
+    pub connected: bool,
+    /// Whether the simulator is running.
+    pub running: bool,
+    /// The title of the loaded aircraft.
+    pub title: String,
+    /// The telemetry of the aircraft.
+    pub telemetry: Telemetry,
+    /// The number of failed connection attempts in a row.
+    pub consecutive_failures: u32,
+}
+
+/// The adapter of the simulator.
+///
+/// The adapter owns the transport, the lifecycle and the published
+/// telemetry. The server reads the telemetry through the shared state.
+pub struct Adapter<T: SimConnectTransport> {
+    transport: T,
+    lifecycle: Arc<Lifecycle>,
+    telemetry: Mutex<Telemetry>,
+    state: Mutex<AdapterState>,
+    definitions_ready: AtomicBool,
+}
+
+impl<T: SimConnectTransport> Adapter<T> {
+    /// Builds an adapter around a transport.
+    pub fn new(transport: T) -> Self {
+        Self::with_lifecycle(transport, Arc::new(Lifecycle::new()))
+    }
+
+    /// Builds an adapter around a transport and an existing lifecycle.
+    ///
+    /// The server shares the lifecycle with its diagnostics routes, so that
+    /// they report the same session as the connector.
+    pub fn with_lifecycle(transport: T, lifecycle: Arc<Lifecycle>) -> Self {
+        Self {
+            transport,
+            lifecycle,
+            telemetry: Mutex::new(Telemetry::default()),
+            state: Mutex::new(AdapterState {
+                connected: false,
+                running: false,
+                title: "None".to_owned(),
+                telemetry: Telemetry::default(),
+                consecutive_failures: 0,
+            }),
+            definitions_ready: AtomicBool::new(false),
+        }
+    }
+
+    /// The lifecycle of the adapter.
+    pub fn lifecycle(&self) -> Arc<Lifecycle> {
+        Arc::clone(&self.lifecycle)
+    }
+
+    /// The published telemetry.
+    pub fn telemetry(&self) -> Telemetry {
+        self.telemetry
+            .lock()
+            .map(|telemetry| telemetry.clone())
+            .unwrap_or_default()
+    }
+
+    /// The state of the adapter.
+    pub fn state(&self) -> AdapterState {
+        self.state
+            .lock()
+            .map(|state| state.clone())
+            .unwrap_or_default()
+    }
+
+    /// Opens a session and installs the data definitions.
+    ///
+    /// The original creates the session, registers its callbacks and builds
+    /// the data definitions before it reports the session as connected.
+    pub fn connect(&mut self) -> Result<(), TransportError> {
+        self.transport.open(CONNECTOR_NAME)?;
+        let session = self.lifecycle.on_connected();
+        self.install_definitions()?;
+        self.definitions_ready.store(true, Ordering::Release);
+        // The original subscribes to the aircraft status once per second
+        // when it builds the data definitions.
+        self.request_aircraft_status()?;
+
+        if let Ok(mut state) = self.state.lock() {
+            state.connected = true;
+            state.running = true;
+            state.consecutive_failures = 0;
+        }
+        tracing::info!(session, "the SimConnect session was opened");
+        Ok(())
+    }
+
+    /// Closes the session.
+    pub fn disconnect(&mut self) {
+        self.transport.close();
+        self.definitions_ready.store(false, Ordering::Release);
+        self.lifecycle.on_disconnected();
+        if let Ok(mut state) = self.state.lock() {
+            state.connected = false;
+            state.running = false;
+            state.title = "None".to_owned();
+        }
+        if let Ok(mut telemetry) = self.telemetry.lock() {
+            telemetry.connected = false;
+        }
+    }
+
+    /// Installs the data definitions of the connector.
+    fn install_definitions(&mut self) -> Result<(), TransportError> {
+        let definitions = [
+            (AIRCRAFT_STATUS_DEFINITION, aircraft_status()),
+            (
+                FUEL_CAPACITY_DEFINITION,
+                crate::definition::fuel_capacity_info(),
+            ),
+            (FUEL_FILL_DEFINITION, crate::definition::fuel_fill_level()),
+        ];
+
+        for (definition_id, definition) in definitions {
+            self.add_definition(definition_id, &definition)?;
+        }
+        Ok(())
+    }
+
+    /// Adds one data definition to the session.
+    fn add_definition(
+        &mut self,
+        definition_id: u32,
+        definition: &DefinitionSet,
+    ) -> Result<(), TransportError> {
+        for field in &definition.fields {
+            self.transport
+                .add_to_data_definition(definition_id, field)?;
+        }
+        Ok(())
+    }
+
+    /// Asks for the data of the user aircraft.
+    ///
+    /// The original asks for the aircraft status once per second and for the
+    /// fuel data on every poll.
+    pub fn request_aircraft_status(&mut self) -> Result<(), TransportError> {
+        self.transport.request_data_on_sim_object(ObjectRequest {
+            request_id: AIRCRAFT_DATA_REQUEST,
+            definition_id: AIRCRAFT_STATUS_DEFINITION,
+            object_id: 0,
+            period: Period::Second,
+            flags: DATA_REQUEST_FLAG_DEFAULT,
+            origin: 0,
+            interval: 50,
+            limit: 0,
+        })
+    }
+
+    /// Asks for the fuel capacities of the user aircraft.
+    pub fn request_fuel_capacity(&mut self) -> Result<(), TransportError> {
+        self.transport.request_data_on_sim_object_type(
+            FUEL_CAPACITY_REQUEST,
+            FUEL_CAPACITY_DEFINITION,
+            0,
+            ObjectType::User,
+        )
+    }
+
+    /// Asks for the fuel levels of the user aircraft.
+    pub fn request_fuel_level(&mut self) -> Result<(), TransportError> {
+        self.transport.request_data_on_sim_object_type(
+            FUEL_FILL_REQUEST,
+            FUEL_FILL_DEFINITION,
+            0,
+            ObjectType::User,
+        )
+    }
+
+    /// Asks for one sample of the aircraft status.
+    ///
+    /// The original asks for the status of the user aircraft on every poll
+    /// in addition to the subscription of once per second.
+    pub fn request_aircraft_status_once(&mut self) -> Result<(), TransportError> {
+        self.transport.request_data_on_sim_object_type(
+            AIRCRAFT_DATA_REQUEST,
+            AIRCRAFT_STATUS_DEFINITION,
+            0,
+            ObjectType::User,
+        )
+    }
+
+    /// Processes the messages of the simulator.
+    ///
+    /// The original receives the messages in the poll loop and maps a
+    /// sample of the aircraft status onto the published telemetry.
+    pub fn poll(&mut self) -> Result<Vec<SimEvent>, TransportError> {
+        let poll = self.lifecycle.begin_poll();
+        let events = match self.transport.call_dispatch() {
+            Ok(events) => events,
+            Err(error) => {
+                self.lifecycle.record_transport_failure();
+                self.lifecycle.request_reconnect(
+                    self.lifecycle.session_number(),
+                    RecoveryReason::OperationTransportFailure,
+                );
+                return Err(error);
+            }
+        };
+        tracing::trace!(poll, events = events.len(), "the SimConnect poll finished");
+
+        let session = self.lifecycle.session_number();
+        for event in &events {
+            if let SimEvent::SimObjectData {
+                define_id, data, ..
+            } = event
+            {
+                if *define_id != AIRCRAFT_STATUS_DEFINITION {
+                    continue;
+                }
+                let Some(sample) = decode_aircraft_status(data) else {
+                    continue;
+                };
+                self.publish_sample(session, &sample);
+            }
+            if let SimEvent::Quit = event {
+                self.lifecycle
+                    .request_reconnect(session, RecoveryReason::OperationTransportFailure);
+            }
+        }
+        Ok(events)
+    }
+
+    /// Publishes a sample of the aircraft status.
+    fn publish_sample(&mut self, session: u64, sample: &AircraftStatusSample) {
+        let now = SystemTime::now();
+        self.lifecycle
+            .on_aircraft_callback(session, &sample.title, now);
+        let telemetry = map_sample(sample, true);
+        if let Ok(mut published) = self.telemetry.lock() {
+            *published = telemetry.clone();
+        }
+        if let Ok(mut state) = self.state.lock() {
+            state.title = sample.title.clone();
+            state.telemetry = telemetry;
+        }
+    }
+
+    /// The number of engines that the connector reads.
+    pub fn engine_count(&self) -> usize {
+        ENGINE_COUNT
+    }
+}
+
+/// The delay before the next poll of a connected session.
+pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Adapter, AIRCRAFT_DATA_REQUEST, AIRCRAFT_STATUS_DEFINITION, FUEL_CAPACITY_DEFINITION,
+        FUEL_CAPACITY_REQUEST, FUEL_FILL_DEFINITION, FUEL_FILL_REQUEST,
+    };
+    use crate::definition::{aircraft_status, DataType};
+    use crate::transport::{
+        ObjectRequest, ObjectType, SimConnectTransport, SimEvent, TransportError,
+    };
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct FakeTransport {
+        opened: RefCell<Vec<String>>,
+        closed: RefCell<usize>,
+        definitions: RefCell<Vec<(u32, String)>>,
+        requests: RefCell<Vec<(u32, u32)>>,
+        events: RefCell<Vec<Vec<SimEvent>>>,
+        fail_open: bool,
+    }
+
+    impl SimConnectTransport for FakeTransport {
+        fn open(&mut self, name: &str) -> Result<(), TransportError> {
+            if self.fail_open {
+                return Err(TransportError::Closed);
+            }
+            self.opened.borrow_mut().push(name.to_owned());
+            Ok(())
+        }
+
+        fn close(&mut self) {
+            *self.closed.borrow_mut() += 1;
+        }
+
+        fn add_to_data_definition(
+            &mut self,
+            definition_id: u32,
+            field: &crate::definition::Field,
+        ) -> Result<(), TransportError> {
+            self.definitions
+                .borrow_mut()
+                .push((definition_id, field.name.clone()));
+            Ok(())
+        }
+
+        fn request_data_on_sim_object_type(
+            &mut self,
+            request_id: u32,
+            definition_id: u32,
+            _radius_meters: u32,
+            _object_type: ObjectType,
+        ) -> Result<(), TransportError> {
+            self.requests.borrow_mut().push((request_id, definition_id));
+            Ok(())
+        }
+
+        fn request_data_on_sim_object(
+            &mut self,
+            request: ObjectRequest,
+        ) -> Result<(), TransportError> {
+            self.requests
+                .borrow_mut()
+                .push((request.request_id, request.definition_id));
+            Ok(())
+        }
+
+        fn call_dispatch(&mut self) -> Result<Vec<SimEvent>, TransportError> {
+            let mut queue = self.events.borrow_mut();
+            if queue.is_empty() {
+                return Ok(Vec::new());
+            }
+            Ok(queue.remove(0))
+        }
+    }
+
+    fn sample_bytes(title: &str) -> Vec<u8> {
+        let definition = aircraft_status();
+        let mut bytes = vec![0_u8; definition.sample_size()];
+        bytes[..title.len()].copy_from_slice(title.as_bytes());
+        bytes
+    }
+
+    #[test]
+    fn opens_a_session_and_installs_the_definitions() {
+        let transport = FakeTransport::default();
+        let mut adapter = Adapter::new(transport);
+        adapter.connect().expect("a session");
+
+        assert_eq!(adapter.lifecycle().session_number(), 1);
+        assert!(adapter.state().connected);
+        assert!(adapter.state().running);
+    }
+
+    #[test]
+    fn installs_the_definition_of_the_aircraft_status_in_order() {
+        let transport = FakeTransport::default();
+        let mut adapter = Adapter::new(transport);
+        adapter.connect().expect("a session");
+
+        let definitions = adapter.transport_definitions();
+        assert_eq!(definitions[0].0, AIRCRAFT_STATUS_DEFINITION);
+        assert_eq!(definitions[0].1, "title");
+        assert_eq!(definitions[1].1, "Plane Latitude");
+    }
+
+    #[test]
+    fn asks_for_the_data_of_the_user_aircraft() {
+        let transport = FakeTransport::default();
+        let mut adapter = Adapter::new(transport);
+        adapter.connect().expect("a session");
+        adapter.request_aircraft_status().expect("a request");
+        adapter.request_fuel_capacity().expect("a request");
+        adapter.request_fuel_level().expect("a request");
+
+        let requests = adapter.transport_requests();
+        assert!(requests.contains(&(AIRCRAFT_DATA_REQUEST, AIRCRAFT_STATUS_DEFINITION)));
+        assert!(requests.contains(&(FUEL_CAPACITY_REQUEST, FUEL_CAPACITY_DEFINITION)));
+        assert!(requests.contains(&(FUEL_FILL_REQUEST, FUEL_FILL_DEFINITION)));
+    }
+
+    #[test]
+    fn publishes_the_telemetry_of_a_sample() {
+        let transport = FakeTransport {
+            events: RefCell::new(vec![vec![SimEvent::SimObjectData {
+                request_id: AIRCRAFT_DATA_REQUEST,
+                object_id: 1,
+                define_id: AIRCRAFT_STATUS_DEFINITION,
+                data: sample_bytes("PMDG 737"),
+            }]]),
+            ..FakeTransport::default()
+        };
+        let mut adapter = Adapter::new(transport);
+        adapter.connect().expect("a session");
+        adapter.poll().expect("a poll");
+
+        let telemetry = adapter.telemetry();
+        assert_eq!(telemetry.title, "PMDG 737");
+        assert!(telemetry.connected);
+        assert_eq!(adapter.state().title, "PMDG 737");
+        assert_eq!(
+            adapter.lifecycle().operation_ready_session(),
+            Some(adapter.lifecycle().session_number())
+        );
+    }
+
+    #[test]
+    fn ignores_a_sample_of_another_definition() {
+        let transport = FakeTransport {
+            events: RefCell::new(vec![vec![SimEvent::SimObjectData {
+                request_id: FUEL_FILL_REQUEST,
+                object_id: 1,
+                define_id: FUEL_FILL_DEFINITION,
+                data: sample_bytes("PMDG 737"),
+            }]]),
+            ..FakeTransport::default()
+        };
+        let mut adapter = Adapter::new(transport);
+        adapter.connect().expect("a session");
+        adapter.poll().expect("a poll");
+        assert_eq!(adapter.telemetry().title, "None");
+    }
+
+    #[test]
+    fn closes_the_session() {
+        let transport = FakeTransport::default();
+        let mut adapter = Adapter::new(transport);
+        adapter.connect().expect("a session");
+        adapter.disconnect();
+        assert!(!adapter.state().connected);
+        assert!(!adapter.state().running);
+        assert_eq!(adapter.telemetry().title, "None");
+    }
+
+    #[test]
+    fn keeps_the_data_type_of_the_definitions() {
+        assert_eq!(aircraft_status().fields[0].data_type, DataType::String256);
+    }
+
+    #[test]
+    fn reports_a_failed_connection() {
+        let transport = FakeTransport {
+            fail_open: true,
+            ..FakeTransport::default()
+        };
+        let mut adapter = Adapter::new(transport);
+        assert!(adapter.connect().is_err());
+        assert_eq!(adapter.lifecycle().session_number(), 0);
+    }
+
+    // The helper keeps the borrow checker happy in the tests above.
+    impl Adapter<FakeTransport> {
+        fn transport_definitions(&self) -> Vec<(u32, String)> {
+            self.transport.definitions.borrow().clone()
+        }
+
+        fn transport_requests(&self) -> Vec<(u32, u32)> {
+            self.transport.requests.borrow().clone()
+        }
+    }
+}

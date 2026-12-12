@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Extension, Request, State};
 use axum::http::Method;
 use axum::middleware;
 use axum::response::{Json, Response};
@@ -25,6 +25,8 @@ mod nav_pack;
 mod oauth;
 mod settings_file;
 mod sim_api;
+mod sim_bridge;
+mod sim_diagnostics;
 mod sim_probe;
 mod sim_state;
 mod static_files;
@@ -66,6 +68,8 @@ pub struct ServerHandle {
     sim_state: Arc<sim_state::SimStateStore>,
     account_status: Arc<std::sync::RwLock<sim_state::AccountStatus>>,
     nav_packs: Arc<nav_pack::NavPackStore>,
+    simulator: Option<sim_bridge::SimulatorHandle>,
+    simulator_lifecycle: Arc<openefb_simconnect::lifecycle::Lifecycle>,
 }
 
 impl ServerHandle {
@@ -122,6 +126,49 @@ impl ServerHandle {
     /// The published snapshot of the simulator.
     pub fn sim_state(&self) -> SimState {
         self.sim_state.snapshot()
+    }
+
+    /// Starts the connection to Microsoft Flight Simulator.
+    ///
+    /// The original connector opens the SimConnect session as soon as it
+    /// starts and reconnects whenever the simulator appears. The Rust port
+    /// does the same in a background thread.
+    pub fn start_simulator(&mut self) -> Result<(), String> {
+        if self.simulator.is_some() {
+            return Ok(());
+        }
+        #[cfg(windows)]
+        {
+            let transport = openefb_simconnect::native::NativeTransport::load()
+                .map_err(|error| error.to_string())?;
+            self.simulator = Some(sim_bridge::start(
+                transport,
+                Arc::clone(&self.sim_state),
+                Arc::clone(&self.simulator_lifecycle),
+            ));
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            Err("the SimConnect adapter is only available on Windows".to_owned())
+        }
+    }
+
+    /// Stops the connection to Microsoft Flight Simulator.
+    pub fn stop_simulator(&mut self) {
+        if let Some(mut simulator) = self.simulator.take() {
+            simulator.stop();
+        }
+    }
+
+    /// The health of the SimConnect session.
+    ///
+    /// The original reports the same snapshot in its diagnostics.
+    pub fn simulator_health(&self) -> Option<openefb_simconnect::HealthSnapshot> {
+        Some(self.simulator_lifecycle.health_snapshot(
+            sim_bridge::is_simulator_process_running(),
+            std::time::SystemTime::now(),
+        ))
     }
 
     /// Applies the account facts that the simulator status reports.
@@ -259,10 +306,17 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let sim_state = Arc::new(sim_state::SimStateStore::default());
     let account_status = Arc::new(std::sync::RwLock::new(sim_state::AccountStatus::default()));
     let nav_packs = Arc::new(nav_pack::default_store(config.frontend_root.clone()));
+    // The original keeps the lifecycle of the connector in the process, so it
+    // exists even before the native session was opened. The diagnostics
+    // routes report it.
+    let simulator_lifecycle = Arc::new(openefb_simconnect::lifecycle::Lifecycle::new());
+    let simulator_control = Arc::new(std::sync::RwLock::new(Some(
+        sim_bridge::SimulatorControl::new(Arc::clone(&simulator_lifecycle)),
+    )));
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
-        local_origin: format!("http://127.0.0.1:{CONNECTOR_PORT}"),
+        local_origin: format!("http://localhost:{CONNECTOR_PORT}"),
         frontend_root: config.frontend_root,
         archives: Arc::clone(&archives),
         api_access: Arc::clone(&api_access),
@@ -275,6 +329,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         sim_state: Arc::clone(&sim_state),
         account_status: Arc::clone(&account_status),
         nav_packs: Arc::clone(&nav_packs),
+        simulator_control: Arc::clone(&simulator_control),
     };
     let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -313,6 +368,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         sim_state,
         account_status,
         nav_packs,
+        simulator: None,
+        simulator_lifecycle,
     })
 }
 
@@ -342,7 +399,11 @@ fn router(state: AppState, api_access: Arc<connector_api::ConnectorApiAccess>) -
 /// It also sends `POST` requests through a dedicated switch. A `POST` to a
 /// path that the original does not know is reported as an unknown endpoint
 /// instead of being served from the frontend tree.
-async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
+async fn dispatch(
+    State(state): State<AppState>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    request: Request,
+) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_ascii_lowercase();
 
@@ -358,6 +419,16 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
         }
         "/efbx/simdata" => sim_api::sim_data(State(state), method).await,
         "/simdata/status" => sim_api::sim_status(State(state), method).await,
+        "/efbx/simconnect/health" => sim_diagnostics::health(State(state), method).await,
+        "/efbx/simconnect/reconnect" => {
+            sim_diagnostics::reconnect(
+                State(state),
+                method,
+                request.headers().clone(),
+                connect_info,
+            )
+            .await
+        }
         "/efbx/admin/macent" => frontend_api::device_identity(State(state), method).await,
         "/efbx/private-store" => frontend_api::private_store(State(state), method, request).await,
         _ if method == Method::POST => {
@@ -390,6 +461,7 @@ struct AppState {
     sim_state: Arc<sim_state::SimStateStore>,
     account_status: Arc<std::sync::RwLock<sim_state::AccountStatus>>,
     nav_packs: Arc<nav_pack::NavPackStore>,
+    simulator_control: Arc<std::sync::RwLock<Option<sim_bridge::SimulatorControl>>>,
 }
 
 impl AppState {
@@ -404,6 +476,14 @@ impl AppState {
             .read()
             .map(|status| *status)
             .unwrap_or_default()
+    }
+
+    /// The shared control of the SimConnect session, if the connector runs.
+    fn simulator_control(&self) -> Option<sim_bridge::SimulatorControl> {
+        self.simulator_control
+            .read()
+            .ok()
+            .and_then(|control| control.clone())
     }
 }
 

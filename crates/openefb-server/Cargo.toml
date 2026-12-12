@@ -15,6 +15,7 @@ getrandom.workspace = true
 hmac.workspace = true
 iana-time-zone.workspace = true
 openefb-core.path = "../openefb-core"
+openefb-simconnect.path = "../openefb-simconnect"
 reqwest.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -1,0 +1,372 @@
+//! The seam between the connector and the native SimConnect library.
+//!
+//! The original connector talks to the managed wrapper of SimConnect. The
+//! wrapper sits on top of the native `SimConnect.dll`, which exposes a plain
+//! C API. The port binds the native API directly and hides it behind this
+//! trait, so that the lifecycle and the mapping of a sample can be tested
+//! without a running simulator.
+
+use crate::definition::{DataType, Field};
+
+/// The error of the native transport.
+#[derive(Debug, Clone)]
+pub enum TransportError {
+    /// The native library could not be found.
+    LibraryNotFound(String),
+    /// The native library does not export a required function.
+    MissingExport(&'static str),
+    /// The native library reported a failure.
+    Native {
+        /// The name of the native call.
+        operation: &'static str,
+        /// The `HRESULT` of the native call.
+        hresult: i32,
+    },
+    /// The native library was called after it was closed.
+    Closed,
+}
+
+impl std::fmt::Display for TransportError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LibraryNotFound(path) => {
+                write!(formatter, "the SimConnect library was not found at {path}")
+            }
+            Self::MissingExport(name) => {
+                write!(formatter, "the SimConnect library does not export {name}")
+            }
+            Self::Native { operation, hresult } => {
+                write!(
+                    formatter,
+                    "the SimConnect call {operation} failed with the HRESULT 0x{hresult:08X}"
+                )
+            }
+            Self::Closed => write!(formatter, "the SimConnect session is closed"),
+        }
+    }
+}
+
+impl std::error::Error for TransportError {}
+
+/// The period of a data request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Period {
+    /// The data is never requested.
+    Never,
+    /// The data is requested once.
+    Once,
+    /// The data is requested once per visual frame.
+    VisualFrame,
+    /// The data is requested once per simulation frame.
+    SimFrame,
+    /// The data is requested once per second.
+    Second,
+}
+
+impl Period {
+    /// The value of the native `SIMCONNECT_PERIOD` enumeration.
+    pub const fn native_value(self) -> u32 {
+        match self {
+            Self::Never => 0,
+            Self::Once => 1,
+            Self::VisualFrame => 2,
+            Self::SimFrame => 3,
+            Self::Second => 4,
+        }
+    }
+}
+
+/// The object type of a data request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectType {
+    /// The object of the user.
+    User,
+    /// Every object.
+    All,
+    /// Every aircraft.
+    Aircraft,
+    /// Every helicopter.
+    Helicopter,
+    /// Every boat.
+    Boat,
+    /// Every ground object.
+    Ground,
+    /// Every hot air balloon.
+    HotAirBalloon,
+    /// Every animal.
+    Animal,
+    /// The avatar of the user.
+    UserAvatar,
+    /// The current object of the user.
+    UserCurrent,
+}
+
+impl ObjectType {
+    /// The value of the native `SIMCONNECT_SIMOBJECT_TYPE` enumeration.
+    pub const fn native_value(self) -> u32 {
+        match self {
+            Self::User => 0,
+            Self::All => 1,
+            Self::Aircraft => 2,
+            Self::Helicopter => 3,
+            Self::Boat => 4,
+            Self::Ground => 5,
+            Self::HotAirBalloon => 6,
+            Self::Animal => 7,
+            Self::UserAvatar => 8,
+            Self::UserCurrent => 9,
+        }
+    }
+}
+
+/// The identity of the simulator, as the open event reports it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenInfo {
+    /// The name of the simulator.
+    pub application_name: String,
+    /// The major version of the simulator.
+    pub application_version_major: u32,
+    /// The minor version of the simulator.
+    pub application_version_minor: u32,
+    /// The build of the simulator.
+    pub application_build_major: u32,
+    /// The build of the simulator.
+    pub application_build_minor: u32,
+    /// The major version of the SimConnect library.
+    pub simconnect_version_major: u32,
+    /// The minor version of the SimConnect library.
+    pub simconnect_version_minor: u32,
+    /// The build of the SimConnect library.
+    pub simconnect_build_major: u32,
+    /// The build of the SimConnect library.
+    pub simconnect_build_minor: u32,
+}
+
+/// A message that the simulator sent.
+#[derive(Debug, Clone)]
+pub enum SimEvent {
+    /// The session was opened.
+    Open(OpenInfo),
+    /// The simulator closed the session.
+    Quit,
+    /// A sample of a data definition arrived.
+    SimObjectData {
+        /// The id of the request that asked for the sample.
+        request_id: u32,
+        /// The id of the object that sent the sample.
+        object_id: u32,
+        /// The id of the data definition of the sample.
+        define_id: u32,
+        /// The raw bytes of the sample.
+        data: Vec<u8>,
+    },
+    /// The simulator reported an exception.
+    Exception {
+        /// The kind of the exception.
+        exception: u32,
+        /// The id of the sent data.
+        send_id: u32,
+        /// The index of the sent data.
+        index: u32,
+    },
+    /// A message that the port does not use.
+    Other {
+        /// The kind of the message.
+        id: u32,
+    },
+}
+
+/// The parameters of a data request on one object.
+///
+/// The native call takes nine arguments, so they are grouped in a struct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectRequest {
+    /// The id of the request.
+    pub request_id: u32,
+    /// The id of the data definition.
+    pub definition_id: u32,
+    /// The id of the object.
+    pub object_id: u32,
+    /// The period of the request.
+    pub period: Period,
+    /// The flags of the request.
+    pub flags: u32,
+    /// The origin of the request.
+    pub origin: u32,
+    /// The interval of the request.
+    pub interval: u32,
+    /// The limit of the request.
+    pub limit: u32,
+}
+
+/// The native transport of the connector.
+///
+/// The trait is the seam that keeps the lifecycle testable. The Windows
+/// implementation binds the native library, the tests use a fake.
+pub trait SimConnectTransport: Send {
+    /// Opens a session with the given name.
+    fn open(&mut self, name: &str) -> Result<(), TransportError>;
+
+    /// Closes the session.
+    fn close(&mut self);
+
+    /// Adds one entry to a data definition.
+    fn add_to_data_definition(
+        &mut self,
+        definition_id: u32,
+        field: &Field,
+    ) -> Result<(), TransportError>;
+
+    /// Asks for the data of every object of a kind.
+    fn request_data_on_sim_object_type(
+        &mut self,
+        request_id: u32,
+        definition_id: u32,
+        radius_meters: u32,
+        object_type: ObjectType,
+    ) -> Result<(), TransportError>;
+
+    /// Asks for the data of one object.
+    fn request_data_on_sim_object(&mut self, request: ObjectRequest) -> Result<(), TransportError>;
+
+    /// Processes the messages that the simulator sent.
+    fn call_dispatch(&mut self) -> Result<Vec<SimEvent>, TransportError>;
+}
+
+/// The value of the native `SIMCONNECT_DATATYPE` enumeration.
+pub const fn native_data_type(data_type: DataType) -> u32 {
+    match data_type {
+        DataType::Int32 => 1,
+        DataType::Int64 => 2,
+        DataType::Float32 => 3,
+        DataType::Float64 => 4,
+        DataType::String256 => 9,
+    }
+}
+
+/// The name of the connector in the SimConnect configuration.
+///
+/// The original connector registers itself under this name, so the
+/// configuration file of the user keeps the same entries.
+pub const CONNECTOR_NAME: &str = "efbxConnector";
+
+/// The configuration index of the per-user SimConnect configuration.
+///
+/// The original connector passes `SIMCONNECT_OPEN_CONFIGINDEX_LOCAL`, which
+/// is the largest value of the enumeration.
+pub const CONFIG_INDEX_LOCAL: u32 = u32::MAX;
+
+/// A transport that is not connected to a simulator.
+///
+/// The port uses it when the native library is missing, so that the server
+/// keeps running and reports that the simulator is not connected.
+#[derive(Debug, Default)]
+pub struct UnavailableTransport {
+    reason: Option<TransportError>,
+}
+
+impl UnavailableTransport {
+    /// Builds a transport that reports the given reason.
+    pub fn with_reason(reason: TransportError) -> Self {
+        Self {
+            reason: Some(reason),
+        }
+    }
+
+    /// The reason why the transport is unavailable.
+    pub fn reason(&self) -> Option<&TransportError> {
+        self.reason.as_ref()
+    }
+}
+
+impl SimConnectTransport for UnavailableTransport {
+    fn open(&mut self, _name: &str) -> Result<(), TransportError> {
+        match &self.reason {
+            Some(reason) => Err(reason.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn close(&mut self) {}
+
+    fn add_to_data_definition(
+        &mut self,
+        _definition_id: u32,
+        _field: &Field,
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn request_data_on_sim_object_type(
+        &mut self,
+        _request_id: u32,
+        _definition_id: u32,
+        _radius_meters: u32,
+        _object_type: ObjectType,
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn request_data_on_sim_object(
+        &mut self,
+        _request: ObjectRequest,
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn call_dispatch(&mut self) -> Result<Vec<SimEvent>, TransportError> {
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        native_data_type, ObjectRequest, ObjectType, Period, SimConnectTransport,
+        UnavailableTransport,
+    };
+    use crate::definition::{DataType, Field};
+
+    #[test]
+    fn maps_the_data_types_to_the_native_values() {
+        assert_eq!(native_data_type(DataType::Int32), 1);
+        assert_eq!(native_data_type(DataType::Int64), 2);
+        assert_eq!(native_data_type(DataType::Float32), 3);
+        assert_eq!(native_data_type(DataType::Float64), 4);
+        assert_eq!(native_data_type(DataType::String256), 9);
+    }
+
+    #[test]
+    fn maps_the_periods_and_the_object_types() {
+        assert_eq!(Period::Second.native_value(), 4);
+        assert_eq!(Period::Never.native_value(), 0);
+        assert_eq!(ObjectType::User.native_value(), 0);
+        assert_eq!(ObjectType::Aircraft.native_value(), 2);
+    }
+
+    #[test]
+    fn accepts_every_call_of_an_unavailable_transport() {
+        let mut transport = UnavailableTransport::default();
+        assert!(transport.open("efbxConnector").is_ok());
+        assert!(transport
+            .add_to_data_definition(0, &Field::new("title", None, DataType::String256))
+            .is_ok());
+        assert!(transport
+            .request_data_on_sim_object_type(0, 0, 0, ObjectType::User)
+            .is_ok());
+        assert!(transport
+            .request_data_on_sim_object(ObjectRequest {
+                request_id: 0,
+                definition_id: 0,
+                object_id: 0,
+                period: Period::Second,
+                flags: 0,
+                origin: 0,
+                interval: 0,
+                limit: 0,
+            })
+            .is_ok());
+        assert!(transport.call_dispatch().expect("no events").is_empty());
+        transport.close();
+    }
+}

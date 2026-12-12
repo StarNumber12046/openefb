@@ -1,0 +1,691 @@
+//! The Windows transport that binds the native `SimConnect.dll`.
+//!
+//! The original connector uses the managed wrapper of SimConnect. The
+//! wrapper sits on top of the native library, which exposes a plain C API
+//! that this module binds directly:
+//!
+//! ```c
+//! HRESULT SimConnect_Open(void **phSimConnect, const char *szName,
+//!                          HWND hWnd, DWORD UserEventWin32,
+//!                          HANDLE hEventHandle, DWORD ConfigIndex);
+//! HRESULT SimConnect_AddToDataDefinition(HANDLE hSimConnect, DWORD DefinitionID,
+//!                                       const char *szDataDef, const char *szUnits,
+//!                                       SIMCONNECT_DATATYPE DatumType,
+//!                                       float fEpsilon, DWORD DatumID);
+//! HRESULT SimConnect_RequestDataOnSimObjectType(HANDLE hSimConnect, DWORD RequestID,
+//!                                               DWORD DefinitionID, DWORD dwRadiusMeters,
+//!                                               SIMCONNECT_SIMOBJECT_TYPE type);
+//! HRESULT SimConnect_CallDispatch(HANDLE hSimConnect,
+//!                                 void (*pfnCallDispatch)(SIMCONNECT_RECV *, DWORD, void *),
+//!                                 void *pContext);
+//! HRESULT SimConnect_Close(HANDLE hSimConnect);
+//! ```
+//!
+//! The port passes the same values as the original: no window, no event
+//! handle, the local configuration and the name `efbxConnector`.
+
+use std::ffi::{c_char, c_void, CString};
+use std::path::{Path, PathBuf};
+use std::ptr;
+
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
+
+use crate::definition::Field;
+use crate::transport::{
+    native_data_type, ObjectRequest, ObjectType, SimConnectTransport, SimEvent, TransportError,
+    CONFIG_INDEX_LOCAL, CONNECTOR_NAME,
+};
+
+/// The value of the native `SIMCONNECT_UNUSED` constant.
+pub const SIMCONNECT_UNUSED: u32 = u32::MAX;
+
+/// The size of the header that every received packet starts with.
+const RECV_HEADER_SIZE: usize = 12;
+
+/// The size of the header of a data sample.
+const RECV_DATA_HEADER_SIZE: usize = 40;
+
+/// The id of the exception packet.
+const RECV_ID_EXCEPTION: u32 = 1;
+
+/// The id of the open packet.
+const RECV_ID_OPEN: u32 = 2;
+
+/// The id of the quit packet.
+const RECV_ID_QUIT: u32 = 3;
+
+/// The id of the data packet.
+const RECV_ID_SIMOBJECT_DATA: u32 = 8;
+
+/// The id of the data packet of a definition with a type.
+const RECV_ID_SIMOBJECT_DATA_BYTYPE: u32 = 9;
+
+/// The largest number of dispatch rounds of one call.
+///
+/// The native library dispatches the messages that are waiting in its queue.
+/// The loop stops as soon as a round delivers nothing, so the limit only
+/// protects against a simulator that sends data without a pause.
+const MAX_DISPATCH_ROUNDS: usize = 64;
+
+/// The path of the environment variable that overrides the library.
+pub const LIBRARY_PATH_VARIABLE: &str = "OPENEFB_SIMCONNECT_DLL";
+
+type OpenFn =
+    unsafe extern "system" fn(*mut *mut c_void, *const c_char, isize, u32, *mut c_void, u32) -> i32;
+type CloseFn = unsafe extern "system" fn(*mut c_void) -> i32;
+type AddToDataDefinitionFn =
+    unsafe extern "system" fn(*mut c_void, u32, *const c_char, *const c_char, u32, f32, u32) -> i32;
+type RequestDataOnSimObjectTypeFn =
+    unsafe extern "system" fn(*mut c_void, u32, u32, u32, u32) -> i32;
+type RequestDataOnSimObjectFn =
+    unsafe extern "system" fn(*mut c_void, u32, u32, u32, u32, u32, u32, u32, u32) -> i32;
+type CallDispatchFn = unsafe extern "system" fn(
+    *mut c_void,
+    Option<unsafe extern "system" fn(*mut c_void, u32, *mut c_void)>,
+    *mut c_void,
+) -> i32;
+
+/// The native library that the transport binds.
+struct NativeLibrary {
+    module: windows::Win32::Foundation::HMODULE,
+    open: OpenFn,
+    close: CloseFn,
+    add_to_data_definition: AddToDataDefinitionFn,
+    request_data_on_sim_object_type: RequestDataOnSimObjectTypeFn,
+    request_data_on_sim_object: RequestDataOnSimObjectFn,
+    call_dispatch: CallDispatchFn,
+}
+
+// The library handle is only used to resolve the exports. The library itself
+// stays loaded for the lifetime of the process, so the function pointers
+// remain valid.
+unsafe impl Send for NativeLibrary {}
+
+impl NativeLibrary {
+    /// Loads the native library from the given path.
+    fn load(path: &Path) -> Result<Self, TransportError> {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::LibraryLoader::LoadLibraryW;
+
+        let wide = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>();
+        let module = unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) }
+            .map_err(|_| TransportError::LibraryNotFound(path.display().to_string()))?;
+
+        unsafe {
+            let open = resolve::<OpenFn>(module, "SimConnect_Open")?;
+            let close = resolve::<CloseFn>(module, "SimConnect_Close")?;
+            let add_to_data_definition =
+                resolve::<AddToDataDefinitionFn>(module, "SimConnect_AddToDataDefinition")?;
+            let request_data_on_sim_object_type = resolve::<RequestDataOnSimObjectTypeFn>(
+                module,
+                "SimConnect_RequestDataOnSimObjectType",
+            )?;
+            let request_data_on_sim_object =
+                resolve::<RequestDataOnSimObjectFn>(module, "SimConnect_RequestDataOnSimObject")?;
+            let call_dispatch = resolve::<CallDispatchFn>(module, "SimConnect_CallDispatch")?;
+            Ok(Self {
+                module,
+                open,
+                close,
+                add_to_data_definition,
+                request_data_on_sim_object_type,
+                request_data_on_sim_object,
+                call_dispatch,
+            })
+        }
+    }
+}
+
+/// Resolves one export of the native library.
+///
+/// The name of an export is a null terminated string. A Rust string literal
+/// is not terminated, so the name is copied into a buffer that is.
+unsafe fn resolve<T: Copy>(
+    module: windows::Win32::Foundation::HMODULE,
+    name: &'static str,
+) -> Result<T, TransportError> {
+    use windows::core::PCSTR;
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
+
+    let terminated = CString::new(name).map_err(|_| TransportError::MissingExport(name))?;
+    let address = unsafe { GetProcAddress(module, PCSTR::from_raw(terminated.as_ptr().cast())) }
+        .ok_or(TransportError::MissingExport(name))?;
+    Ok(unsafe { std::mem::transmute_copy(&address) })
+}
+
+/// The transport that talks to the native library.
+pub struct NativeTransport {
+    library: NativeLibrary,
+    session: *mut c_void,
+}
+
+impl NativeTransport {
+    /// Loads the native library without opening a session.
+    ///
+    /// The connection loop of the original opens the session itself and
+    /// retries with a backoff, so the library and the session are separate
+    /// steps here as well.
+    pub fn load() -> Result<Self, TransportError> {
+        let path = find_library().ok_or_else(|| {
+            TransportError::LibraryNotFound(
+                "the SimConnect library was not found in the installation".to_owned(),
+            )
+        })?;
+        let library = NativeLibrary::load(&path)?;
+        Ok(Self {
+            library,
+            session: ptr::null_mut(),
+        })
+    }
+
+    /// Loads the native library and opens a session.
+    pub fn connect() -> Result<Self, TransportError> {
+        let mut transport = Self::load()?;
+        transport.open(CONNECTOR_NAME)?;
+        Ok(transport)
+    }
+
+    /// Whether the session is open.
+    pub fn is_open(&self) -> bool {
+        !self.session.is_null()
+    }
+}
+
+impl Drop for NativeTransport {
+    fn drop(&mut self) {
+        self.close();
+        unsafe {
+            windows::Win32::Foundation::FreeLibrary(self.library.module).ok();
+        }
+    }
+}
+
+// The native session is only used from the thread that owns the adapter.
+unsafe impl Send for NativeTransport {}
+
+impl SimConnectTransport for NativeTransport {
+    fn open(&mut self, name: &str) -> Result<(), TransportError> {
+        let mut session: *mut c_void = ptr::null_mut();
+        let name = CString::new(name).map_err(|_| TransportError::Native {
+            operation: "SimConnect_Open",
+            hresult: -1,
+        })?;
+        let result = unsafe {
+            (self.library.open)(
+                &mut session,
+                name.as_ptr(),
+                0,
+                0,
+                ptr::null_mut(),
+                CONFIG_INDEX_LOCAL,
+            )
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_Open",
+                hresult: result,
+            });
+        }
+        self.session = session;
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        if self.session.is_null() {
+            return;
+        }
+        unsafe {
+            (self.library.close)(self.session);
+        }
+        self.session = ptr::null_mut();
+    }
+
+    fn add_to_data_definition(
+        &mut self,
+        definition_id: u32,
+        field: &Field,
+    ) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+
+        let name = CString::new(field.name.as_str()).map_err(|_| TransportError::Native {
+            operation: "SimConnect_AddToDataDefinition",
+            hresult: -1,
+        })?;
+        let unit = field
+            .unit
+            .as_deref()
+            .map(CString::new)
+            .transpose()
+            .map_err(|_| TransportError::Native {
+                operation: "SimConnect_AddToDataDefinition",
+                hresult: -1,
+            })?;
+        let unit_pointer = unit
+            .as_ref()
+            .map(|unit| unit.as_ptr())
+            .unwrap_or(ptr::null());
+
+        let result = unsafe {
+            (self.library.add_to_data_definition)(
+                self.session,
+                definition_id,
+                name.as_ptr(),
+                unit_pointer,
+                native_data_type(field.data_type),
+                field.size,
+                SIMCONNECT_UNUSED,
+            )
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_AddToDataDefinition",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn request_data_on_sim_object_type(
+        &mut self,
+        request_id: u32,
+        definition_id: u32,
+        radius_meters: u32,
+        object_type: ObjectType,
+    ) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let result = unsafe {
+            (self.library.request_data_on_sim_object_type)(
+                self.session,
+                request_id,
+                definition_id,
+                radius_meters,
+                object_type.native_value(),
+            )
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_RequestDataOnSimObjectType",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn request_data_on_sim_object(&mut self, request: ObjectRequest) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let result = unsafe {
+            (self.library.request_data_on_sim_object)(
+                self.session,
+                request.request_id,
+                request.definition_id,
+                request.object_id,
+                request.period.native_value(),
+                request.flags,
+                request.origin,
+                request.interval,
+                request.limit,
+            )
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_RequestDataOnSimObject",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn call_dispatch(&mut self) -> Result<Vec<SimEvent>, TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+
+        let mut events = Vec::new();
+        for _ in 0..MAX_DISPATCH_ROUNDS {
+            let mut context = DispatchContext { events: Vec::new() };
+            let result = unsafe {
+                (self.library.call_dispatch)(
+                    self.session,
+                    Some(dispatch_callback),
+                    &mut context as *mut DispatchContext as *mut c_void,
+                )
+            };
+            if result < 0 {
+                return Err(TransportError::Native {
+                    operation: "SimConnect_CallDispatch",
+                    hresult: result,
+                });
+            }
+            if context.events.is_empty() {
+                break;
+            }
+            events.append(&mut context.events);
+        }
+        Ok(events)
+    }
+}
+
+/// The state that the dispatch callback fills.
+struct DispatchContext {
+    events: Vec<SimEvent>,
+}
+
+/// The callback of the native library.
+unsafe extern "system" fn dispatch_callback(data: *mut c_void, size: u32, context: *mut c_void) {
+    if data.is_null() || context.is_null() {
+        return;
+    }
+
+    let context = unsafe { &mut *(context as *mut DispatchContext) };
+    let bytes = unsafe { std::slice::from_raw_parts(data as *const u8, size as usize) };
+    if let Some(event) = decode_packet(bytes) {
+        context.events.push(event);
+    }
+}
+
+/// Decodes one packet of the native library.
+///
+/// The layout of the packets is the one of the public `SimConnect.h`:
+///
+/// - every packet starts with `dwSize`, `dwVersion` and `dwID`;
+/// - the open packet holds a name of 256 bytes and ten counters;
+/// - the data packet holds seven counters and then the sample.
+fn decode_packet(bytes: &[u8]) -> Option<SimEvent> {
+    if bytes.len() < RECV_HEADER_SIZE {
+        return None;
+    }
+
+    // The packet carries its own size. The library sometimes hands out a
+    // buffer that is larger than the packet, so the size bounds the
+    // decoding.
+    let packet_size = read_u32(bytes, 0) as usize;
+    let bytes = &bytes[..packet_size.clamp(RECV_HEADER_SIZE, bytes.len())];
+
+    let id = read_u32(bytes, 8);
+    match id {
+        RECV_ID_EXCEPTION => {
+            if bytes.len() >= RECV_HEADER_SIZE + 12 {
+                Some(SimEvent::Exception {
+                    exception: read_u32(bytes, RECV_HEADER_SIZE),
+                    send_id: read_u32(bytes, RECV_HEADER_SIZE + 4),
+                    index: read_u32(bytes, RECV_HEADER_SIZE + 8),
+                })
+            } else {
+                None
+            }
+        }
+        RECV_ID_OPEN => {
+            // The native `SIMCONNECT_RECV_OPEN` holds a name of 256 bytes
+            // and ten counters behind the common header.
+            Some(SimEvent::Open(crate::transport::OpenInfo {
+                application_name: read_fixed_string(bytes, RECV_HEADER_SIZE, 256),
+                application_version_major: read_u32(bytes, RECV_HEADER_SIZE + 256),
+                application_version_minor: read_u32(bytes, RECV_HEADER_SIZE + 260),
+                application_build_major: read_u32(bytes, RECV_HEADER_SIZE + 264),
+                application_build_minor: read_u32(bytes, RECV_HEADER_SIZE + 268),
+                simconnect_version_major: read_u32(bytes, RECV_HEADER_SIZE + 272),
+                simconnect_version_minor: read_u32(bytes, RECV_HEADER_SIZE + 276),
+                simconnect_build_major: read_u32(bytes, RECV_HEADER_SIZE + 280),
+                simconnect_build_minor: read_u32(bytes, RECV_HEADER_SIZE + 284),
+            }))
+        }
+        RECV_ID_QUIT => Some(SimEvent::Quit),
+        RECV_ID_SIMOBJECT_DATA | RECV_ID_SIMOBJECT_DATA_BYTYPE => {
+            if bytes.len() >= RECV_DATA_HEADER_SIZE {
+                Some(SimEvent::SimObjectData {
+                    request_id: read_u32(bytes, RECV_HEADER_SIZE),
+                    object_id: read_u32(bytes, RECV_HEADER_SIZE + 4),
+                    define_id: read_u32(bytes, RECV_HEADER_SIZE + 8),
+                    data: bytes[RECV_DATA_HEADER_SIZE..].to_vec(),
+                })
+            } else {
+                None
+            }
+        }
+        other => Some(SimEvent::Other { id: other }),
+    }
+}
+
+/// Reads one unsigned integer of a packet.
+fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+    bytes
+        .get(offset..offset + 4)
+        .and_then(|slice| slice.try_into().ok())
+        .map(u32::from_le_bytes)
+        .unwrap_or(0)
+}
+
+/// Reads a fixed size, null terminated string of a packet.
+fn read_fixed_string(bytes: &[u8], offset: usize, length: usize) -> String {
+    let slice = bytes.get(offset..offset + length).unwrap_or_default();
+    let end = slice
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(slice.len());
+    String::from_utf8_lossy(&slice[..end]).into_owned()
+}
+
+/// Finds the native library.
+///
+/// The port looks at the environment variable first, then at the directory of
+/// the executable and at the installation of the original application. The
+/// original connector finds the library next to its own assembly, which is
+/// the same directory.
+pub fn find_library() -> Option<PathBuf> {
+    if let Ok(configured) = std::env::var(LIBRARY_PATH_VARIABLE) {
+        let path = PathBuf::from(configured);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(directory) = executable.parent() {
+            let candidate = directory.join("SimConnect.dll");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    if let Some(program_files) = std::env::var_os("ProgramFiles") {
+        let candidate = PathBuf::from(program_files)
+            .join("efbX")
+            .join("SimConnect.dll");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        decode_packet, find_library, read_fixed_string, read_u32, DispatchContext,
+        LIBRARY_PATH_VARIABLE, RECV_DATA_HEADER_SIZE, RECV_HEADER_SIZE,
+    };
+    use crate::transport::SimEvent;
+
+    /// Builds a packet with the common header.
+    fn packet(id: u32, body: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(RECV_HEADER_SIZE + body.len());
+        bytes.extend_from_slice(&((RECV_HEADER_SIZE + body.len()) as u32).to_le_bytes());
+        bytes.extend_from_slice(&1_u32.to_le_bytes());
+        bytes.extend_from_slice(&id.to_le_bytes());
+        bytes.extend_from_slice(body);
+        bytes
+    }
+
+    #[test]
+    fn reads_the_fields_of_a_packet() {
+        let mut bytes = vec![0_u8; 32];
+        bytes[0..4].copy_from_slice(&12_u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&9_u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&7_u32.to_le_bytes());
+        assert_eq!(read_u32(&bytes, 12), 7);
+    }
+
+    /// Loads the library of the installed application.
+    ///
+    /// The test needs the installation of the original application, so it is
+    /// ignored by default.
+    #[test]
+    #[ignore = "requires the installed SimConnect library"]
+    fn loads_the_installed_library() {
+        let path = find_library().expect("the SimConnect library of the installation");
+        println!("library: {}", path.display());
+
+        let library = super::NativeLibrary::load(&path).expect("the native library");
+        assert_ne!(
+            library.open as usize, 0,
+            "the export of the library was resolved"
+        );
+    }
+
+    #[test]
+    fn decodes_the_open_packet() {
+        let mut body = vec![0_u8; 256 + 40];
+        body[..9].copy_from_slice(b"Microsoft");
+        body[256..260].copy_from_slice(&2024_u32.to_le_bytes());
+        body[260..264].copy_from_slice(&3_u32.to_le_bytes());
+        body[272..276].copy_from_slice(&1_u32.to_le_bytes());
+
+        let Some(SimEvent::Open(open)) = decode_packet(&packet(2, &body)) else {
+            panic!("an open event");
+        };
+        assert_eq!(open.application_name, "Microsoft");
+        assert_eq!(open.application_version_major, 2024);
+        assert_eq!(open.application_version_minor, 3);
+        assert_eq!(open.simconnect_version_major, 1);
+    }
+
+    #[test]
+    fn decodes_the_data_packet() {
+        let mut body = vec![0_u8; 28 + 4];
+        body[0..4].copy_from_slice(&7_u32.to_le_bytes());
+        body[4..8].copy_from_slice(&42_u32.to_le_bytes());
+        body[8..12].copy_from_slice(&0_u32.to_le_bytes());
+        body[28..32].copy_from_slice(&1.5_f32.to_le_bytes());
+
+        let Some(SimEvent::SimObjectData {
+            request_id,
+            object_id,
+            define_id,
+            data,
+        }) = decode_packet(&packet(8, &body))
+        else {
+            panic!("a data event");
+        };
+        assert_eq!(request_id, 7);
+        assert_eq!(object_id, 42);
+        assert_eq!(define_id, 0);
+        assert_eq!(data, vec![0, 0, 192, 63]);
+    }
+
+    #[test]
+    fn decodes_the_data_packet_of_a_type() {
+        // The packet of a definition with a type has the same layout.
+        let mut body = vec![0_u8; 28];
+        body[0..4].copy_from_slice(&1_u32.to_le_bytes());
+        let Some(SimEvent::SimObjectData {
+            request_id, data, ..
+        }) = decode_packet(&packet(9, &body))
+        else {
+            panic!("a data event");
+        };
+        assert_eq!(request_id, 1);
+        assert!(data.is_empty());
+    }
+
+    #[test]
+    fn decodes_the_exception_packet() {
+        let mut body = vec![0_u8; 12];
+        body[0..4].copy_from_slice(&4_u32.to_le_bytes());
+        body[4..8].copy_from_slice(&9_u32.to_le_bytes());
+        body[8..12].copy_from_slice(&2_u32.to_le_bytes());
+
+        let Some(SimEvent::Exception {
+            exception,
+            send_id,
+            index,
+        }) = decode_packet(&packet(1, &body))
+        else {
+            panic!("an exception event");
+        };
+        assert_eq!(exception, 4);
+        assert_eq!(send_id, 9);
+        assert_eq!(index, 2);
+    }
+
+    #[test]
+    fn decodes_the_quit_packet() {
+        assert!(matches!(
+            decode_packet(&packet(3, &[])),
+            Some(SimEvent::Quit)
+        ));
+    }
+
+    #[test]
+    fn ignores_a_short_packet() {
+        assert!(decode_packet(&[0_u8; 4]).is_none());
+        // A data packet without its header is not decoded either.
+        assert!(decode_packet(&packet(8, &[0_u8; 8])).is_none());
+    }
+
+    #[test]
+    fn bounds_the_packet_by_its_own_size() {
+        // The library hands out a buffer that can be larger than the packet.
+        let mut bytes = packet(3, &[]);
+        bytes.extend_from_slice(&[0_u8; 32]);
+        assert!(matches!(decode_packet(&bytes), Some(SimEvent::Quit)));
+    }
+
+    #[test]
+    fn knows_the_size_of_the_data_header() {
+        // The data header holds seven counters behind the common header.
+        assert_eq!(RECV_DATA_HEADER_SIZE, RECV_HEADER_SIZE + 28);
+    }
+
+    #[test]
+    fn reads_a_fixed_string_of_a_packet() {
+        let bytes = b"Flight Simulator\0\0\0rest";
+        assert_eq!(read_fixed_string(bytes, 0, 18), "Flight Simulator");
+        assert_eq!(read_fixed_string(bytes, 0, 4), "Flig");
+    }
+
+    #[test]
+    fn reads_a_string_beyond_the_packet() {
+        assert_eq!(read_fixed_string(&[1, 2, 3], 10, 4), "");
+    }
+
+    #[test]
+    fn names_the_library_variable() {
+        assert_eq!(LIBRARY_PATH_VARIABLE, "OPENEFB_SIMCONNECT_DLL");
+    }
+
+    #[test]
+    fn builds_an_empty_dispatch_context() {
+        let context = DispatchContext { events: Vec::new() };
+        assert!(context.events.is_empty());
+    }
+
+    #[test]
+    fn finds_the_library_of_the_installation() {
+        // The installed application ships the library next to its assembly.
+        // The test only checks that the lookup does not panic.
+        let _ = find_library();
+    }
+}

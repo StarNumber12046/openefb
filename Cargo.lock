@@ -3843,6 +3843,7 @@ dependencies = [
  "iana-time-zone",
  "openefb-appbin",
  "openefb-core",
+ "openefb-simconnect",
  "reqwest",
  "serde_json",
  "sha2 0.10.9",
@@ -3870,6 +3871,14 @@ dependencies = [
  "webview2-com",
  "windows 0.62.2",
  "wry",
+]
+
+[[package]]
+name = "openefb-simconnect"
+version = "0.0.1"
+dependencies = [
+ "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]

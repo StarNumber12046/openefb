@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{div, prelude::*, px, rgb, size, Bounds, Context, Window, WindowBounds, WindowOptions};
 use gpui_platform::application;
-use tracing::info;
+use tracing::{info, warn};
 
 use openefb_core::{SingleInstanceGuard, APP_NAME, APP_VERSION, SINGLE_INSTANCE_NAME};
 use openefb_server::{
@@ -205,7 +205,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         info!("OpenEFB frontend root was not found; serving the development placeholder");
     }
-    let server = spawn_server(ServerConfig {
+    let mut server = spawn_server(ServerConfig {
         bind_addr,
         app_name: APP_NAME,
         app_version: APP_VERSION,
@@ -213,6 +213,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
     server.set_oauth_user_data_root(user_data_root());
     server.set_app_data_root(Some(openefb_server::default_app_data_root()));
+
+    // The original connector opens the SimConnect session as soon as it
+    // starts and reconnects whenever the simulator appears.
+    if let Err(error) = server.start_simulator() {
+        warn!(%error, "The SimConnect adapter could not be started");
+    }
 
     if let Some((session, catalogue, user_group)) = restore_session() {
         info!(user_id = %session.user_id, "The efbX account session was restored");

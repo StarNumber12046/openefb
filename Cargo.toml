@@ -5,6 +5,7 @@ members = [
     "crates/openefb-core",
     "crates/openefb-server",
     "crates/openefb-shell",
+    "crates/openefb-simconnect",
 ]
 
 [workspace.package]

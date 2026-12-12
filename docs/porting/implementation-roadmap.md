@@ -40,8 +40,8 @@ behind it.
 
 ## Phase 3 — simulator connection
 
-- [ ] Model SimConnect as its own crate seam.
-- [ ] Preserve connection/recovery behavior from the original connector.
+- [x] Model SimConnect as its own crate seam.
+- [x] Preserve connection/recovery behavior from the original connector.
 - [x] Expose simulator status through the server.
 - [ ] Add aircraft-profile loading.
 
