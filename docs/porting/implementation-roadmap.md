@@ -24,8 +24,8 @@ behind it.
 - [x] Reproduce safe disk static-file delivery, cache headers, MIME types, and
       byte ranges.
 - [x] Reproduce encrypted `app.bin` loading and per-app caching.
-- [ ] Reproduce HTML injection and frontend response headers.
-- [ ] Reproduce frontend origin, authentication, and security assumptions.
+- [x] Reproduce HTML injection and frontend response headers.
+- [x] Reproduce frontend origin, token authentication, and API access policy.
 - [ ] Integrate the installed frontend with the Rust connector.
 - [ ] Port the OAuth callback and account/session bootstrap.
 

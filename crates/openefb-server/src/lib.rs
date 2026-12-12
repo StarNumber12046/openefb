@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::State;
+use axum::middleware;
 use axum::response::Json;
 use axum::routing::get;
 use axum::Router;
@@ -10,9 +11,12 @@ use tokio::sync::oneshot;
 use tracing::{error, info};
 
 mod app_archive;
+mod connector_api;
+mod endpoint_policy;
 mod static_files;
 
 pub use app_archive::ArchiveKeyError;
+pub use connector_api::ApiAccountError;
 
 pub const CONNECTOR_PORT: u16 = 35810;
 pub const CONNECTOR_LOOPBACK_ORIGIN: &str = "http://127.0.0.1:35810";
@@ -32,9 +36,15 @@ pub struct ServerHandle {
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
     archives: Arc<app_archive::AppArchiveStore>,
+    api_access: Arc<connector_api::ConnectorApiAccess>,
 }
 
 impl ServerHandle {
+    /// Binds the verified account used when signing frontend API requests.
+    pub fn bind_account(&self, account: &str) -> Result<(), ApiAccountError> {
+        self.api_access.bind_account(account)
+    }
+
     /// Installs the Base64-encoded AES key returned by the authenticated
     /// efbX session. Existing decoded archives are discarded when the key
     /// changes.
@@ -78,19 +88,23 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let archives = Arc::new(app_archive::AppArchiveStore::new(
         config.frontend_root.clone(),
     ));
-    let app = router(config, Arc::clone(&archives));
+    let api_access = Arc::new(connector_api::ConnectorApiAccess::new()?);
+    let app = router(config, Arc::clone(&archives), Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
     let thread = std::thread::Builder::new()
         .name("openefb-server".to_owned())
         .spawn(move || {
             let result = runtime.block_on(async move {
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(async move {
-                        let _ = shutdown_rx.await;
-                        info!("OpenEFB server received shutdown signal");
-                    })
-                    .await
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                    info!("OpenEFB server received shutdown signal");
+                })
+                .await
             });
 
             if let Err(error) = result {
@@ -103,22 +117,32 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         shutdown: Some(shutdown_tx),
         thread: Some(thread),
         archives,
+        api_access,
     })
 }
 
-fn router(config: ServerConfig, archives: Arc<app_archive::AppArchiveStore>) -> Router {
+fn router(
+    config: ServerConfig,
+    archives: Arc<app_archive::AppArchiveStore>,
+    api_access: Arc<connector_api::ConnectorApiAccess>,
+) -> Router {
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
         local_origin: format!("http://127.0.0.1:{CONNECTOR_PORT}"),
         frontend_root: config.frontend_root,
         archives,
+        api_access: Arc::clone(&api_access),
     };
 
     Router::new()
         .route("/openefb/health", get(health))
         .route("/openefb/status", get(status))
         .fallback(static_files::serve_frontend)
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&api_access),
+            connector_api::guard,
+        ))
         .with_state(state)
 }
 
@@ -129,6 +153,7 @@ struct AppState {
     local_origin: String,
     frontend_root: Option<std::path::PathBuf>,
     archives: Arc<app_archive::AppArchiveStore>,
+    api_access: Arc<connector_api::ConnectorApiAccess>,
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -146,5 +171,6 @@ async fn status(State(state): State<AppState>) -> Json<serde_json::Value> {
         "connectorPort": CONNECTOR_PORT,
         "loopbackOrigin": CONNECTOR_LOOPBACK_ORIGIN,
         "archiveKeyConfigured": state.archives.has_key(),
+        "accountBound": state.api_access.signed_in_account().is_some(),
     }))
 }

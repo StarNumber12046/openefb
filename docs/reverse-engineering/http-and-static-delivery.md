@@ -66,14 +66,19 @@ There is one important precedence detail: shell HTML that reaches
 it does not add `X-efbX-Cache-Mode`. Archived HTML first receives the normal
 static cache classification and then has its cache-control, pragma, and
 expiry headers replaced by `PrepareHtmlResponse`, so its
-`X-efbX-Cache-Mode` value remains present. The Rust disk-only slice currently
-applies the table directly until HTML bootstrap injection is ported.
+`X-efbX-Cache-Mode` value remains present. The Rust implementation now
+reproduces this precedence for shell and archived application HTML.
 
 Disk files and archived entries support a single HTTP byte range. A valid range returns `206` with `Content-Range`; an invalid range returns `416` with `Content-Range: bytes */<length>`.
 
 ## HTML processing
 
-HTML responses are not always byte-for-byte disk/archive output. `ConnectorApiAccess.InjectHtml` processes the shell and application HTML before returning it, and `PrepareHtmlResponse` applies the associated response policy. The injected content and headers still need to be captured before the Rust port can claim exact HTML parity.
+HTML responses are not always byte-for-byte disk/archive output.
+`ConnectorApiAccess.InjectHtml` processes the shell and application HTML before
+returning it, and `PrepareHtmlResponse` applies the associated response policy.
+The Rust implementation now reproduces this behavior for shell and archived
+application HTML. The exact token and API-access contract is documented in
+`docs/reverse-engineering/frontend-session-bootstrap.md`.
 
 ## Startup and fallback behavior
 

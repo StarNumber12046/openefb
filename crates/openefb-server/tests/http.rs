@@ -47,6 +47,12 @@ fn test_archive_key_base64() -> String {
 fn encrypted_test_archive() -> Vec<u8> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     writer
+        .start_file("index.html", SimpleFileOptions::default())
+        .expect("start index.html");
+    writer
+        .write_all(b"<html><head><title>archive</title></head></html>")
+        .expect("write index.html");
+    writer
         .start_file("common.js", SimpleFileOptions::default())
         .expect("start common.js");
     writer
@@ -149,6 +155,25 @@ fn http_get(address: SocketAddr, path: &str) -> HttpResponse {
     http_request(address, "GET", path, &[])
 }
 
+fn bootstrap_token(response: &HttpResponse) -> String {
+    let body = String::from_utf8_lossy(&response.body);
+    let marker = "const token = \"";
+    let start = body.find(marker).expect("bootstrap token marker") + marker.len();
+    let end = body[start..].find('"').expect("bootstrap token terminator") + start;
+    body[start..end].to_owned()
+}
+
+fn response_cookie(response: &HttpResponse, name: &str) -> String {
+    let cookie = response.header("set-cookie").expect("response cookie");
+    cookie
+        .split(';')
+        .find_map(|value| {
+            let (key, value) = value.trim().split_once('=')?;
+            key.eq_ignore_ascii_case(name).then(|| value.to_owned())
+        })
+        .expect("named response cookie")
+}
+
 fn parse_response(response: Vec<u8>) -> HttpResponse {
     let separator = response
         .windows(4)
@@ -199,18 +224,30 @@ fn serves_frontend_files_with_the_original_cache_policies() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
 
+    server.bind_account("12345").expect("bind the test account");
+
     let index = http_get(server.local_addr, "/");
     assert_eq!(index.status, 200);
-    assert_eq!(index.body, b"<html>shell</html>");
+    let index_body = String::from_utf8_lossy(&index.body);
+    assert!(index_body.contains("<html>"));
+    assert!(index_body.contains("shell</html>"));
+    assert!(index_body.contains("<script data-efbx-api-bootstrap>"));
+    assert!(index_body.contains("const token = \"shell."));
     assert_eq!(
         index.header("content-type"),
         Some("text/html; charset=utf-8")
     );
     assert_eq!(
         index.header("cache-control"),
-        Some("no-cache, must-revalidate")
+        Some("no-store, no-cache, must-revalidate, max-age=0")
     );
-    assert_eq!(index.header("x-efbx-cache-mode"), Some("index-revalidate"));
+    assert_eq!(index.header("pragma"), Some("no-cache"));
+    assert_eq!(index.header("expires"), Some("0"));
+    assert_eq!(index.header("referrer-policy"), Some("same-origin"));
+    assert!(index
+        .header("set-cookie")
+        .is_some_and(|cookie| cookie.starts_with("EFBX-Resources=resources.")));
+    assert_eq!(index.header("x-efbx-cache-mode"), None);
 
     let login = http_get(server.local_addr, "/index_login.html");
     assert_eq!(login.status, 200);
@@ -242,6 +279,123 @@ fn serves_frontend_files_with_the_original_cache_policies() {
 }
 
 #[test]
+fn enforces_the_original_frontend_api_access_contract() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+    assert!(token.starts_with("shell."));
+    assert_eq!(token.len(), "shell.".len() + 64);
+    let resources = response_cookie(&index, "EFBX-Resources");
+    assert!(resources.starts_with("resources."));
+
+    let missing = http_request(server.local_addr, "GET", "/efbx/charts", &[]);
+    assert_eq!(missing.status, 403);
+    assert_eq!(missing.header("cache-control"), Some("no-store"));
+    assert_eq!(missing.header("x-efbx-access-error"), Some("missing_token"));
+    assert_eq!(
+        missing.body,
+        br#"{"success":false,"error":"access_denied"}"#
+    );
+
+    let invalid = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/charts",
+        &[("X-EFBX-Access", "shell.invalid")],
+    );
+    assert_eq!(invalid.status, 403);
+    assert_eq!(
+        invalid.header("x-efbx-access-error"),
+        Some("expired_or_invalid_token")
+    );
+
+    let unknown_route = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/not-registered",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(unknown_route.status, 403);
+    assert_eq!(
+        unknown_route.header("x-efbx-access-error"),
+        Some("page_not_allowed")
+    );
+
+    let cross_origin = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/charts",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", "https://example.invalid"),
+        ],
+    );
+    assert_eq!(cross_origin.status, 403);
+    assert_eq!(
+        cross_origin.header("x-efbx-access-error"),
+        Some("cross_origin")
+    );
+
+    let authorized = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/charts",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(authorized.status, 404);
+
+    let public_simbrief = http_get(server.local_addr, "/efbx/simbrief/json");
+    assert_eq!(public_simbrief.status, 404);
+
+    let loopback_development = http_get(server.local_addr, "/efbx/charts?dev=1");
+    assert_eq!(loopback_development.status, 404);
+
+    let duplicate_development = http_get(server.local_addr, "/efbx/charts?dev=1&dev=1");
+    assert_eq!(duplicate_development.status, 403);
+    assert_eq!(
+        duplicate_development.header("x-efbx-access-error"),
+        Some("missing_token")
+    );
+
+    let oauth_callback = http_get(server.local_addr, "/oauth/callback");
+    assert_eq!(oauth_callback.status, 404);
+
+    let resource = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/tiles/example.png",
+        &[
+            ("Cookie", &format!("EFBX-Resources={resources}")),
+            ("Referer", &format!("http://{}/", server.local_addr)),
+        ],
+    );
+    assert_eq!(resource.status, 404);
+
+    let invalid_cookie = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/tiles/example.png",
+        &[
+            ("Cookie", "EFBX-Resources=resources.invalid"),
+            ("Referer", &format!("http://{}/", server.local_addr)),
+        ],
+    );
+    assert_eq!(invalid_cookie.status, 403);
+    assert_eq!(
+        invalid_cookie.header("x-efbx-access-error"),
+        Some("app_header_required_or_resource_cookie_expired")
+    );
+
+    let status = http_get(server.local_addr, "/openefb/status");
+    assert!(String::from_utf8_lossy(&status.body).contains("\"accountBound\":true"));
+
+    server.shutdown();
+}
+
+#[test]
 fn encrypted_application_archives_override_disk_files_after_authentication() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
@@ -250,6 +404,7 @@ fn encrypted_application_archives_override_disk_files_after_authentication() {
     assert_eq!(before_authentication.status, 200);
     assert_eq!(before_authentication.body, b"disk-common-js");
 
+    server.bind_account("12345").expect("bind the test account");
     server
         .set_archive_key_base64(&test_archive_key_base64())
         .expect("configure the archive key");
@@ -273,6 +428,48 @@ fn encrypted_application_archives_override_disk_files_after_authentication() {
     let case_insensitive = http_get(server.local_addr, "/js/assets/widget.js");
     assert_eq!(case_insensitive.status, 200);
     assert_eq!(case_insensitive.body, b"archive-widget-js");
+
+    let archived_html = http_get(server.local_addr, "/js/index.html");
+    assert_eq!(archived_html.status, 200);
+    let archived_html_body = String::from_utf8_lossy(&archived_html.body);
+    assert!(archived_html_body.contains("<script data-efbx-api-bootstrap>"));
+    assert!(archived_html_body.contains("const token = \"js."));
+    assert_eq!(
+        archived_html.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(
+        archived_html.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    assert_eq!(
+        archived_html.header("x-efbx-cache-mode"),
+        Some("index-revalidate")
+    );
+    assert!(archived_html
+        .header("set-cookie")
+        .is_some_and(|cookie| cookie.starts_with("EFBX-Resources=resources.")));
+
+    let app_token = bootstrap_token(&archived_html);
+    let app_resources = response_cookie(&archived_html, "EFBX-Resources");
+    let app_resource = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/tiles/example.png",
+        &[
+            ("Cookie", &format!("EFBX-Resources={app_resources}")),
+            (
+                "Referer",
+                &format!("http://{}/js/index.html", server.local_addr),
+            ),
+        ],
+    );
+    assert_eq!(app_resource.status, 403);
+    assert_eq!(
+        app_resource.header("x-efbx-access-error"),
+        Some("page_not_allowed")
+    );
+    assert!(app_token.starts_with("js."));
 
     let partial = http_request(
         server.local_addr,

@@ -42,18 +42,21 @@ Owns the local service surface. It is the Rust replacement for the original
   cache policies, single byte ranges, `416` handling, and `HEAD` support,
 - encrypted per-application `app.bin` archives with AES-CBC/PKCS7 decoding,
   case-insensitive ZIP lookup, archive-before-disk precedence, and idle cache
-  expiry.
+  expiry,
+- the original same-origin HTML bootstrap, HMAC application tokens, resource
+  cookie, 251-route caller policy, and API denial contract.
 
 The frontend root is injected through `ServerConfig`, so the server does not
 depend on a particular installation location. The desktop shell discovers the
 installed `efbFiles` directory and passes it to the server.
 
 The compatibility target is the 251-route `/efbx/...` contract documented in
-the reverse-engineering route inventory. The server will eventually provide
-those APIs, HTML bootstrap injection, and event streams while keeping the
-frontend and API same-origin. The archive key is accepted through a mutable
-server session boundary so authentication can rotate it without restarting
-the listener.
+the reverse-engineering route inventory. The server now enforces that route
+and caller policy and injects the frontend bootstrap, but the feature route
+handlers and event streams remain to be implemented while keeping the frontend
+and API same-origin. The archive key is accepted through a mutable server
+session boundary so authentication can rotate it without restarting the
+listener.
 
 ### `openefb-shell`
 
@@ -77,7 +80,7 @@ Win32 host can replace this adapter without changing the HTTP/API contract.
 - No replacement of the original web UI with native GPUI modules.
 - No SimConnect integration yet.
 - No aircraft profiles yet.
-- No HTML bootstrap injection or frontend API authorization yet.
+- No feature API route handlers yet.
 - No authentication/update flow yet.
 
 These are intentionally deferred until the shell/server seam is stable, so

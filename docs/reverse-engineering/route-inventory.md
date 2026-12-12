@@ -16,6 +16,9 @@ This inventory records the routes registered by the installed connector's `Endpo
 - `/efbx/auth/session`, `/efbx/auth/retry`, `/auth`, and the OAuth routes are part of startup/login compatibility rather than ordinary feature APIs.
 - `/efbx/vpilot/events` is a long-lived event stream, and `/efbx/settings/events` is the settings-change event stream.
 - Several legacy aliases coexist with newer `/efbx/...` routes (for example `/simdata/status`, `/aircraft/installed`, `/scenery/installed`, `/gsx/setpax`, `/ini/setfuel`, and `/tfdi/md11/setfuel`).
+- The token, same-origin, resource-cookie, and per-caller rules that govern
+  these routes are documented in
+  `docs/reverse-engineering/frontend-session-bootstrap.md`.
 
 ## Full inventory
 

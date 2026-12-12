@@ -6,6 +6,7 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, EXPIRES, PRAGMA, RANGE,
+    REFERRER_POLICY, SET_COOKIE,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -15,7 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 use tracing::warn;
 
-use super::{app_archive::ArchiveLookup, AppState};
+use super::{app_archive::ArchiveLookup, connector_api::ConnectorApiAccess, AppState};
 
 const ACCEPT_RANGES: HeaderName = HeaderName::from_static("accept-ranges");
 const CACHE_MODE: HeaderName = HeaderName::from_static("x-efbx-cache-mode");
@@ -77,7 +78,15 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
         let virtual_path = file_segments[1..].join("/");
         match state.archives.lookup(app_name, &virtual_path).await {
             Ok(ArchiveLookup::Found(bytes)) => {
-                return serve_archive_entry(bytes, &virtual_path, method, request.headers()).await;
+                return serve_archive_entry(
+                    bytes,
+                    &virtual_path,
+                    app_name,
+                    method,
+                    request.headers(),
+                    &state.api_access,
+                )
+                .await;
             }
             Ok(ArchiveLookup::Missing) => {}
             Err(error) => {
@@ -97,14 +106,56 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
         }
     };
 
+    if is_shell_index {
+        return serve_shell_html(path, method, &state.api_access).await;
+    }
+
     serve_file(
         path,
         &file_segments.join("/"),
-        is_shell_index,
+        false,
         method,
         request.headers(),
     )
     .await
+}
+
+async fn serve_shell_html(
+    path: PathBuf,
+    method: Method,
+    api_access: &ConnectorApiAccess,
+) -> Response {
+    let original = match tokio::fs::read(&path).await {
+        Ok(original) => original,
+        Err(error) => {
+            warn!(%error, path = %path.display(), "failed to read the shell HTML");
+            return StatusCode::NOT_FOUND.into_response();
+        }
+    };
+    let html = match api_access.inject_html(&original, "shell") {
+        Ok(html) => html,
+        Err(error) => {
+            warn!(%error, "failed to inject the connector API bootstrap");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(html.clone())
+    };
+    let mut response = Response::new(body);
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        CONTENT_LENGTH,
+        HeaderValue::from_str(&html.len().to_string()).expect("a valid shell HTML length"),
+    );
+    prepare_html_headers(response.headers_mut(), api_access);
+    response
 }
 
 async fn serve_file(
@@ -200,9 +251,23 @@ async fn serve_file(
 async fn serve_archive_entry(
     bytes: Arc<Vec<u8>>,
     request_path: &str,
+    app_name: &str,
     method: Method,
     headers: &HeaderMap,
+    api_access: &ConnectorApiAccess,
 ) -> Response {
+    let is_html = content_type(request_path, false) == "text/html";
+    let bytes = if is_html {
+        match api_access.inject_html(&bytes, &app_name.to_ascii_lowercase()) {
+            Ok(html) => Arc::new(html),
+            Err(error) => {
+                warn!(%error, app = %app_name, "failed to inject the connector API bootstrap");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        }
+    } else {
+        bytes
+    };
     let length = bytes.len() as u64;
     let byte_range = parse_byte_range(headers.get(RANGE), length);
 
@@ -261,6 +326,9 @@ async fn serve_archive_entry(
         );
     }
     apply_cache_headers(response_headers, cache_policy(request_path, true));
+    if is_html {
+        prepare_html_headers(response_headers, api_access);
+    }
 
     response
 }
@@ -483,6 +551,24 @@ fn apply_cache_headers(headers: &mut HeaderMap, policy: CachePolicy) {
             headers.insert(CACHE_MODE, HeaderValue::from_static("static-1h"));
         }
     }
+}
+
+fn prepare_html_headers(headers: &mut HeaderMap, api_access: &ConnectorApiAccess) {
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate, max-age=0"),
+    );
+    headers.insert(PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(EXPIRES, HeaderValue::from_static("0"));
+    headers.insert(REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    let cookie = format!(
+        "EFBX-Resources={}; Path=/; HttpOnly; SameSite=Strict",
+        api_access.resource_token()
+    );
+    headers.append(
+        SET_COOKIE,
+        HeaderValue::from_str(&cookie).expect("a valid resources cookie"),
+    );
 }
 
 fn content_type(request_path: &str, is_shell_index: bool) -> &'static str {
