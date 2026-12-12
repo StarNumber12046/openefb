@@ -134,6 +134,14 @@ impl ConnectorApiAccess {
             .map(|account| account.clone())
     }
 
+    /// Whether the access policy is enforced.
+    ///
+    /// The original connector removes the permissive cross-origin header for
+    /// API routes only while it enforces the policy.
+    pub(crate) fn enforcing(&self) -> bool {
+        self.enforce
+    }
+
     pub(crate) fn create_token(&self, caller: &str) -> Result<String, ApiTokenError> {
         let caller = caller.to_ascii_lowercase();
         if !is_valid_caller(&caller) {

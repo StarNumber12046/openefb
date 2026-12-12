@@ -8,7 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use openefb_server::{spawn_server, AppCatalogueEntry, ServerConfig};
+use openefb_server::{spawn_server, AppCatalogueEntry, AuthenticatedSession, ServerConfig};
+use sha2::{Digest, Sha256};
 use zip::{write::SimpleFileOptions, ZipWriter};
 
 static NEXT_TEST_DIRECTORY: AtomicU64 = AtomicU64::new(0);
@@ -165,6 +166,32 @@ fn http_request(
 
 fn http_get(address: SocketAddr, path: &str) -> HttpResponse {
     http_request(address, "GET", path, &[])
+}
+
+fn http_post(
+    address: SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> HttpResponse {
+    let mut stream = TcpStream::connect(address).expect("connect to OpenEFB server");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set read timeout");
+    write!(stream, "POST {path} HTTP/1.1\r\nHost: {address}\r\n").expect("write request");
+    write!(stream, "Connection: close\r\n").expect("write request headers");
+    for (name, value) in headers {
+        write!(stream, "{name}: {value}\r\n").expect("write request header");
+    }
+    write!(stream, "Content-Length: {}\r\n", body.len()).expect("write content length");
+    write!(stream, "\r\n").expect("finish request headers");
+    stream.write_all(body).expect("write request body");
+
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .expect("read HTTP response");
+    parse_response(response)
 }
 
 fn bootstrap_token(response: &HttpResponse) -> String {
@@ -664,5 +691,520 @@ fn supports_head_requests_without_a_response_body() {
     assert_eq!(response.header("content-length"), Some("10"));
     assert!(response.body.is_empty());
 
+    server.shutdown();
+}
+
+/// The account session that the persistence routes require.
+fn test_session() -> AuthenticatedSession {
+    AuthenticatedSession {
+        access_token: "stored-access-token".to_owned(),
+        refresh_token: None,
+        user_id: "12345".to_owned(),
+        aes_key_base64: None,
+        username: "tester".to_owned(),
+        email: "tester@example.invalid".to_owned(),
+        first_name: "Test".to_owned(),
+        last_name: "User".to_owned(),
+        image: String::new(),
+        premium: false,
+        founder: false,
+        developer: false,
+        device_identity: "a".repeat(64),
+    }
+}
+
+/// A temporary `%APPDATA%\efbX` directory for the persistence routes.
+fn test_app_data() -> PathBuf {
+    let sequence = NEXT_TEST_DIRECTORY.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "openefb-app-data-test-{}-{sequence}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&directory).expect("create the test app data directory");
+    directory
+}
+
+#[test]
+fn serves_the_client_safe_settings_document() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored","refreshToken":"hidden","loggedInUserID":"12345"},"nested":{"temp_refreshToken":"hidden"}}"#,
+    )
+    .expect("write the settings file");
+    fs::write(
+        app_data.join("PrivacyConsent.json"),
+        br#"{"aggregateUsage":true,"crashDiagnostics":false}"#,
+    )
+    .expect("write the privacy consent file");
+    server.set_app_data_root(Some(app_data.clone()));
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let settings = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/settings/get",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(settings.status, 200);
+    assert_eq!(settings.header("content-type"), Some("application/json"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&settings.body).expect("valid settings JSON");
+    assert_eq!(
+        body["root"]["accessCode"],
+        serde_json::Value::String("stored".into())
+    );
+    assert!(body["root"].get("refreshToken").is_none());
+    assert!(body["nested"].get("temp_refreshToken").is_none());
+    assert_eq!(
+        body["privacyConsent"]["analytics"],
+        serde_json::Value::Bool(true)
+    );
+    assert_eq!(
+        body["root"]["simbrief_refresh_token_available"],
+        serde_json::Value::Bool(false)
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn stores_the_settings_document_and_keeps_the_refresh_credentials() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"refreshToken":"keep-me","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let stored = http_post(
+        server.local_addr,
+        "/efbx/settings/store",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/json"),
+        ],
+        br#"{"root":{"loggedInUserID":"12345"},"saved":true}"#,
+    );
+    assert_eq!(stored.status, 200);
+    assert_eq!(stored.header("content-type"), Some("text/plain"));
+    assert_eq!(
+        stored.body,
+        b"Settings data received and stored successfully."
+    );
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(app_data.join("Settings.json")).expect("read"))
+            .expect("valid stored settings");
+    assert_eq!(
+        saved["root"]["refreshToken"],
+        serde_json::Value::String("keep-me".into())
+    );
+    assert_eq!(saved["saved"], serde_json::Value::Bool(true));
+
+    let invalid = http_post(
+        server.local_addr,
+        "/efbx/settings/store",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/json"),
+        ],
+        b"not json",
+    );
+    assert_eq!(invalid.status, 400);
+    assert_eq!(
+        invalid.body,
+        br#"{"error":"Settings JSON was invalid and was not saved."}"#
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn stores_and_reads_the_simulator_data_cache() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let empty = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata/getdata",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(empty.status, 200);
+    assert_eq!(empty.header("content-type"), Some("application/json"));
+    assert_eq!(empty.body, b"{}");
+
+    let stored = http_post(
+        server.local_addr,
+        "/efbx/simdata/storedata",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/json"),
+        ],
+        br#"{"latitude":51.4}"#,
+    );
+    assert_eq!(stored.status, 200);
+    assert_eq!(stored.header("content-type"), Some("text/plain"));
+    assert_eq!(
+        stored.body,
+        b"LastState data received and stored successfully."
+    );
+
+    let cached = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata/getdata",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(cached.status, 200);
+    assert_eq!(cached.body, br#"{"latitude":51.4}"#);
+
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_private_application_store() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server
+        .apply_session(
+            &test_session(),
+            &[AppCatalogueEntry {
+                id: "42".to_owned(),
+                folder_name: "eBrief".to_owned(),
+            }],
+        )
+        .expect("apply the test session");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+    let origin = format!("http://{}", server.local_addr);
+
+    let missing_marker = http_post(
+        server.local_addr,
+        "/efbx/private-store",
+        &[("X-EFBX-Access", &token), ("Origin", &origin)],
+        br#"{"appFolder":"eBrief","userId":"12345","action":"get","key":"seat"}"#,
+    );
+    assert_eq!(missing_marker.status, 403);
+    assert_eq!(
+        missing_marker.body,
+        br#"{"ok":false,"error":"same_origin_required"}"#
+    );
+    assert_eq!(missing_marker.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        missing_marker.header("x-content-type-options"),
+        Some("nosniff")
+    );
+    assert_eq!(missing_marker.header("access-control-allow-origin"), None);
+
+    let stored = http_post(
+        server.local_addr,
+        "/efbx/private-store",
+        &[
+            ("X-EFBX-Access", &token),
+            ("X-EfbX-Private-Store", "1"),
+            ("Origin", &origin),
+            ("Content-Type", "application/json"),
+        ],
+        br#"{"appFolder":"eBrief","userId":"12345","action":"set","key":"seat","value":"12A"}"#,
+    );
+    assert_eq!(stored.status, 200);
+    assert_eq!(stored.body, br#"{"ok":true,"removed":false}"#);
+
+    let fetched = http_post(
+        server.local_addr,
+        "/efbx/private-store",
+        &[
+            ("X-EFBX-Access", &token),
+            ("X-EfbX-Private-Store", "1"),
+            ("Origin", &origin),
+            ("Content-Type", "application/json"),
+        ],
+        br#"{"appFolder":"eBrief","userId":"12345","action":"get","key":"seat"}"#,
+    );
+    assert_eq!(fetched.status, 200);
+    assert_eq!(fetched.body, br#"{"ok":true,"found":true,"value":"12A"}"#);
+
+    let wrong_user = http_post(
+        server.local_addr,
+        "/efbx/private-store",
+        &[
+            ("X-EFBX-Access", &token),
+            ("X-EfbX-Private-Store", "1"),
+            ("Origin", &origin),
+            ("Content-Type", "application/json"),
+        ],
+        br#"{"appFolder":"eBrief","userId":"99999","action":"get","key":"seat"}"#,
+    );
+    assert_eq!(wrong_user.status, 409);
+    assert_eq!(
+        wrong_user.body,
+        br#"{"ok":false,"error":"user_changed_reinitialise_app"}"#
+    );
+
+    let unknown_app = http_post(
+        server.local_addr,
+        "/efbx/private-store",
+        &[
+            ("X-EFBX-Access", &token),
+            ("X-EfbX-Private-Store", "1"),
+            ("Origin", &origin),
+            ("Content-Type", "application/json"),
+        ],
+        br#"{"appFolder":"mystery","userId":"12345","action":"get","key":"seat"}"#,
+    );
+    assert_eq!(unknown_app.status, 404);
+    assert_eq!(
+        unknown_app.body,
+        br#"{"ok":false,"error":"app_not_installed"}"#
+    );
+
+    let user_hash = sha256_hex_uppercase(b"12345");
+    let app_hash = sha256_hex_uppercase(b"42");
+    let store = app_data
+        .join("PrivateAppData")
+        .join(&user_hash)
+        .join(format!("{app_hash}.json"));
+    assert!(store.is_file(), "the private store file was not written");
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+/// The uppercase hexadecimal SHA-256 digest of a value.
+fn sha256_hex_uppercase(value: &[u8]) -> String {
+    let digest = Sha256::digest(value);
+    digest
+        .iter()
+        .fold(String::with_capacity(64), |mut text, byte| {
+            use std::fmt::Write;
+            let _ = write!(text, "{byte:02X}");
+            text
+        })
+}
+
+#[test]
+fn matches_the_api_routes_without_regard_to_case() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let mixed_case = http_request(
+        server.local_addr,
+        "GET",
+        "/EFBX/Settings/Get",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(mixed_case.status, 200);
+    assert_eq!(mixed_case.header("content-type"), Some("application/json"));
+
+    server.shutdown();
+}
+
+#[test]
+fn applies_the_original_cross_origin_headers() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let asset = http_get(server.local_addr, "/site.css");
+    assert_eq!(asset.header("access-control-allow-origin"), Some("*"));
+    assert_eq!(
+        asset.header("access-control-allow-methods"),
+        Some("GET, POST, PUT, DELETE, OPTIONS")
+    );
+    assert_eq!(
+        asset.header("access-control-allow-headers"),
+        Some(
+            "Content-Type, Accept, X-Requested-With, X-EFBX-Discord-UI, Range, If-Range, If-None-Match, If-Modified-Since"
+        )
+    );
+
+    let api = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/settings/get",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(api.status, 200);
+    assert_eq!(api.header("access-control-allow-origin"), None);
+    assert!(api.header("access-control-allow-methods").is_some());
+
+    let denied = http_request(server.local_addr, "GET", "/efbx/charts", &[]);
+    assert_eq!(denied.status, 403);
+    assert_eq!(denied.header("access-control-allow-origin"), None);
+
+    let identity = http_get(server.local_addr, "/efbx/admin/macent");
+    assert_eq!(identity.status, 200);
+    assert_eq!(
+        identity.header("access-control-allow-origin"),
+        Some("https://account.efbx.io")
+    );
+    assert_eq!(
+        identity.header("access-control-allow-private-network"),
+        Some("true")
+    );
+    assert_eq!(identity.header("cache-control"), Some("no-store"));
+
+    server.shutdown();
+}
+
+#[test]
+fn answers_the_preflight_requests_with_an_empty_body() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+
+    let preflight = http_request(server.local_addr, "OPTIONS", "/efbx/settings/get", &[]);
+    assert_eq!(preflight.status, 200);
+    assert!(preflight.body.is_empty());
+
+    let static_preflight = http_request(server.local_addr, "OPTIONS", "/site.css", &[]);
+    assert_eq!(static_preflight.status, 200);
+    assert!(static_preflight.body.is_empty());
+
+    let private_store = http_request(server.local_addr, "OPTIONS", "/efbx/private-store", &[]);
+    assert_eq!(private_store.status, 405);
+    assert_eq!(
+        private_store.body,
+        br#"{"ok":false,"error":"method_not_allowed"}"#
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_an_unknown_post_endpoint_like_the_original() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original sends every POST request through a dedicated switch. A
+    // path that the switch does not know is never served from the frontend
+    // tree.
+    let unknown = http_post(server.local_addr, "/site.css", &[], b"");
+    assert_eq!(unknown.status, 404);
+    assert_eq!(
+        unknown.body,
+        br#"{"success":false,"error":"unknown_post_endpoint","path":"/site.css"}"#
+    );
+
+    // An unregistered API path never reaches the switch: the access policy
+    // denies it first, exactly like the original connector.
+    let unknown_api = http_post(
+        server.local_addr,
+        "/efbx/not-a-route",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(unknown_api.status, 403);
+    assert_eq!(
+        unknown_api.header("x-efbx-access-error"),
+        Some("page_not_allowed")
+    );
+
+    // A registered route whose handler is not ported yet is reported
+    // separately, so it never looks like an unknown endpoint.
+    let unported = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(unported.status, 501);
+    assert_eq!(
+        unported.body,
+        br#"{"success":false,"error":"not_implemented","path":"/efbx/fuel/set"}"#
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn separates_the_private_store_json_failures() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server
+        .apply_session(
+            &test_session(),
+            &[AppCatalogueEntry {
+                id: "42".to_owned(),
+                folder_name: "eBrief".to_owned(),
+            }],
+        )
+        .expect("apply the test session");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+    let origin = format!("http://{}", server.local_addr);
+    let headers = [
+        ("X-EFBX-Access", token.as_str()),
+        ("X-EfbX-Private-Store", "1"),
+        ("Origin", origin.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+
+    let malformed = http_post(
+        server.local_addr,
+        "/efbx/private-store",
+        &headers,
+        b"not json",
+    );
+    assert_eq!(malformed.status, 400);
+    assert_eq!(
+        malformed.body,
+        br#"{"ok":false,"error":"invalid_json_or_store_data_preserved"}"#
+    );
+
+    let not_an_object = http_post(server.local_addr, "/efbx/private-store", &headers, b"[1,2]");
+    assert_eq!(not_an_object.status, 400);
+    assert_eq!(
+        not_an_object.body,
+        br#"{"ok":false,"error":"invalid_json_or_store_data_preserved"}"#
+    );
+
+    let trailing = http_post(
+        server.local_addr,
+        "/efbx/private-store",
+        &headers,
+        br#"{"appFolder":"eBrief"} trailing"#,
+    );
+    assert_eq!(trailing.status, 400);
+    assert_eq!(trailing.body, br#"{"ok":false,"error":"invalid_json"}"#);
+
+    let _ = fs::remove_dir_all(&app_data);
     server.shutdown();
 }

@@ -14,7 +14,7 @@ behind it.
 - [x] Structured logging.
 - [x] Windows WebView2 child adapter with a persistent profile.
 - [x] WebView resize, readiness, focus, user-agent, and disposal behavior.
-- [ ] Settings and persistence layout under `%APPDATA%\efbX` and
+- [x] Settings and persistence layout under `%APPDATA%\efbX` and
       `%LOCALAPPDATA%\efbX`.
 
 ## Phase 2 — web shell compatibility
@@ -27,8 +27,13 @@ behind it.
 - [x] Reproduce HTML injection and frontend response headers.
 - [x] Reproduce frontend origin, token authentication, and API access policy.
 - [x] Add the authenticated installed-app catalogue boundary for disk HTML.
+- [x] Reproduce the case-insensitive dispatch and the universal cross-origin
+      headers.
+- [x] Reproduce the shared frontend persistence API: settings, simulator data,
+      and the per-application private store.
+- [x] Port the OAuth callback and account/session bootstrap.
 - [ ] Integrate the installed frontend with the Rust connector.
-- [ ] Port the OAuth callback and account/session bootstrap.
+- [ ] Port the remaining shared routes (`/efbx/simdata`, `/simdata/status`).
 
 ## Phase 3 — simulator connection
 
@@ -47,7 +52,7 @@ behind it.
 
 ## Phase 5 — account and lifecycle
 
-- [ ] Login/session/token refresh.
+- [x] Login/session/token refresh.
 - [ ] Update check and installer coordination.
 - [ ] Launcher and update coordinator behavior.
 - [ ] vPilot bridge compatibility.

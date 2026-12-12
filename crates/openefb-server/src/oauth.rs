@@ -76,6 +76,35 @@ impl OAuthService {
         }
     }
 
+    /// The account-owned VATSIM connection of an account.
+    ///
+    /// The original connector refuses a connection that belongs to another
+    /// account and reports no connection when neither token is present.
+    pub(crate) fn connection_for(&self, account: &str) -> Option<Map<String, Value>> {
+        let root = self
+            .user_data_root
+            .read()
+            .ok()
+            .and_then(|root| root.as_deref().map(Path::to_path_buf))?;
+        let path = root
+            .join(safe_user_folder_name(account))
+            .join("Vatsim.json");
+        let connection = read_vatsim_connection(&path, account).ok()?;
+
+        let access_token = connection
+            .get("vatsimAccessToken")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let refresh_token = connection
+            .get("vatsimRefreshToken")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if access_token.trim().is_empty() && refresh_token.trim().is_empty() {
+            return None;
+        }
+        Some(connection)
+    }
+
     fn login_url(&self) -> Result<String, std::io::Error> {
         let mut state_bytes = [0_u8; 16];
         getrandom::fill(&mut state_bytes)

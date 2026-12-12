@@ -59,6 +59,17 @@ pub(crate) fn allows(caller: &str, method: &str, path: &str) -> bool {
         .is_some_and(|routes| routes.iter().any(|route| match_pattern(&request, route)))
 }
 
+/// Whether the original connector registers a route for the method.
+///
+/// The original dispatches `POST` requests through its own switch and
+/// answers every other path in the shared switch. A `POST` request to a
+/// path that the original does not know is reported as an unknown endpoint.
+pub(crate) fn is_registered(method: &str, path: &str) -> bool {
+    let method = if method == "HEAD" { "GET" } else { method };
+    let request = format!("{method} {path}");
+    registered_routes().any(|route| match_pattern(&request, route))
+}
+
 fn registered_routes() -> impl Iterator<Item = &'static str> {
     REGISTERED_ROUTES
         .lines()

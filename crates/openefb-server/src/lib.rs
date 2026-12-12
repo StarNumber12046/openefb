@@ -1,9 +1,11 @@
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Request, State};
+use axum::http::Method;
 use axum::middleware;
-use axum::response::Json;
+use axum::response::{Json, Response};
 use axum::routing::get;
 use axum::Router;
 use serde_json::json;
@@ -14,13 +16,16 @@ mod account_session;
 mod app_archive;
 mod app_catalogue;
 mod connector_api;
+mod connector_http;
 mod device_identity;
 mod endpoint_policy;
+mod frontend_api;
 mod oauth;
 mod static_files;
 
 pub use account_session::{
-    AccountSessionConfig, AccountSessionService, AuthenticatedSession, SessionError,
+    default_app_data_root, AccountSessionConfig, AccountSessionService, AuthenticatedSession,
+    SessionError,
 };
 pub use app_archive::ArchiveKeyError;
 pub use app_catalogue::AppCatalogueEntry;
@@ -48,6 +53,9 @@ pub struct ServerHandle {
     api_access: Arc<connector_api::ConnectorApiAccess>,
     app_catalogue: Arc<app_catalogue::AppCatalogue>,
     oauth: Arc<oauth::OAuthService>,
+    app_data: frontend_api::AppDataPaths,
+    device_identity: Arc<std::sync::RwLock<Option<String>>>,
+    session_authenticated: Arc<AtomicBool>,
 }
 
 impl ServerHandle {
@@ -74,7 +82,27 @@ impl ServerHandle {
                 .map_err(SessionApplyError::Archive)?;
         }
         self.set_app_catalogue(catalogue);
+        self.set_device_identity(&session.device_identity);
+        // The original private store requires a signed-in account with a
+        // non-empty access code.
+        self.session_authenticated
+            .store(!session.access_token.trim().is_empty(), Ordering::Release);
         Ok(())
+    }
+
+    /// Selects the original `%APPDATA%\efbX` directory.
+    ///
+    /// The directory holds the shared settings file, the privacy consent and
+    /// the private application data of every account.
+    pub fn set_app_data_root(&self, root: Option<std::path::PathBuf>) {
+        self.app_data.set_root(root);
+    }
+
+    /// Publishes the installation-bound device identity of this session.
+    pub fn set_device_identity(&self, identity: &str) {
+        if let Ok(mut configured) = self.device_identity.write() {
+            *configured = Some(identity.trim().to_ascii_lowercase());
+        }
     }
 
     /// Replaces the authenticated installed-app catalogue. The catalogue
@@ -162,13 +190,25 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         oauth::OAuthService::new(OAuthConfig::default())
             .map_err(|error| std::io::Error::other(error.to_string()))?,
     );
-    let app = router(
-        config,
-        Arc::clone(&archives),
-        Arc::clone(&api_access),
-        Arc::clone(&app_catalogue),
-        Arc::clone(&oauth),
-    );
+    let app_data = frontend_api::AppDataPaths::default();
+    let device_identity = Arc::new(std::sync::RwLock::new(None));
+    let session_authenticated = Arc::new(AtomicBool::new(false));
+    let sim_data = Arc::new(frontend_api::SimDataStore::default());
+    let state = AppState {
+        app_name: config.app_name,
+        app_version: config.app_version,
+        local_origin: format!("http://127.0.0.1:{CONNECTOR_PORT}"),
+        frontend_root: config.frontend_root,
+        archives: Arc::clone(&archives),
+        api_access: Arc::clone(&api_access),
+        app_catalogue: Arc::clone(&app_catalogue),
+        oauth: Arc::clone(&oauth),
+        app_data: app_data.clone(),
+        device_identity: Arc::clone(&device_identity),
+        session_authenticated: Arc::clone(&session_authenticated),
+        sim_data,
+    };
+    let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
     let thread = std::thread::Builder::new()
@@ -199,39 +239,63 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         api_access,
         app_catalogue,
         oauth,
+        app_data,
+        device_identity,
+        session_authenticated,
     })
 }
 
-fn router(
-    config: ServerConfig,
-    archives: Arc<app_archive::AppArchiveStore>,
-    api_access: Arc<connector_api::ConnectorApiAccess>,
-    app_catalogue: Arc<app_catalogue::AppCatalogue>,
-    oauth: Arc<oauth::OAuthService>,
-) -> Router {
-    let state = AppState {
-        app_name: config.app_name,
-        app_version: config.app_version,
-        local_origin: format!("http://127.0.0.1:{CONNECTOR_PORT}"),
-        frontend_root: config.frontend_root,
-        archives,
-        api_access: Arc::clone(&api_access),
-        app_catalogue,
-        oauth,
-    };
-
+fn router(state: AppState, api_access: Arc<connector_api::ConnectorApiAccess>) -> Router {
     Router::new()
         .route("/openefb/health", get(health))
         .route("/openefb/status", get(status))
-        .route("/oauth/login", get(oauth::login))
-        .route("/oauth/callback", get(oauth::callback))
-        .route("/oauth/close", get(oauth::close))
-        .fallback(static_files::serve_frontend)
+        .fallback(dispatch)
+        .layer(middleware::from_fn(connector_http::preflight))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&api_access),
             connector_api::guard,
         ))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&api_access),
+            connector_http::cors,
+        ))
         .with_state(state)
+}
+
+/// Dispatches a request the way the original connector does.
+///
+/// The original connector is a raw `HttpListener` that dispatches on
+/// `context.Request.Url.LocalPath.ToLower()`, so every API route matches
+/// without regard to case.
+///
+/// It also sends `POST` requests through a dedicated switch. A `POST` to a
+/// path that the original does not know is reported as an unknown endpoint
+/// instead of being served from the frontend tree.
+async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_ascii_lowercase();
+
+    match path.as_str() {
+        "/oauth/login" => oauth::login(State(state)).await,
+        "/oauth/callback" => oauth::callback(State(state), request.uri().clone()).await,
+        "/oauth/close" => oauth::close().await,
+        "/efbx/settings/get" => frontend_api::settings_get(State(state), method).await,
+        "/efbx/settings/store" => frontend_api::settings_store(State(state), method, request).await,
+        "/efbx/simdata/getdata" => frontend_api::sim_data_get(State(state), method).await,
+        "/efbx/simdata/storedata" => {
+            frontend_api::sim_data_store(State(state), method, request).await
+        }
+        "/efbx/admin/macent" => frontend_api::device_identity(State(state), method).await,
+        "/efbx/private-store" => frontend_api::private_store(State(state), method, request).await,
+        _ if method == Method::POST => {
+            if endpoint_policy::is_registered("POST", &path) {
+                frontend_api::not_implemented_post_endpoint(&path)
+            } else {
+                frontend_api::unknown_post_endpoint(&path)
+            }
+        }
+        _ => static_files::serve_frontend(State(state), request).await,
+    }
 }
 
 #[derive(Clone)]
@@ -244,6 +308,17 @@ struct AppState {
     api_access: Arc<connector_api::ConnectorApiAccess>,
     app_catalogue: Arc<app_catalogue::AppCatalogue>,
     oauth: Arc<oauth::OAuthService>,
+    app_data: frontend_api::AppDataPaths,
+    device_identity: Arc<std::sync::RwLock<Option<String>>>,
+    session_authenticated: Arc<AtomicBool>,
+    sim_data: Arc<frontend_api::SimDataStore>,
+}
+
+impl AppState {
+    /// Whether a verified efbX account session is available.
+    fn session_is_authenticated(&self) -> bool {
+        self.session_authenticated.load(Ordering::Acquire)
+    }
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -262,5 +337,7 @@ async fn status(State(state): State<AppState>) -> Json<serde_json::Value> {
         "loopbackOrigin": CONNECTOR_LOOPBACK_ORIGIN,
         "archiveKeyConfigured": state.archives.has_key(),
         "accountBound": state.api_access.signed_in_account().is_some(),
+        "sessionAuthenticated": state.session_is_authenticated(),
+        "appDataRoot": state.app_data.root().map(|root| root.display().to_string()),
     }))
 }

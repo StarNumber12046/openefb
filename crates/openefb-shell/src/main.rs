@@ -212,6 +212,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         frontend_root,
     })?;
     server.set_oauth_user_data_root(user_data_root());
+    server.set_app_data_root(Some(openefb_server::default_app_data_root()));
 
     if let Some((session, catalogue)) = restore_session() {
         info!(user_id = %session.user_id, "The efbX account session was restored");

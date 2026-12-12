@@ -66,6 +66,18 @@ impl Default for AccountSessionConfig {
     }
 }
 
+/// The original `%APPDATA%\efbX` directory.
+///
+/// It holds `Settings.json`, `PrivacyConsent.json` and the private
+/// application data of every account.
+pub fn default_app_data_root() -> PathBuf {
+    AccountSessionConfig::default()
+        .settings_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("efbX"))
+}
+
 /// The failure modes of the original account session.
 #[derive(Debug)]
 pub enum SessionError {
