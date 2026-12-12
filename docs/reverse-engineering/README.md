@@ -1,0 +1,21 @@
+# Reverse-engineering findings
+
+These documents summarize durable behavior recovered from the installed efbX
+assemblies and web payload. Generated decompilation remains under the ignored
+`tools/work/` directory and is not committed.
+
+- [Architecture](architecture.md)
+- [Processes and startup](processes-and-startup.md)
+- [Persistence and local data](persistence-and-data.md)
+- [HTTP route inventory](route-inventory.md)
+- [HTTP and frontend delivery](http-and-static-delivery.md)
+
+## Method and confidence
+
+Findings are based on the installed managed assemblies, their portable PDBs,
+and the files shipped under `C:\Program Files\efbX`. Statements about route
+names and implementation details should be verified against the cited
+decompiled source when behavior changes.
+
+The proprietary frontend and data payloads are treated as implementation
+inputs only. They are not copied into this repository.

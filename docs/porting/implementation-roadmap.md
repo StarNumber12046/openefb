@@ -1,0 +1,61 @@
+# OpenEFB implementation roadmap
+
+Ordered by risk and dependency, not by feature polish. The unchanged efbX
+frontend remains the primary UI; feature work ports the connector behavior
+behind it.
+
+## Phase 1 — shell and server foundation
+
+- [x] Rust workspace with `core`, `server`, and `shell` crates.
+- [x] GPUI shell starts and opens a window.
+- [x] Local server starts on the connector port and listens on all interfaces.
+- [x] Exact `Local\efbX_SingleInstance` mutex behavior.
+- [x] Graceful server shutdown.
+- [x] Structured logging.
+- [x] Windows WebView2 child adapter with a persistent profile.
+- [x] WebView resize, readiness, focus, user-agent, and disposal behavior.
+- [ ] Settings and persistence layout under `%APPDATA%\efbX` and
+      `%LOCALAPPDATA%\efbX`.
+
+## Phase 2 — web shell compatibility
+
+- [x] Inventory and document all 251 registered HTTP routes.
+- [x] Add a WebView2 adapter for the unchanged frontend.
+- [x] Reproduce safe disk static-file delivery, cache headers, MIME types, and
+      byte ranges.
+- [ ] Reproduce encrypted `app.bin` loading and per-app caching.
+- [ ] Reproduce HTML injection and frontend response headers.
+- [ ] Reproduce frontend origin, authentication, and security assumptions.
+- [ ] Integrate the installed frontend with the Rust connector.
+- [ ] Port the OAuth callback and account/session bootstrap.
+
+## Phase 3 — simulator connection
+
+- [ ] Model SimConnect as its own crate seam.
+- [ ] Preserve connection/recovery behavior from the original connector.
+- [ ] Expose simulator status through the server.
+- [ ] Add aircraft-profile loading.
+
+## Phase 4 — aircraft and GSX integration
+
+- [ ] Fuel and payload routes.
+- [ ] Door and ground-equipment routes.
+- [ ] GSX command orchestration.
+- [ ] Aircraft-specific adapters: PMDG, Fenix, FlyByWire, IniBuilds, iFly,
+      TFDi, BlueBird, FS Labs.
+
+## Phase 5 — account and lifecycle
+
+- [ ] Login/session/token refresh.
+- [ ] Update check and installer coordination.
+- [ ] Launcher and update coordinator behavior.
+- [ ] vPilot bridge compatibility.
+
+## Phase 6 — feature parity
+
+- [ ] Logbook.
+- [ ] Charts.
+- [ ] Manuals.
+- [ ] Weather.
+- [ ] Performance.
+- [ ] Screenshots and electronic briefing.

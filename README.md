@@ -2,4 +2,60 @@
 
 # OpenEFB
 
+A Rust/GPUI port of the installed efbX flight-simulator EFB.
+
+The desktop strategy preserves the original efbX web UI: GPUI owns the Windows
+window and hosts the existing frontend in a child WebView2 surface. The Rust
+connector continues to provide the local HTTP API and static frontend on port
+`35810`, so desktop and other clients can use the same multi-device server
+model.
+
+## Current foundation
+
+- `crates/openefb-core` — shared identity and the exact Windows single-instance
+  mutex behavior,
+- `crates/openefb-server` — Axum connector on TCP port `35810`, health/status
+  endpoints, safe static-file delivery with the original MIME/cache/range
+  behavior, structured logging, and graceful shutdown,
+- `crates/openefb-shell` — GPUI desktop shell with a persistent WebView2 child,
+  original browser arguments, the `efbX-WebView` user-agent marker, resize
+  handling, and explicit disposal before the parent HWND is destroyed.
+
+The desktop WebView and the disk-backed static delivery layer are working. The
+shell discovers the installed `efbFiles` tree (or uses
+`OPENEFB_FRONTEND_ROOT`) without committing proprietary frontend payloads.
+Decrypting and serving the installed `app.bin` modules remains the next
+compatibility milestone.
+
+## Development
+
+```powershell
+cargo check --workspace
+cargo test --workspace
+cargo run -p openefb-shell
+```
+
+The connector listens on all interfaces at TCP port `35810`. The desktop
+WebView uses `http://localhost:35810` so the frontend and API remain
+same-origin. Set `OPENEFB_FRONTEND_ROOT` to override frontend discovery; the
+shell otherwise checks its sibling `efbFiles` directory and then the installed
+`%ProgramFiles%\efbX\efbFiles` tree. Current endpoints are:
+
+- `GET /openefb/health`
+- `GET /openefb/status`
+- `GET /` and the frontend's disk-backed static paths
+
+## Documentation
+
+- [Reverse-engineering architecture](docs/reverse-engineering/architecture.md)
+- [Process and startup behavior](docs/reverse-engineering/processes-and-startup.md)
+- [Persistence and local data](docs/reverse-engineering/persistence-and-data.md)
+- [HTTP route inventory](docs/reverse-engineering/route-inventory.md)
+- [HTTP and frontend delivery](docs/reverse-engineering/http-and-static-delivery.md)
+- [Rust monorepo architecture](docs/porting/monorepo-architecture.md)
+- [Implementation roadmap](docs/porting/implementation-roadmap.md)
+
+Generated decompilation and reverse-engineering tools live under the ignored
+`tools/` directory. Durable findings belong in `docs/`.
+
 Created in [T3 Code](https://t3.codes).

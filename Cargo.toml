@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/openefb-core",
+    "crates/openefb-server",
+    "crates/openefb-shell",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+axum = "0.8.9"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+raw-window-handle = "0.6.2"
+serde_json = "1.0"
+tokio = { version = "1.49", features = ["macros", "rt", "rt-multi-thread", "net", "sync", "fs", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+wry = { version = "0.58.2", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1

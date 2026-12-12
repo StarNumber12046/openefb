@@ -1,0 +1,21 @@
+[package]
+name = "openefb-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "openefb"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+openefb-core.path = "../openefb-core"
+openefb-server.path = "../openefb-server"
+raw-window-handle.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+webview2-com.workspace = true
+windows = { workspace = true, features = ["Win32_System_Com"] }
+wry.workspace = true

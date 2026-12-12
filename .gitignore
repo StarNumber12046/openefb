@@ -1,0 +1,10 @@
+# Local reverse-engineering and development tools
+/tools/
+
+# Rust build artifacts
+/target/
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+*.swp
