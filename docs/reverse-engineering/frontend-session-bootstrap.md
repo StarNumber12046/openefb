@@ -169,7 +169,9 @@ The Rust server now:
 - distinguishes the shell, application, resource-cookie, map-worker, and
   internal connector callers.
 
-The route handlers themselves are not yet implemented. Loading the
-authenticated application catalogue, OAuth callback handling, account refresh,
-premium-state variants, and the remaining feature routes remain follow-up
+The route handlers themselves are not yet implemented. Account restoration,
+the refresh-token flow, the authenticated application catalogue and the
+VATSIM OAuth callback are implemented; see
+[Account session, device identity and VATSIM OAuth](account-session-and-oauth.md).
+The remaining feature routes and the premium-state variants remain follow-up
 work.

@@ -21,8 +21,10 @@ getrandom = "0.3"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
 hmac = "0.12"
+iana-time-zone = "0.1"
 raw-window-handle = "0.6.2"
-serde_json = "1.0"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
 sha2 = "0.10"
 tokio = { version = "1.49", features = ["macros", "rt", "rt-multi-thread", "net", "sync", "fs", "io-util"] }
 tokio-util = { version = "0.7", features = ["io"] }
@@ -30,6 +32,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 url = "2.5"
 webview2-com = "0.39"
+winreg = "0.56"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 wry = { version = "0.58.2", default-features = false }
 zip = { version = "2.4", default-features = false, features = ["deflate"] }

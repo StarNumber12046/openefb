@@ -9,6 +9,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [Persistence and local data](persistence-and-data.md)
 - [HTTP route inventory](route-inventory.md)
 - [HTTP and frontend delivery](http-and-static-delivery.md)
+- [Account session and VATSIM OAuth](account-session-and-oauth.md)
 
 ## Method and confidence
 

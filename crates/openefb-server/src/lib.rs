@@ -10,15 +10,22 @@ use serde_json::json;
 use tokio::sync::oneshot;
 use tracing::{error, info};
 
+mod account_session;
 mod app_archive;
 mod app_catalogue;
 mod connector_api;
+mod device_identity;
 mod endpoint_policy;
+mod oauth;
 mod static_files;
 
+pub use account_session::{
+    AccountSessionConfig, AccountSessionService, AuthenticatedSession, SessionError,
+};
 pub use app_archive::ArchiveKeyError;
 pub use app_catalogue::AppCatalogueEntry;
 pub use connector_api::ApiAccountError;
+pub use oauth::OAuthConfig;
 
 pub const CONNECTOR_PORT: u16 = 35810;
 pub const CONNECTOR_LOOPBACK_ORIGIN: &str = "http://127.0.0.1:35810";
@@ -40,12 +47,34 @@ pub struct ServerHandle {
     archives: Arc<app_archive::AppArchiveStore>,
     api_access: Arc<connector_api::ConnectorApiAccess>,
     app_catalogue: Arc<app_catalogue::AppCatalogue>,
+    oauth: Arc<oauth::OAuthService>,
 }
 
 impl ServerHandle {
     /// Binds the verified account used when signing frontend API requests.
     pub fn bind_account(&self, account: &str) -> Result<(), ApiAccountError> {
         self.api_access.bind_account(account)
+    }
+
+    /// Applies a restored efbX account session to the running server.
+    ///
+    /// The account is bound for the lifetime of the process, the session AES
+    /// key unlocks the encrypted application archives and the authenticated
+    /// catalogue decides which application documents receive an
+    /// application-scoped token.
+    pub fn apply_session(
+        &self,
+        session: &AuthenticatedSession,
+        catalogue: &[AppCatalogueEntry],
+    ) -> Result<(), SessionApplyError> {
+        self.bind_account(&session.user_id)
+            .map_err(SessionApplyError::Account)?;
+        if let Some(key) = session.aes_key_base64.as_deref() {
+            self.set_archive_key_base64(key)
+                .map_err(SessionApplyError::Archive)?;
+        }
+        self.set_app_catalogue(catalogue);
+        Ok(())
     }
 
     /// Replaces the authenticated installed-app catalogue. The catalogue
@@ -58,6 +87,12 @@ impl ServerHandle {
     /// Removes the authenticated installed-app catalogue.
     pub fn clear_app_catalogue(&self) {
         self.app_catalogue.clear();
+    }
+
+    /// Selects the root containing the original per-account `Users`
+    /// directories. VATSIM OAuth credentials are stored below this root.
+    pub fn set_oauth_user_data_root(&self, root: Option<std::path::PathBuf>) {
+        self.oauth.set_user_data_root(root);
     }
 
     /// Installs the Base64-encoded AES key returned by the authenticated
@@ -93,6 +128,24 @@ impl Drop for ServerHandle {
     }
 }
 
+/// The failures that can occur while applying an account session.
+#[derive(Debug)]
+pub enum SessionApplyError {
+    Account(ApiAccountError),
+    Archive(ArchiveKeyError),
+}
+
+impl std::fmt::Display for SessionApplyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SessionApplyError::Account(error) => write!(formatter, "{error}"),
+            SessionApplyError::Archive(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for SessionApplyError {}
+
 pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -105,11 +158,16 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     ));
     let api_access = Arc::new(connector_api::ConnectorApiAccess::new()?);
     let app_catalogue = Arc::new(app_catalogue::AppCatalogue::default());
+    let oauth = Arc::new(
+        oauth::OAuthService::new(OAuthConfig::default())
+            .map_err(|error| std::io::Error::other(error.to_string()))?,
+    );
     let app = router(
         config,
         Arc::clone(&archives),
         Arc::clone(&api_access),
         Arc::clone(&app_catalogue),
+        Arc::clone(&oauth),
     );
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
@@ -140,6 +198,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         archives,
         api_access,
         app_catalogue,
+        oauth,
     })
 }
 
@@ -148,6 +207,7 @@ fn router(
     archives: Arc<app_archive::AppArchiveStore>,
     api_access: Arc<connector_api::ConnectorApiAccess>,
     app_catalogue: Arc<app_catalogue::AppCatalogue>,
+    oauth: Arc<oauth::OAuthService>,
 ) -> Router {
     let state = AppState {
         app_name: config.app_name,
@@ -157,11 +217,15 @@ fn router(
         archives,
         api_access: Arc::clone(&api_access),
         app_catalogue,
+        oauth,
     };
 
     Router::new()
         .route("/openefb/health", get(health))
         .route("/openefb/status", get(status))
+        .route("/oauth/login", get(oauth::login))
+        .route("/oauth/callback", get(oauth::callback))
+        .route("/oauth/close", get(oauth::close))
         .fallback(static_files::serve_frontend)
         .layer(middleware::from_fn_with_state(
             Arc::clone(&api_access),
@@ -179,6 +243,7 @@ struct AppState {
     archives: Arc<app_archive::AppArchiveStore>,
     api_access: Arc<connector_api::ConnectorApiAccess>,
     app_catalogue: Arc<app_catalogue::AppCatalogue>,
+    oauth: Arc<oauth::OAuthService>,
 }
 
 async fn health() -> Json<serde_json::Value> {

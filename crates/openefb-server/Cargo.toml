@@ -12,7 +12,9 @@ cbc.workspace = true
 cipher.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+iana-time-zone.workspace = true
 openefb-core.path = "../openefb-core"
+reqwest.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
@@ -20,3 +22,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 url.workspace = true
 zip.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
+windows = { workspace = true, features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }

@@ -7,7 +7,10 @@ use gpui_platform::application;
 use tracing::info;
 
 use openefb_core::{SingleInstanceGuard, APP_NAME, APP_VERSION, SINGLE_INSTANCE_NAME};
-use openefb_server::{spawn_server, ServerConfig};
+use openefb_server::{
+    spawn_server, AccountSessionConfig, AccountSessionService, AppCatalogueEntry,
+    AuthenticatedSession, ServerConfig,
+};
 
 #[cfg(windows)]
 mod webview;
@@ -104,6 +107,10 @@ impl Render for ShellView {
     }
 }
 
+fn user_data_root() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|path| PathBuf::from(path).join("efbX").join("Users"))
+}
+
 fn frontend_root() -> Option<PathBuf> {
     if let Some(configured) = std::env::var_os("OPENEFB_FRONTEND_ROOT") {
         return Some(PathBuf::from(configured));
@@ -129,6 +136,52 @@ fn frontend_root() -> Option<PathBuf> {
     }
 
     None
+}
+
+/// Restores the efbX account session and the authenticated app catalogue.
+///
+/// The original connector validates the stored access token before it starts
+/// the standard server, so the restored session is applied before the
+/// WebView is attached.
+fn restore_session() -> Option<(AuthenticatedSession, Vec<AppCatalogueEntry>)> {
+    let service = match AccountSessionService::new(AccountSessionConfig::default()) {
+        Ok(service) => service,
+        Err(error) => {
+            tracing::warn!(%error, "The efbX session service could not be created");
+            return None;
+        }
+    };
+
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            tracing::warn!(%error, "The efbX session runtime could not be created");
+            return None;
+        }
+    };
+
+    runtime.block_on(async {
+        let session = match service.restore().await {
+            Ok(session) => session,
+            Err(error) => {
+                tracing::warn!(%error, "The efbX account session could not be restored");
+                return None;
+            }
+        };
+
+        let catalogue = match service.load_catalogue(&session).await {
+            Ok(catalogue) => catalogue,
+            Err(error) => {
+                tracing::warn!(%error, "The efbX application catalogue could not be loaded");
+                Vec::new()
+            }
+        };
+
+        Some((session, catalogue))
+    })
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -158,6 +211,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         app_version: APP_VERSION,
         frontend_root,
     })?;
+    server.set_oauth_user_data_root(user_data_root());
+
+    if let Some((session, catalogue)) = restore_session() {
+        info!(user_id = %session.user_id, "The efbX account session was restored");
+        server.apply_session(&session, &catalogue)?;
+    }
 
     info!(address = %server.local_addr, "OpenEFB server listening");
     let server_addr = Rc::new(server.local_addr.to_string());

@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>efbX Authentication</title>
+
+    <style>
+        :root {
+            --bg0:#1f2733;
+            --bg1:#111822;
+            --text:#fff;
+            --muted:rgba(255,255,255,0.68);
+            --muted2:rgba(255,255,255,0.45);
+            --teal:rgb(45,253,198);
+            --teal2:rgb(35,194,195);
+            --red:#c02b39;
+            --amber:#f3c46b;
+            --font:'Roboto', system-ui, -apple-system, Segoe UI, Arial, sans-serif;
+        }
+
+        * {
+            box-sizing:border-box;
+            -webkit-tap-highlight-color:transparent;
+        }
+
+        html, body {
+            height:100%;
+            margin:0;
+            overflow:hidden;
+            background:#1f2733;
+            color:var(--text);
+            font-family:var(--font);
+            -webkit-user-select:none;
+            -ms-user-select:none;
+            user-select:none;
+        }
+
+        body:before {
+            content:"";
+            position:fixed;
+            inset:0;
+            background:
+                linear-gradient(160deg, rgba(7,10,16,0.18), rgba(7,10,16,0.42)),
+                url('/img/bg/cavok.png'),
+                linear-gradient(135deg, #2c3a50, #617085);
+            background-size:cover;
+            background-position:center;
+            z-index:0;
+            pointer-events:none;
+        }
+
+        body:after {
+            content:"";
+            position:fixed;
+            left:0;
+            top:0;
+            width:80%;
+            height:100%;
+            background:linear-gradient(90deg, rgba(44,58,80,0.42) 0%, rgba(97,112,133,0) 100%);
+            z-index:0;
+            pointer-events:none;
+        }
+
+        .authShell {
+            position:relative;
+            z-index:1;
+            min-height:100vh;
+            min-height:100dvh;
+            display:flex;
+            align-items:center;
+            justify-content:center;
+            padding:22px;
+        }
+
+        .authCard {
+            width:min(680px, 100%);
+            overflow:hidden;
+            border-radius:5px;
+            background:rgba(17,24,34,0.58);
+            backdrop-filter:blur(80px);
+            -webkit-backdrop-filter:blur(80px);
+            border:1px solid rgba(255,255,255,0.08);
+            box-shadow:16px 0 40px rgba(0,0,0,0.18), 0 28px 90px rgba(0,0,0,0.30);
+        }
+
+        .authHeader {
+            position:relative;
+            padding:20px 20px 16px;
+            background:rgba(0,0,0,0.10);
+            border-bottom:1px solid rgba(255,255,255,0.075);
+            display:flex;
+            align-items:center;
+            justify-content:space-between;
+            gap:18px;
+        }
+
+        .brand {
+            min-width:0;
+            display:flex;
+            align-items:center;
+            gap:12px;
+        }
+
+        .logoImg {
+            width:150px;
+            max-width:44vw;
+            object-fit:contain;
+            display:block;
+        }
+
+        .eyebrow {
+            display:flex;
+            align-items:center;
+            gap:8px;
+            color:rgba(255,255,255,0.78);
+            font-size:11px;
+            text-transform:uppercase;
+            letter-spacing:2px;
+            font-weight:700;
+            margin-bottom:7px;
+        }
+
+        .statusPill {
+            display:inline-flex;
+            align-items:center;
+            gap:7px;
+            min-height:30px;
+            padding:7px 10px;
+            border-radius:5px;
+            color:rgba(255,255,255,0.70);
+            background:rgba(0,0,0,0.20);
+            border:1px solid rgba(255,255,255,0.08);
+            font-size:11px;
+            font-weight:600;
+            text-transform:uppercase;
+            letter-spacing:1px;
+            white-space:nowrap;
+        }
+
+        .statusPill.success {
+            color:#061312;
+            border-color:rgba(45,253,198,.6);
+            background:linear-gradient(135deg, var(--teal), var(--teal2));
+        }
+
+        .statusPill.failed {
+            color:#ffb8bf;
+            background:rgba(89,9,9,0.28);
+            border-color:rgba(255,123,135,0.22);
+        }
+
+        .authBody {
+            position:relative;
+            padding:42px 30px 38px;
+            text-align:center;
+            background:rgba(0,0,0,0.10);
+        }
+
+
+        .icon {
+            width:78px;
+            height:78px;
+            margin:0 auto 22px;
+            border-radius:5px;
+            display:grid;
+            place-items:center;
+            background:rgba(0,0,0,0.22);
+            border:1px solid rgba(255,255,255,0.08);
+            color:#061312;
+            font-size:32px;
+            box-shadow:0 12px 34px rgba(0,0,0,.24);
+        }
+
+        .successIcon {
+            background:linear-gradient(135deg, var(--teal), var(--teal2));
+            border-color:rgba(45,253,198,0.44);
+        }
+
+        .failedIcon {
+            color:#fff;
+            background:rgba(192,43,57,0.70);
+            border-color:rgba(255,255,255,0.16);
+        }
+
+        h1 {
+            margin:0;
+            font-size:32px;
+            font-weight:500;
+            letter-spacing:-1px;
+            line-height:1.05;
+            text-shadow:2px 2px 4px rgba(0,0,0,0.22);
+        }
+
+        p {
+            margin:14px auto 0;
+            max-width:500px;
+            color:rgba(255,255,255,0.70);
+            font-size:13px;
+            line-height:1.55;
+        }
+
+        .buttonRow {
+            display:flex;
+            justify-content:center;
+            gap:10px;
+            margin-top:26px;
+        }
+
+        .efbxButton {
+            border:1px solid rgba(255,255,255,0.10);
+            background:rgba(0,0,0,0.18);
+            color:#fff;
+            border-radius:5px;
+            padding:11px 14px;
+            font-weight:700;
+            letter-spacing:.5px;
+            cursor:pointer;
+            text-transform:uppercase;
+            font-size:12px;
+            font-family:var(--font);
+        }
+
+        .efbxButton.primary {
+            color:#061312;
+            border-color:rgba(45,253,198,.6);
+            background:linear-gradient(135deg, var(--teal), var(--teal2));
+        }
+
+        .authFooter {
+            padding:15px;
+            font-size:10px;
+            letter-spacing:1.6px;
+            text-transform:uppercase;
+            text-align:center;
+            color:rgba(255,255,255,0.38);
+            background:rgba(0,0,0,0.12);
+            border-top:1px solid rgba(255,255,255,0.06);
+        }
+
+        .skew1 {position:absolute;
+				top:0px;
+				left:0px;
+				height:100%;
+				width:60%;
+				background:rgba(0,0,0,0.03);
+				transform:skewX(20deg);
+				pointer-events: none;
+			}
+			.skew2 {position:absolute;
+				top:0px;
+				left:0px;
+				height:100%;
+				width:60%;
+				background:rgba(0,0,0,0.03);
+				transform:skewX(10deg);
+				pointer-events: none;
+			}
+			.skew3 {position:absolute;
+				top:0px;
+				left:0px;
+				height:100%;
+				width:60%;
+				background:rgba(0,0,0,0.03);
+				transform:skewX(30deg);
+				pointer-events: none;
+			}
+
+        @media (max-width:640px) {
+            .authShell {
+                align-items:stretch;
+                padding:12px;
+                padding-top:calc(env(safe-area-inset-top, 0px) + 12px);
+                padding-bottom:calc(env(safe-area-inset-bottom, 0px) + 12px);
+            }
+
+            .authCard {
+                display:flex;
+                flex-direction:column;
+            }
+
+            .authHeader {
+                padding:16px;
+            }
+
+            .authBody {
+                flex:1;
+                display:flex;
+                align-items:center;
+                justify-content:center;
+                padding:34px 18px;
+            }
+
+            h1 {
+                font-size:28px;
+            }
+
+            .statusPill {
+                max-width:88px;
+                overflow:hidden;
+                text-overflow:ellipsis;
+            }
+
+        }
+    </style>
+
+    <script src="js/fontawesome.js" crossorigin="anonymous"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="css/roboto.css" rel="stylesheet">
+</head>
+
+<body>
+    <div class="skew1"></div>
+    <div class="skew2"></div>
+    <div class="skew3"></div>
+    <div class="authShell">
+        <section class="authCard">
+            <div class="authHeader">
+                <div class="brand">
+                    <img src="/img/logo/COLOR_efbX_Light.svg" class="logoImg" alt="efbX">
+                </div>
+
+                <div class="statusPill {statusClass}">
+                    {statusText}
+                </div>
+            </div>
+
+            <div class="authBody">
+                <div class="authBodyInner">
+
+                    <h1>{safeTitle}</h1>
+                    <p>{safeMessage}</p>
+
+                    <div class="buttonRow">
+                        <button class="efbxButton primary" onclick="fetch('/oauth/close').catch(() => null).finally(() => window.close())">
+                            <i class="fa-solid fa-xmark"></i> Close window
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="authFooter">{footerText}</div>
+        </section>
+    </div>
+</body>
+</html>

@@ -408,7 +408,42 @@ fn enforces_the_original_frontend_api_access_contract() {
     );
 
     let oauth_callback = http_get(server.local_addr, "/oauth/callback");
-    assert_eq!(oauth_callback.status, 404);
+    assert_eq!(oauth_callback.status, 400);
+    assert_eq!(
+        oauth_callback.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert!(String::from_utf8_lossy(&oauth_callback.body).contains("class=\"statusPill failed\""));
+
+    let oauth_close = http_get(server.local_addr, "/oauth/close");
+    assert_eq!(oauth_close.status, 200);
+    assert_eq!(oauth_close.header("content-type"), Some("application/json"));
+    assert_eq!(oauth_close.body, br#"{"success":true}"#);
+
+    let oauth_login_without_token = http_get(server.local_addr, "/oauth/login");
+    assert_eq!(oauth_login_without_token.status, 403);
+
+    let oauth_login = http_request(
+        server.local_addr,
+        "GET",
+        "/oauth/login",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(oauth_login.status, 200);
+    assert_eq!(
+        oauth_login.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    let login_body: serde_json::Value =
+        serde_json::from_slice(&oauth_login.body).expect("valid OAuth login JSON");
+    assert_eq!(login_body["success"], serde_json::Value::Bool(true));
+    let auth_url = login_body["authUrl"]
+        .as_str()
+        .expect("OAuth authorization URL");
+    assert!(auth_url.starts_with("https://auth.vatsim.net/oauth/authorize?"));
+    assert!(auth_url.contains("response_type=code"));
+    assert!(auth_url.contains("client_id=1796"));
+    assert!(auth_url.contains("code_challenge_method=S256"));
 
     let resource = http_request(
         server.local_addr,
