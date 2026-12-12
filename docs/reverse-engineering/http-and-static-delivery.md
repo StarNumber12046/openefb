@@ -103,6 +103,9 @@ The disk-backed delivery layer is implemented in
   suffix-range parsing, `206`, `416`, and `HEAD`,
 - maps `/` and `/index.html` to the shell `index.html`, while
   `/index_login.html` remains an independently served disk file.
+- resolves a request for an application folder without a file, such as
+  `/notPrem`, to the `index.html` entry of the encrypted archive of that
+  folder, exactly like the original.
 
 The encrypted archive layer is implemented in
 `crates/openefb-server/src/app_archive.rs`. It:

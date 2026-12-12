@@ -362,6 +362,94 @@ original ignores empty lines, comments and section headers and only reads the
 `ui_verbosity` and `remote_server_port` keys. The port defaults to `8744` and
 is only replaced by a value between `1` and `65535`.
 
+## The navigation pack
+
+The original downloads an encrypted navigation pack and serves the PMTiles
+archives inside it from `/efbx/navdata/<archive>.pmtiles`.
+
+### Where the pack lives
+
+`%LOCALAPPDATA%\efbX\navdata\nav<cycle>.dat` holds the downloaded packages.
+The original picks the package with the highest AIRAC cycle and falls back to
+the legacy `navigation.dat` file of `efbFiles\routemanual`. A package that
+does not parse is skipped and the next candidate is tried.
+
+### The pack format
+
+The first 4096 bytes hold the index:
+
+| Offset | Size | Meaning |
+| ------ | ---- | ------- |
+| 0      | 8    | the ASCII magic `EFBNAV01` |
+| 8      | 4    | the little endian length of the JSON index (2 to 4084) |
+| 12     | n    | the UTF-8 JSON index |
+
+The index is read with case-insensitive property names and holds the version
+(`1`), the chunk size (`65536`), the Base64 nonce prefix (8 bytes) and the
+archive table:
+
+```json
+{
+  "version": 1,
+  "chunkSize": 65536,
+  "noncePrefix": "NlzO1fCZ26Y=",
+  "archives": {
+    "airways": { "offset": 4096, "size": 115148147, "firstChunk": 0, "chunkCount": 1758 }
+  }
+}
+```
+
+Every archive must satisfy the same bounds as the original: the offset is at
+least 4096, the size is positive, the first chunk is not negative, the chunk
+count matches the size and the encrypted bytes fit into the file.
+
+### The encrypted chunks
+
+Each archive is stored as 64 KiB plaintext chunks. The chunk `i` starts at
+`offset + i * 65552` and holds the ciphertext followed by the 16 byte
+authentication tag. The nonce is the 8 byte prefix of the index followed by
+the big endian global chunk number, and the associated data is
+
+```text
+<archive>:<global chunk number>:<archive size>
+```
+
+The key is fixed in the connector and is not tied to the efbX account:
+
+```text
+Bh42ehkoQ+vByinZWHByaMx9fo8/7ar33xWOqLb/E+Q=
+```
+
+The original uses `new AesGcm(key, 16)`, so the 32 byte key selects AES-256
+and keeps the standard 16 byte tag.
+
+### The route
+
+`GET` and `HEAD` are the only accepted methods. The answer carries
+
+```text
+Accept-Ranges: bytes
+Cache-Control: private, max-age=3600
+Access-Control-Expose-Headers: Accept-Ranges, Content-Range, Content-Length
+Content-Type: application/octet-stream
+```
+
+Only `bytes=<start>-<end>` and `bytes=<start>-` are accepted. Every other
+range form, including a suffix range, answers `416` with
+`Content-Range: bytes */<size>`. A valid range answers `206` with
+`Content-Range: bytes <start>-<end>/<size>`; without a range the original
+answers `200`. The length of the archive is the length of the plaintext, not
+the length of the encrypted one.
+
+### The removed navigation search
+
+`GET /efbx/navigation/search` answers a fixed payload, because the original
+removed the search when the navigation data moved into the pack:
+
+```json
+{"ready":false,"loading":false,"available":false,"error":"Waypoint and navaid search is unavailable until a replacement navigation source is installed.","results":[]}
+```
+
 ## Rust implementation status
 
 `crates/openefb-server/src/frontend_api.rs` implements the shared routes,
@@ -389,6 +477,11 @@ the two simulator routes.
 `crates/openefb-server/src/app_catalogue.rs` keeps the application
 identifier of every installed folder so that the private store can hash the
 same value as the original connector.
+
+`crates/openefb-server/src/nav_pack.rs` reads the navigation pack: it parses
+the index, selects the installed package and decrypts the AES-GCM chunks.
+`crates/openefb-server/src/nav_api.rs` serves the PMTiles archives with the
+range handling of the original and answers the removed navigation search.
 
 ## Porting consequences
 

@@ -44,6 +44,63 @@ fn test_archive_key() -> [u8; 32] {
     [0x42; 32]
 }
 
+/// The key the original connector uses for the navigation pack.
+const NAV_PACK_KEY: &str = "Bh42ehkoQ+vByinZWHByaMx9fo8/7ar33xWOqLb/E+Q=";
+
+/// Builds a navigation pack that holds one encrypted archive.
+fn test_nav_pack(plaintext: &[u8]) -> Vec<u8> {
+    use aes_gcm::aead::{Aead, Payload};
+    use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+
+    let key = BASE64.decode(NAV_PACK_KEY).expect("the navigation key");
+    let cipher = Aes256Gcm::new_from_slice(&key).expect("a navigation cipher");
+    let nonce_prefix = [9_u8, 8, 7, 6, 5, 4, 3, 2];
+
+    let archives = serde_json::json!({
+        "version": 1,
+        "chunkSize": 65536,
+        "noncePrefix": BASE64.encode(nonce_prefix),
+        "archives": {
+            "navaids": {
+                "offset": 4096,
+                "size": plaintext.len(),
+                "firstChunk": 0,
+                "chunkCount": plaintext.len().div_ceil(65536),
+            }
+        }
+    })
+    .to_string();
+
+    let mut pack = vec![0_u8; 4096];
+    pack[..8].copy_from_slice(b"EFBNAV01");
+    pack[8..12].copy_from_slice(&(archives.len() as i32).to_le_bytes());
+    pack[12..12 + archives.len()].copy_from_slice(archives.as_bytes());
+
+    let mut offset = 0_usize;
+    let mut global_chunk = 0_i64;
+    while offset < plaintext.len() {
+        let end = (offset + 65536).min(plaintext.len());
+        let mut nonce = [0_u8; 12];
+        nonce[..8].copy_from_slice(&nonce_prefix);
+        nonce[8..].copy_from_slice(&(global_chunk as u32).to_be_bytes());
+        let associated_data = format!("navaids:{}:{}", global_chunk, plaintext.len()).into_bytes();
+        let encrypted = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: &plaintext[offset..end],
+                    aad: &associated_data,
+                },
+            )
+            .expect("an encrypted navigation chunk");
+        pack.extend_from_slice(&encrypted);
+        offset = end;
+        global_chunk += 1;
+    }
+
+    pack
+}
+
 fn test_archive_key_base64() -> String {
     BASE64.encode(test_archive_key())
 }
@@ -1244,6 +1301,160 @@ fn reports_an_unknown_post_endpoint_like_the_original() {
         unported.body,
         br#"{"success":false,"error":"not_implemented","path":"/efbx/fuel/set"}"#
     );
+
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_encrypted_navigation_pack_like_the_original() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The test server starts without an installed navigation pack.
+    let empty = frontend.base.join("navdata-empty");
+    fs::create_dir_all(&empty).expect("create the empty navigation folder");
+    server.set_navigation_pack_folder(Some(empty));
+
+    // Without an installed navigation pack the original answers `404`.
+    let missing = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/navdata/navaids.pmtiles",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(missing.status, 404);
+    assert!(missing.body.is_empty());
+
+    let plaintext: Vec<u8> = (0..100_000_u32).map(|value| (value % 251) as u8).collect();
+    let folder = frontend.base.join("navdata");
+    fs::create_dir_all(&folder).expect("create the navigation folder");
+    fs::write(folder.join("nav2612.dat"), test_nav_pack(&plaintext))
+        .expect("write the navigation pack");
+    server.set_navigation_pack_folder(Some(folder));
+
+    let partial = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/navdata/navaids.pmtiles",
+        &[("X-EFBX-Access", &token), ("Range", "bytes=10-19")],
+    );
+    assert_eq!(partial.status, 206);
+    assert_eq!(partial.header("accept-ranges"), Some("bytes"));
+    assert_eq!(
+        partial.header("cache-control"),
+        Some("private, max-age=3600")
+    );
+    assert_eq!(
+        partial.header("access-control-expose-headers"),
+        Some("Accept-Ranges, Content-Range, Content-Length")
+    );
+    assert_eq!(
+        partial.header("content-type"),
+        Some("application/octet-stream")
+    );
+    assert_eq!(partial.header("content-length"), Some("10"));
+    assert_eq!(partial.header("content-range"), Some("bytes 10-19/100000"));
+    assert_eq!(partial.body, &plaintext[10..20]);
+
+    // A range that crosses a chunk boundary is decrypted as well.
+    let crossing = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/navdata/navaids.pmtiles",
+        &[("X-EFBX-Access", &token), ("Range", "bytes=65530-65540")],
+    );
+    assert_eq!(crossing.status, 206);
+    assert_eq!(crossing.body, &plaintext[65_530..65_541]);
+
+    // The original only accepts `bytes=<start>-<end>` and `bytes=<start>-`.
+    let invalid = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/navdata/navaids.pmtiles",
+        &[("X-EFBX-Access", &token), ("Range", "bytes=-10")],
+    );
+    assert_eq!(invalid.status, 416);
+    assert_eq!(invalid.header("content-range"), Some("bytes */100000"));
+    assert!(invalid.body.is_empty());
+
+    // An unknown archive of the pack is missing.
+    let unknown = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/navdata/airways.pmtiles",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(unknown.status, 404);
+
+    let head = http_request(
+        server.local_addr,
+        "HEAD",
+        "/efbx/navdata/navaids.pmtiles",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(head.status, 200);
+    assert_eq!(head.header("content-length"), Some("100000"));
+    assert!(head.body.is_empty());
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_removed_navigation_search_like_the_original() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let search = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/navigation/search",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(search.status, 200);
+    assert_eq!(
+        search.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&search.body),
+        r#"{"ready":false,"loading":false,"available":false,"error":"Waypoint and navaid search is unavailable until a replacement navigation source is installed.","results":[]}"#
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_index_document_of_an_encrypted_application_folder() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server
+        .set_archive_key_base64(&test_archive_key_base64())
+        .expect("install the test archive key");
+    server.bind_account("12345").expect("bind the test account");
+
+    // The original resolves a request for an application folder to the
+    // `index.html` entry of its encrypted archive.
+    let folder = http_get(server.local_addr, "/js");
+    assert_eq!(folder.status, 200);
+    assert_eq!(
+        folder.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert!(String::from_utf8_lossy(&folder.body).contains("<title>archive</title>"));
+
+    // The shell index itself always comes from disk.
+    let index = http_get(server.local_addr, "/index.html");
+    assert_eq!(index.status, 200);
+    assert!(String::from_utf8_lossy(&index.body).contains("shell"));
+    assert!(!String::from_utf8_lossy(&index.body).contains("<title>archive</title>"));
 
     server.shutdown();
 }

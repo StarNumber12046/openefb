@@ -20,6 +20,8 @@ mod connector_http;
 mod device_identity;
 mod endpoint_policy;
 mod frontend_api;
+mod nav_api;
+mod nav_pack;
 mod oauth;
 mod settings_file;
 mod sim_api;
@@ -63,6 +65,7 @@ pub struct ServerHandle {
     session_authenticated: Arc<AtomicBool>,
     sim_state: Arc<sim_state::SimStateStore>,
     account_status: Arc<std::sync::RwLock<sim_state::AccountStatus>>,
+    nav_packs: Arc<nav_pack::NavPackStore>,
 }
 
 impl ServerHandle {
@@ -133,6 +136,15 @@ impl ServerHandle {
         if let Ok(mut configured) = self.account_status.write() {
             configured.user_group = user_group;
         }
+    }
+
+    /// Selects the folder that holds the installed navigation packages.
+    ///
+    /// The original keeps the downloaded navigation pack in
+    /// `%LOCALAPPDATA%\efbX\navdata` and serves the PMTiles archives inside
+    /// it from `/efbx/navdata`.
+    pub fn set_navigation_pack_folder(&self, folder: Option<std::path::PathBuf>) {
+        self.nav_packs.set_folder(folder);
     }
 
     /// Selects the original `%APPDATA%\efbX` directory.
@@ -246,6 +258,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let sim_data = Arc::new(frontend_api::SimDataStore::default());
     let sim_state = Arc::new(sim_state::SimStateStore::default());
     let account_status = Arc::new(std::sync::RwLock::new(sim_state::AccountStatus::default()));
+    let nav_packs = Arc::new(nav_pack::default_store(config.frontend_root.clone()));
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -261,6 +274,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         sim_data,
         sim_state: Arc::clone(&sim_state),
         account_status: Arc::clone(&account_status),
+        nav_packs: Arc::clone(&nav_packs),
     };
     let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -298,6 +312,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         session_authenticated,
         sim_state,
         account_status,
+        nav_packs,
     })
 }
 
@@ -352,6 +367,8 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
                 frontend_api::unknown_post_endpoint(&path)
             }
         }
+        "/efbx/navigation/search" => nav_api::navigation_search().await,
+        _ if path.starts_with("/efbx/navdata/") => nav_api::nav_asset(State(state), request).await,
         _ => static_files::serve_frontend(State(state), request).await,
     }
 }
@@ -372,6 +389,7 @@ struct AppState {
     sim_data: Arc<frontend_api::SimDataStore>,
     sim_state: Arc<sim_state::SimStateStore>,
     account_status: Arc<std::sync::RwLock<sim_state::AccountStatus>>,
+    nav_packs: Arc<nav_pack::NavPackStore>,
 }
 
 impl AppState {

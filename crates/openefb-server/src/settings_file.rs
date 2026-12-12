@@ -75,6 +75,15 @@ impl From<std::io::Error> for SettingsError {
     }
 }
 
+/// How the backups of a write are throttled.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackupMode {
+    /// The backups follow the process-wide throttle of the original.
+    Throttled,
+    /// The backups are always written.
+    Forced,
+}
+
 /// The timestamps that throttle the backups.
 ///
 /// The original keeps them in static fields, so the throttle is shared by
@@ -126,7 +135,7 @@ impl SettingsFile {
     /// The original keeps a last-known-good backup next to the file and an
     /// hourly history, then replaces the file atomically.
     pub(crate) fn write(path: &Path, settings: &Value) -> Result<(), SettingsError> {
-        backup_existing_document(path);
+        backup_existing_document(path, BackupMode::Throttled);
         write_document_atomically(path, &format_document(settings)).map_err(SettingsError::Io)
     }
 
@@ -191,6 +200,27 @@ impl SettingsFile {
     /// The original keeps the refresh credentials of the live settings file,
     /// so a frontend that never received the credentials cannot delete them.
     pub(crate) fn store_body(path: &Path, body: &str) -> Result<(), SettingsError> {
+        SettingsFile::store_body_with_mode(path, body, BackupMode::Throttled)
+    }
+
+    /// Stores a settings document and always refreshes the backups.
+    ///
+    /// The original throttles the backups with process-wide timestamps, so
+    /// the tests need a way to force a backup.
+    #[cfg(test)]
+    pub(crate) fn store_body_with_forced_backup(
+        path: &Path,
+        body: &str,
+    ) -> Result<(), SettingsError> {
+        SettingsFile::store_body_with_mode(path, body, BackupMode::Forced)
+    }
+
+    /// Stores a settings document that the frontend sent.
+    fn store_body_with_mode(
+        path: &Path,
+        body: &str,
+        mode: BackupMode,
+    ) -> Result<(), SettingsError> {
         let mut replacement = match serde_json::from_str::<Value>(body) {
             Ok(Value::Object(map)) => map,
             _ => return Err(SettingsError::InvalidRequest),
@@ -204,12 +234,14 @@ impl SettingsFile {
             }
         }
 
-        SettingsFile::write(path, &Value::Object(replacement))
+        backup_existing_document(path, mode);
+        write_document_atomically(path, &format_document(&Value::Object(replacement)))
+            .map_err(SettingsError::Io)
     }
 }
 
 /// Backs the live settings file up before it is replaced.
-fn backup_existing_document(path: &Path) {
+fn backup_existing_document(path: &Path, mode: BackupMode) {
     let Some(parent) = path.parent() else {
         return;
     };
@@ -236,6 +268,9 @@ fn backup_existing_document(path: &Path) {
     let Ok(mut timestamps) = BACKUP_TIMESTAMPS.lock() else {
         return;
     };
+    if mode == BackupMode::Forced {
+        *timestamps = BackupTimestamps::new();
+    }
 
     let backup_path = parent.join(BACKUP_FILE_NAME);
     let backup_due = !backup_path.is_file()
@@ -744,7 +779,9 @@ mod tests {
         std::fs::write(&path, br#"{"root":{"refreshToken":"keep-me"}}"#)
             .expect("write the settings file");
 
-        SettingsFile::store_body(&path, r#"{"root":{"loggedInUserID":"5374"}}"#)
+        // The throttle of the backups is shared by the whole process, so the
+        // test forces the backup.
+        SettingsFile::store_body_with_forced_backup(&path, r#"{"root":{"loggedInUserID":"5374"}}"#)
             .expect("store the settings");
 
         let backup = directory.join(BACKUP_FILE_NAME);

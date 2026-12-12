@@ -74,15 +74,24 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
         segments
     };
 
-    if file_segments.len() >= 2 {
-        let app_name = &file_segments[0];
-        let virtual_path = file_segments[1..].join("/");
-        match state.archives.lookup(app_name, &virtual_path).await {
+    // The original resolves a request for an application folder to the
+    // `index.html` entry of its encrypted archive. The shell index itself is
+    // always served from disk.
+    let archive_request = if file_segments.len() >= 2 {
+        Some((file_segments[0].clone(), file_segments[1..].join("/")))
+    } else if file_segments.len() == 1 && !file_segments[0].eq_ignore_ascii_case("index.html") {
+        Some((file_segments[0].clone(), "index.html".to_owned()))
+    } else {
+        None
+    };
+
+    if let Some((app_name, virtual_path)) = archive_request {
+        match state.archives.lookup(&app_name, &virtual_path).await {
             Ok(ArchiveLookup::Found(bytes)) => {
                 return serve_archive_entry(
                     bytes,
                     &virtual_path,
-                    app_name,
+                    &app_name,
                     method,
                     request.headers(),
                     &state.api_access,

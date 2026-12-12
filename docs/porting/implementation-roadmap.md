@@ -34,8 +34,9 @@ behind it.
 - [x] Reproduce the `Settings.json` lifecycle: startup repair, last-known-good
       backup, hourly history and atomic replacement.
 - [x] Port the OAuth callback and account/session bootstrap.
-- [ ] Integrate the installed frontend with the Rust connector.
+- [x] Integrate the installed frontend with the Rust connector.
 - [x] Port the remaining shared routes (`/efbx/simdata`, `/simdata/status`).
+- [x] Serve the encrypted navigation pack from `/efbx/navdata`.
 
 ## Phase 3 — simulator connection
 
