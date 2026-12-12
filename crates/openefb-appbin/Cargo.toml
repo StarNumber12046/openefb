@@ -1,0 +1,12 @@
+[package]
+name = "openefb-appbin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aes.workspace = true
+base64.workspace = true
+cbc.workspace = true
+cipher.workspace = true
+zip.workspace = true

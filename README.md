@@ -55,6 +55,8 @@ shell otherwise checks its sibling `efbFiles` directory and then the installed
 - [HTTP route inventory](docs/reverse-engineering/route-inventory.md)
 - [HTTP and frontend delivery](docs/reverse-engineering/http-and-static-delivery.md)
 - [Frontend HTTP contract](docs/reverse-engineering/frontend-contract.md)
+- [Application package (`app.bin`) format](docs/reverse-engineering/app-bin-format.md)
+- [Installed frontend application payloads](docs/reverse-engineering/frontend-app-payloads.md)
 - [Frontend session bootstrap](docs/reverse-engineering/frontend-session-bootstrap.md)
 - [Account session and VATSIM OAuth](docs/reverse-engineering/account-session-and-oauth.md)
 - [Rust monorepo architecture](docs/porting/monorepo-architecture.md)

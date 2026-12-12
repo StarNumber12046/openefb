@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hello EFBX</title>
+  <link href="css/style.css" rel="stylesheet">
+  <link href="/css/common.css" rel="stylesheet">
+  <link href="/css/fonts.css" rel="stylesheet">
+</head>
+<body>
+  <main class="panel">
+    <img class="logo" src="img/logo.png" alt="">
+    <h1>Hello EFBX</h1>
+    <p class="subtitle">A minimal native local app for the EFBX SDK</p>
+
+    <section>
+      <h2>Current flight</h2>
+      <p class="route"><span id="origin">N/A</span> → <span id="destination">N/A</span></p>
+      <p class="detail" id="request-id">No central SimBrief plan imported</p>
+    </section>
+
+    <section>
+      <h2>Simulator</h2>
+      <p class="detail" id="sim-status">Status unavailable</p>
+      <p class="detail" id="sim-summary">No simulator data available</p>
+    </section>
+
+    <section>
+      <h2>App</h2>
+      <p class="detail" id="app-info">Waiting for initialiseApp</p>
+    </section>
+
+    <button id="notify" type="button">Send a test notification</button>
+    <p class="detail" id="message" role="status"></p>
+  </main>
+
+  <script src="/js/jquery.js"></script>
+  <script src="/js/tempStore.js"></script>
+  <script src="/js/permStore.js"></script>
+  <script src="/js/privateStore.js"></script>
+  <script src="/js/common.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      var appFolder = 'openefb-hello';
+      var config = null;
+
+      function text(id, value) {
+        var element = document.getElementById(id);
+        if (element) element.textContent = value;
+      }
+
+      function readParent() {
+        var top = window.top;
+        try {
+          return {
+            plan: top.thisSimBrief || {},
+            status: top.simStatus || {},
+            sim: top.simData || {}
+          };
+        } catch (error) {
+          return { plan: {}, status: {}, sim: {}, unavailable: true };
+        }
+      }
+
+      function refresh() {
+        var parent = readParent();
+        var plan = parent.plan || {};
+        var status = parent.status || {};
+        var sim = parent.sim || {};
+
+        text('origin', (plan.origin && plan.origin.icao_code) || 'N/A');
+        text('destination', (plan.destination && plan.destination.icao_code) || 'N/A');
+        text('request-id', (plan.params && plan.params.request_id)
+          ? 'SimBrief request ' + plan.params.request_id
+          : 'No central SimBrief plan imported');
+
+        if (parent.unavailable) {
+          text('sim-status', 'Parent data unavailable (cross-origin frame)');
+        } else {
+          var flags = Object.keys(status).filter(function (key) {
+            return status[key] === true;
+          });
+          text('sim-status', flags.length ? flags.join(', ') : 'No status flags set');
+          var keys = Object.keys(sim);
+          text('sim-summary', keys.length
+            ? keys.length + ' simulator values shared by EFBX'
+            : 'No simulator data available');
+        }
+      }
+
+      function onReady(callback) {
+        if (typeof initialiseApp === 'function') {
+          initialiseApp(callback);
+          return;
+        }
+        text('app-info', 'initialiseApp is unavailable outside EFBX');
+        refresh();
+      }
+
+      function start() {
+        onReady(function (appConfig) {
+          config = appConfig || {};
+          // Installed apps use both spellings; the bundled loader reads appFolder.
+          appFolder = config.appFolder || config.appfolder || appFolder;
+          text('app-info', config.appID
+            ? config.appID + ' · ' + appFolder
+            : appFolder);
+          refresh();
+        });
+
+        document.getElementById('notify').addEventListener('click', function () {
+          try {
+            if (typeof window.top.showToast === 'function') {
+              window.top.showToast(
+                'Hello EFBX',
+                'Sample app notification',
+                4000,
+                appFolder,
+                null,
+                { force: true }
+              );
+              text('message', 'Notification sent');
+            } else {
+              text('message', 'Notifications are only available inside EFBX');
+            }
+          } catch (error) {
+            text('message', 'Notification unavailable in this frame');
+          }
+        });
+
+        setInterval(function () {
+          if (!document.hidden) refresh();
+        }, 5000);
+        document.addEventListener('visibilitychange', function () {
+          if (!document.hidden) refresh();
+        });
+        try {
+          window.top.addEventListener('efbx:simbrief-plan-updated', refresh);
+        } catch (error) {
+          // Cross-origin companions cannot subscribe to parent events.
+        }
+      }
+
+      if (typeof $ === 'function') {
+        $(start);
+      } else if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+      } else {
+        start();
+      }
+    }());
+  </script>
+</body>
+</html>

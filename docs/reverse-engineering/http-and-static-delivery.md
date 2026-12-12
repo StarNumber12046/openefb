@@ -29,7 +29,7 @@ The original loader does **not** treat `app.bin` as a ZIP file directly. It perf
 5. Normalize entry names by replacing `\` with `/`, removing a leading slash, and comparing them case-insensitively.
 6. Keep the decrypted archive and decoded entry bytes in a per-application in-memory cache.
 
-The AES key is account/session material supplied by the service. It is not committed to this repository.
+The AES key is account/session material supplied by the service. It is not committed to this repository. The complete container specification, public-SDK app anatomy, and a builder/inspector tool are documented in [Application package (`app.bin`) format](app-bin-format.md).
 
 ## Request-to-asset mapping
 

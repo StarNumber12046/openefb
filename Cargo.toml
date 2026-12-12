@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/openefb-appbin",
     "crates/openefb-core",
     "crates/openefb-server",
     "crates/openefb-shell",
