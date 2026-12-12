@@ -16,7 +16,10 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 use tracing::warn;
 
-use super::{app_archive::ArchiveLookup, connector_api::ConnectorApiAccess, AppState};
+use super::{
+    app_archive::ArchiveLookup, app_catalogue::AppCatalogue, connector_api::ConnectorApiAccess,
+    AppState,
+};
 
 const ACCEPT_RANGES: HeaderName = HeaderName::from_static("accept-ranges");
 const CACHE_MODE: HeaderName = HeaderName::from_static("x-efbx-cache-mode");
@@ -65,8 +68,6 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
         return StatusCode::BAD_REQUEST.into_response();
     };
 
-    let is_shell_index = segments.is_empty()
-        || (segments.len() == 1 && segments[0].eq_ignore_ascii_case("index.html"));
     let file_segments = if segments.is_empty() {
         vec!["index.html".to_owned()]
     } else {
@@ -106,33 +107,30 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
         }
     };
 
-    if is_shell_index {
-        return serve_shell_html(path, method, &state.api_access).await;
+    let request_path = file_segments.join("/");
+    if content_type(&request_path, false) == "text/html" {
+        if let Some(caller) = disk_html_caller(&request_path, &state.app_catalogue) {
+            return serve_disk_html(path, method, &state.api_access, &caller).await;
+        }
     }
 
-    serve_file(
-        path,
-        &file_segments.join("/"),
-        false,
-        method,
-        request.headers(),
-    )
-    .await
+    serve_file(path, &request_path, false, method, request.headers()).await
 }
 
-async fn serve_shell_html(
+async fn serve_disk_html(
     path: PathBuf,
     method: Method,
     api_access: &ConnectorApiAccess,
+    caller: &str,
 ) -> Response {
     let original = match tokio::fs::read(&path).await {
         Ok(original) => original,
         Err(error) => {
-            warn!(%error, path = %path.display(), "failed to read the shell HTML");
+            warn!(%error, path = %path.display(), "failed to read frontend HTML");
             return StatusCode::NOT_FOUND.into_response();
         }
     };
-    let html = match api_access.inject_html(&original, "shell") {
+    let html = match api_access.inject_html(&original, caller) {
         Ok(html) => html,
         Err(error) => {
             warn!(%error, "failed to inject the connector API bootstrap");
@@ -152,7 +150,7 @@ async fn serve_shell_html(
     );
     response.headers_mut().insert(
         CONTENT_LENGTH,
-        HeaderValue::from_str(&html.len().to_string()).expect("a valid shell HTML length"),
+        HeaderValue::from_str(&html.len().to_string()).expect("a valid frontend HTML length"),
     );
     prepare_html_headers(response.headers_mut(), api_access);
     response
@@ -368,6 +366,19 @@ async fn resolve_file(
     }
 
     Ok(ResolveOutcome::File(candidate))
+}
+
+fn disk_html_caller(request_path: &str, catalogue: &AppCatalogue) -> Option<String> {
+    let clean_path = request_path.trim_start_matches('/').replace('\\', "/");
+    if clean_path.eq_ignore_ascii_case("index.html") {
+        return Some("shell".to_owned());
+    }
+
+    let folder = clean_path.split('/').next()?;
+    if folder.is_empty() || !catalogue.contains_folder(folder) {
+        return None;
+    }
+    Some(folder.to_ascii_lowercase())
 }
 
 fn request_segments(path: &str) -> Option<Vec<String>> {

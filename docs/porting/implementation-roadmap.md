@@ -26,6 +26,7 @@ behind it.
 - [x] Reproduce encrypted `app.bin` loading and per-app caching.
 - [x] Reproduce HTML injection and frontend response headers.
 - [x] Reproduce frontend origin, token authentication, and API access policy.
+- [x] Add the authenticated installed-app catalogue boundary for disk HTML.
 - [ ] Integrate the installed frontend with the Rust connector.
 - [ ] Port the OAuth callback and account/session bootstrap.
 

@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use openefb_server::{spawn_server, ServerConfig};
+use openefb_server::{spawn_server, AppCatalogueEntry, ServerConfig};
 use zip::{write::SimpleFileOptions, ZipWriter};
 
 static NEXT_TEST_DIRECTORY: AtomicU64 = AtomicU64::new(0);
@@ -95,6 +95,8 @@ impl TestFrontend {
         let root = base.join("efbFiles");
         fs::create_dir_all(root.join("img")).expect("create the test frontend root");
         fs::create_dir_all(root.join("js")).expect("create the test application directory");
+        fs::create_dir_all(root.join("eBrief")).expect("create the test catalogue app directory");
+        fs::create_dir_all(root.join("mystery")).expect("create the test unknown app directory");
         fs::write(root.join("index.html"), "<html>shell</html>").expect("write index.html");
         fs::write(root.join("index_login.html"), "<html>login</html>")
             .expect("write index_login.html");
@@ -103,6 +105,16 @@ impl TestFrontend {
         fs::write(root.join("img").join("logo.svg"), "<svg/>").expect("write logo.svg");
         fs::write(root.join("js").join("common.js"), "disk-common-js")
             .expect("write the disk application file");
+        fs::write(
+            root.join("eBrief").join("index.html"),
+            "<html><head><title>brief</title></head></html>",
+        )
+        .expect("write the catalogue application HTML");
+        fs::write(
+            root.join("mystery").join("index.html"),
+            "<html><head><title>mystery</title></head></html>",
+        )
+        .expect("write the unknown application HTML");
         fs::write(root.join("js").join("app.bin"), encrypted_test_archive())
             .expect("write the encrypted application archive");
         fs::write(base.join("secret.txt"), "secret").expect("write a file outside the root");
@@ -274,6 +286,41 @@ fn serves_frontend_files_with_the_original_cache_policies() {
     assert_eq!(image.header("content-type"), Some("image/svg+xml"));
     assert_eq!(image.header("cache-control"), Some("public, max-age=86400"));
     assert_eq!(image.header("x-efbx-cache-mode"), Some("static-image-24h"));
+
+    server.shutdown();
+}
+
+#[test]
+fn injects_disk_application_html_only_for_catalogue_apps() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    server.set_app_catalogue(&[AppCatalogueEntry {
+        id: "42".to_owned(),
+        folder_name: "eBrief".to_owned(),
+    }]);
+
+    let catalogue_app = http_get(server.local_addr, "/ebrief/index.html");
+    assert_eq!(catalogue_app.status, 200);
+    assert!(String::from_utf8_lossy(&catalogue_app.body).contains("const token = \"ebrief."));
+    assert_eq!(
+        catalogue_app.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+
+    let unknown_app = http_get(server.local_addr, "/mystery/index.html");
+    assert_eq!(unknown_app.status, 200);
+    assert!(!String::from_utf8_lossy(&unknown_app.body).contains("data-efbx-api-bootstrap"));
+    assert_eq!(unknown_app.header("content-type"), Some("text/html"));
+    assert_eq!(
+        unknown_app.header("x-efbx-cache-mode"),
+        Some("index-revalidate")
+    );
+
+    server.clear_app_catalogue();
+    let removed_app = http_get(server.local_addr, "/ebrief/index.html");
+    assert_eq!(removed_app.status, 200);
+    assert!(!String::from_utf8_lossy(&removed_app.body).contains("data-efbx-api-bootstrap"));
 
     server.shutdown();
 }

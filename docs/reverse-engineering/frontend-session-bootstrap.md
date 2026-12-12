@@ -136,11 +136,31 @@ The Rust implementation retains the original route table in
 `crates/openefb-server/src/endpoint_routes.txt` and has a test that checks the
 route and method counts.
 
+## Installed-app catalogue
+
+The original connector does not infer application identity from the presence
+of a top-level directory. `AppPrograms.Items` is populated from the
+authenticated application catalogue, keyed by application ID, and each item
+contains a `FolderName`.
+
+For disk-backed HTML, the original checks the first path segment against the
+catalogue's folder names. Only a matching folder receives an application
+bootstrap token; the shell `index.html` always uses the `shell` caller.
+Archived application HTML is handled by its archive folder and receives that
+folder's token directly.
+
+The Rust server exposes this boundary through
+`ServerHandle::set_app_catalogue`. Authentication can replace the catalogue
+when the validated session changes, and `clear_app_catalogue` removes it.
+Until that authenticated catalogue is loaded, arbitrary top-level folders do
+not become applications.
+
 ## Rust implementation status
 
 The Rust server now:
 
-- injects the bootstrap into shell and archived application HTML,
+- injects the bootstrap into shell, catalogue-backed disk application, and
+  archived application HTML,
 - reproduces the cache, pragma, expiry, referrer-policy, and resource-cookie
   headers,
 - creates and validates the original HMAC token format,
@@ -149,8 +169,7 @@ The Rust server now:
 - distinguishes the shell, application, resource-cookie, map-worker, and
   internal connector callers.
 
-The route handlers themselves are not yet implemented. The application
-catalogue is also not yet loaded into the server, so disk-backed application
-HTML receives its application-specific bootstrap only after that catalogue
-integration is added. OAuth callback handling, account refresh, premium-state
-variants, and the remaining feature routes remain follow-up work.
+The route handlers themselves are not yet implemented. Loading the
+authenticated application catalogue, OAuth callback handling, account refresh,
+premium-state variants, and the remaining feature routes remain follow-up
+work.

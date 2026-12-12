@@ -11,11 +11,13 @@ use tokio::sync::oneshot;
 use tracing::{error, info};
 
 mod app_archive;
+mod app_catalogue;
 mod connector_api;
 mod endpoint_policy;
 mod static_files;
 
 pub use app_archive::ArchiveKeyError;
+pub use app_catalogue::AppCatalogueEntry;
 pub use connector_api::ApiAccountError;
 
 pub const CONNECTOR_PORT: u16 = 35810;
@@ -37,12 +39,25 @@ pub struct ServerHandle {
     thread: Option<std::thread::JoinHandle<()>>,
     archives: Arc<app_archive::AppArchiveStore>,
     api_access: Arc<connector_api::ConnectorApiAccess>,
+    app_catalogue: Arc<app_catalogue::AppCatalogue>,
 }
 
 impl ServerHandle {
     /// Binds the verified account used when signing frontend API requests.
     pub fn bind_account(&self, account: &str) -> Result<(), ApiAccountError> {
         self.api_access.bind_account(account)
+    }
+
+    /// Replaces the authenticated installed-app catalogue. The catalogue
+    /// determines which disk-backed application HTML documents receive an
+    /// application-scoped API token.
+    pub fn set_app_catalogue(&self, entries: &[AppCatalogueEntry]) {
+        self.app_catalogue.replace(entries);
+    }
+
+    /// Removes the authenticated installed-app catalogue.
+    pub fn clear_app_catalogue(&self) {
+        self.app_catalogue.clear();
     }
 
     /// Installs the Base64-encoded AES key returned by the authenticated
@@ -89,7 +104,13 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         config.frontend_root.clone(),
     ));
     let api_access = Arc::new(connector_api::ConnectorApiAccess::new()?);
-    let app = router(config, Arc::clone(&archives), Arc::clone(&api_access));
+    let app_catalogue = Arc::new(app_catalogue::AppCatalogue::default());
+    let app = router(
+        config,
+        Arc::clone(&archives),
+        Arc::clone(&api_access),
+        Arc::clone(&app_catalogue),
+    );
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
     let thread = std::thread::Builder::new()
@@ -118,6 +139,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         thread: Some(thread),
         archives,
         api_access,
+        app_catalogue,
     })
 }
 
@@ -125,6 +147,7 @@ fn router(
     config: ServerConfig,
     archives: Arc<app_archive::AppArchiveStore>,
     api_access: Arc<connector_api::ConnectorApiAccess>,
+    app_catalogue: Arc<app_catalogue::AppCatalogue>,
 ) -> Router {
     let state = AppState {
         app_name: config.app_name,
@@ -133,6 +156,7 @@ fn router(
         frontend_root: config.frontend_root,
         archives,
         api_access: Arc::clone(&api_access),
+        app_catalogue,
     };
 
     Router::new()
@@ -154,6 +178,7 @@ struct AppState {
     frontend_root: Option<std::path::PathBuf>,
     archives: Arc<app_archive::AppArchiveStore>,
     api_access: Arc<connector_api::ConnectorApiAccess>,
+    app_catalogue: Arc<app_catalogue::AppCatalogue>,
 }
 
 async fn health() -> Json<serde_json::Value> {
