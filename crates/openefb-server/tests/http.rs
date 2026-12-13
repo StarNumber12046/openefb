@@ -3686,6 +3686,251 @@ fn prepares_the_background_preset_of_the_account() {
 }
 
 #[test]
+fn serves_the_logbook_of_the_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    let flights = app_data.join("Flights");
+    fs::create_dir_all(&flights).expect("create the flights directory");
+    fs::write(
+        flights.join("logbook.json"),
+        br#"[{"id":"1","date":"2024-05-04","flightNo":"DLH400","aircraftType":"A320","registration":"D-AIZA","departure":"EDDF","arrival":"EDDM","outLatLon":[50.03,8.57],"inLatLon":[48.35,11.79],"outZ":"32000","inZ":"24000","totalTime":1.5,"night":0.0,"role":"Captain","engine":"CFM56","captain":"Tester","otherCrew":"Other","remarks":"","notes":"trackedFlightId:1","landingEvents":[],"routePolyline":"","routeAltFt":[],"repairGapIndices":[]}]"#,
+    )
+    .expect("write the logbook file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    let revision = response
+        .header("x-efbx-logbook-revision")
+        .expect("the revision of the logbook")
+        .to_owned();
+    assert_eq!(revision.len(), 32);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid logbook JSON");
+    let entries = body.as_array().expect("the entries of the logbook");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["id"], serde_json::json!("1"));
+    assert_eq!(entries[0]["flightNo"], serde_json::json!("DLH400"));
+    assert_eq!(entries[0]["departure"], serde_json::json!("EDDF"));
+    assert_eq!(entries[0]["outLatLon"][0], serde_json::json!(50.03));
+    assert_eq!(entries[0]["landings"], serde_json::json!(0));
+
+    // The original answers the revision of the logbook on its own route.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook/revision",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid revision JSON");
+    assert_eq!(body["revision"], serde_json::json!(revision));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn changes_and_deletes_a_flight_of_the_logbook() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    let flights = app_data.join("Flights");
+    fs::create_dir_all(&flights).expect("create the flights directory");
+    fs::write(
+        flights.join("logbook.json"),
+        br#"[{"id":"1","date":"2024-05-04","flightNo":"DLH400","aircraftType":"A320","registration":"D-AIZA","departure":"EDDF","arrival":"EDDM","landings":0,"role":"Captain","remarks":""}]"#,
+    )
+    .expect("write the logbook file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/updatelogbook",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"1","flightNo":"DLH401","remarks":"smooth landing"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid logbook JSON");
+    let entries = body.as_array().expect("the entries of the logbook");
+    assert_eq!(entries[0]["flightNo"], serde_json::json!("DLH401"));
+    assert_eq!(entries[0]["remarks"], serde_json::json!("smooth landing"));
+
+    // The original keeps the previous content of the file in a rolling
+    // backup.
+    assert!(flights
+        .join("Backups")
+        .join("logbook_last_good.json")
+        .is_file());
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/delete",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"1"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["deleted"], serde_json::json!(true));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid logbook JSON");
+    assert!(body
+        .as_array()
+        .expect("the entries of the logbook")
+        .is_empty());
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_invalid_requests_of_the_logbook() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/delete",
+        &[("X-EFBX-Access", &token)],
+        br#"{}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("Missing id."));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/updatelogbook",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"1"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("No update fields supplied.")
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/updatelogbook",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"1","location":"elsewhere","flightNo":"DLH401"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("location must be 'current' or 'logbook'.")
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/updatelogbook",
+        &[("X-EFBX-Access", &token)],
+        br#"{"location":"current","flightNo":"DLH401"}"#,
+    );
+    assert_eq!(response.status, 404);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Current flight not found.")
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/updatelogbook",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"404","flightNo":"DLH401"}"#,
+    );
+    assert_eq!(response.status, 404);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("Logbook entry not found."));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_progress_of_the_logbook_import() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook/import/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid progress JSON");
+    assert_eq!(body["source"], serde_json::json!("Volanta"));
+    assert_eq!(body["stage"], serde_json::json!("Idle"));
+    assert_eq!(body["active"], serde_json::json!(false));
+    assert_eq!(body["completed"], serde_json::json!(false));
+    assert_eq!(body["percent"], serde_json::json!(0));
+    assert!(body["updatedUtc"].as_str().unwrap().ends_with('Z'));
+
+    server.shutdown();
+}
+
+#[test]
 fn accepts_the_messages_of_the_vpilot_plugin() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();

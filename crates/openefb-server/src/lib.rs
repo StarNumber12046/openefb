@@ -35,6 +35,7 @@ mod fuel_core;
 mod gsx;
 mod installed_aircraft;
 mod installed_version;
+mod logbook;
 mod nav_api;
 mod nav_pack;
 mod oauth;
@@ -696,6 +697,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         settings_events: settings_events::SettingsEvents::default(),
         simbrief_callsign: Arc::clone(&simbrief_callsign),
         vpilot: Arc::new(vpilot::VpilotBridge::default()),
+        logbook: Arc::new(logbook::LogbookStore::default()),
         fueling_active: Arc::new(AtomicBool::new(false)),
         busy_doors: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         pending_equipment: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -819,6 +821,11 @@ async fn dispatch(
         }
         "/efbx/vpilot/status" => vpilot::status(State(state), method).await,
         "/efbx/vpilot/events" => vpilot::events(State(state), method).await,
+        "/efbx/flights/logbook" => logbook::logbook(State(state), method).await,
+        "/efbx/flights/logbook/revision" => logbook::revision(State(state), method).await,
+        "/efbx/flights/logbook/import/status" => logbook::import_status(State(state), method).await,
+        "/efbx/flights/logbook/delete" => logbook::delete(State(state), method, request).await,
+        "/efbx/flights/updatelogbook" => logbook::update(State(state), method, request).await,
         "/efbx/version" => version_api::version(State(state), method).await,
         "/efbx/simdata/getdata" => frontend_api::sim_data_get(State(state), method).await,
         "/efbx/simdata/storedata" => {
@@ -957,6 +964,8 @@ struct AppState {
     simbrief_callsign: Arc<std::sync::RwLock<String>>,
     /// The bridge of the vPilot plugin.
     vpilot: Arc<vpilot::VpilotBridge>,
+    /// The logbook of the account.
+    logbook: Arc<logbook::LogbookStore>,
     /// Whether the fuel of the aircraft runs in the background.
     fueling_active: Arc<AtomicBool>,
     /// The doors that a command is still operating.
@@ -970,6 +979,14 @@ struct AppState {
 }
 
 impl AppState {
+    /// The path of the logbook of the account.
+    fn logbook_path(&self) -> Option<std::path::PathBuf> {
+        self.app_data
+            .flights_folder()
+            .as_deref()
+            .map(logbook::path_in)
+    }
+
     /// Whether a verified efbX account session is available.
     fn session_is_authenticated(&self) -> bool {
         self.session_authenticated.load(Ordering::Acquire)

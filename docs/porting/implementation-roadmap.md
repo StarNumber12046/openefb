@@ -73,7 +73,14 @@ are defined in the [backend specification](backend-spec.md).
 
 ## Phase 6 — feature parity
 
-- [ ] Logbook.
+- [x] The logbook document of the account (`/efbx/flights/logbook`,
+      `/efbx/flights/logbook/revision`, `/efbx/flights/logbook/delete`,
+      `/efbx/flights/updatelogbook`,
+      `/efbx/flights/logbook/import/status`).
+- [ ] The visited countries of the logbook.
+- [ ] The import of the logbook of another application.
+- [ ] The repair of the logbook.
+- [ ] The tracked flights of the logbook.
 - [ ] Charts.
 - [ ] Manuals.
 - [ ] Weather.

@@ -55,6 +55,14 @@ impl AppDataPaths {
         self.root().map(|root| root.join("Settings.json"))
     }
 
+    /// The folder that holds the flights of the account.
+    ///
+    /// The original keeps the logbook and the tracked flights in the folder
+    /// `Flights` of the account.
+    pub(crate) fn flights_folder(&self) -> Option<PathBuf> {
+        self.root().map(|root| root.join("Flights"))
+    }
+
     fn privacy_consent_path(&self) -> Option<PathBuf> {
         self.root().map(|root| root.join("PrivacyConsent.json"))
     }
