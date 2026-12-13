@@ -15,6 +15,7 @@ use axum::response::Response;
 use reqwest::Client;
 use serde_json::{json, Value};
 
+use super::json_text;
 use super::AppState;
 
 /// The catalogue of the application store of efbX.
@@ -197,18 +198,6 @@ fn remove_retired_applications(document: &mut Value) {
     });
 }
 
-/// The text of a JSON value.
-///
-/// Newtonsoft returns the raw text of a string and the JSON text of every
-/// other value.
-pub(crate) fn json_text(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
-}
-
 /// Escapes a value the way `Uri.EscapeDataString` does.
 ///
 /// Everything but the unreserved characters of RFC 3986 is percent encoded.
@@ -255,7 +244,7 @@ fn no_store(mut response: Response) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_data_string, json_text, remove_retired_applications};
+    use super::{escape_data_string, remove_retired_applications};
     use serde_json::json;
 
     #[test]
@@ -264,14 +253,6 @@ mod tests {
         assert_eq!(escape_data_string("a b"), "a%20b");
         assert_eq!(escape_data_string("a/b"), "a%2Fb");
         assert_eq!(escape_data_string("a-b_c.d~e"), "a-b_c.d~e");
-    }
-
-    #[test]
-    fn reads_the_text_of_a_json_value() {
-        assert_eq!(json_text(Some(&json!("RMLITE"))), "RMLITE");
-        assert_eq!(json_text(Some(&json!(7))), "7");
-        assert_eq!(json_text(Some(&json!(null))), "");
-        assert_eq!(json_text(None), "");
     }
 
     #[test]

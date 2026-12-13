@@ -51,6 +51,7 @@ mod static_files;
 mod utc;
 mod verified_session;
 mod version_api;
+mod vpilot;
 
 pub use account_session::{
     default_app_data_root, AccountSessionConfig, AccountSessionService, AuthenticatedSession,
@@ -694,6 +695,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         backgrounds: Arc::new(backgrounds::BackgroundSync::default()),
         settings_events: settings_events::SettingsEvents::default(),
         simbrief_callsign: Arc::clone(&simbrief_callsign),
+        vpilot: Arc::new(vpilot::VpilotBridge::default()),
         fueling_active: Arc::new(AtomicBool::new(false)),
         busy_doors: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         pending_equipment: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -811,6 +813,12 @@ async fn dispatch(
         "/efbx/apps/catalogue" => cloud_api::app_catalogue(State(state), method).await,
         "/efbx/billing/summary" => cloud_api::billing_summary(State(state), method).await,
         "/efbx/backgrounds/state" => background_state(State(state), method).await,
+        "/efbx/vpilot/message" => vpilot::message(State(state), request, connect_info).await,
+        "/efbx/vpilot/messages" => {
+            vpilot::messages(State(state), method, request.uri().query()).await
+        }
+        "/efbx/vpilot/status" => vpilot::status(State(state), method).await,
+        "/efbx/vpilot/events" => vpilot::events(State(state), method).await,
         "/efbx/version" => version_api::version(State(state), method).await,
         "/efbx/simdata/getdata" => frontend_api::sim_data_get(State(state), method).await,
         "/efbx/simdata/storedata" => {
@@ -947,6 +955,8 @@ struct AppState {
     settings_events: settings_events::SettingsEvents,
     /// The callsign of the flight plan of the operator.
     simbrief_callsign: Arc<std::sync::RwLock<String>>,
+    /// The bridge of the vPilot plugin.
+    vpilot: Arc<vpilot::VpilotBridge>,
     /// Whether the fuel of the aircraft runs in the background.
     fueling_active: Arc<AtomicBool>,
     /// The doors that a command is still operating.
@@ -1154,7 +1164,7 @@ impl AppState {
         let path = self.app_data.settings_path()?;
         let document = settings_file::SettingsFile::read(&path).ok()?;
         let root = document.get("root")?.as_object()?;
-        let code = cloud_api::json_text(root.get("accessCode"));
+        let code = json_text(root.get("accessCode"));
         let code = code.trim();
         if code.is_empty() {
             None
@@ -1244,7 +1254,7 @@ impl AppState {
         let path = self.app_data.settings_path()?;
         let document = settings_file::SettingsFile::read(&path).ok()?;
         let root = document.get("root")?.as_object()?;
-        let user = cloud_api::json_text(root.get("loggedInUserID"));
+        let user = json_text(root.get("loggedInUserID"));
         let user = user.trim().to_owned();
         if user.is_empty() {
             return None;
@@ -1254,12 +1264,12 @@ impl AppState {
         let index = document.get(&user).and_then(|section| section.get("index"));
         let manual = index
             .and_then(|index| index.get("backgroundImg"))
-            .map(|value| cloud_api::json_text(Some(value)))
+            .map(|value| json_text(Some(value)))
             .unwrap_or_else(|| "/img/bgpatt.jpg".to_owned());
         let manual = backgrounds::normalise_manual(&manual);
         let enabled = index
             .and_then(|index| index.get("backgroundSyncAirline"))
-            .map(|value| cloud_api::json_text(Some(value)))
+            .map(|value| json_text(Some(value)))
             .unwrap_or_default();
         let sync = enabled == "1" || enabled.eq_ignore_ascii_case("true");
         let premium = self
@@ -1367,6 +1377,18 @@ impl AppState {
             }
             Err(error) => Err(error.to_string()),
         }
+    }
+}
+
+/// The text of a JSON value.
+///
+/// Newtonsoft returns the raw text of a string and the JSON text of every
+/// other value.
+pub(crate) fn json_text(value: Option<&serde_json::Value>) -> String {
+    match value {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(serde_json::Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
     }
 }
 

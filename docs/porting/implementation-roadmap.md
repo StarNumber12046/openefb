@@ -69,7 +69,7 @@ are defined in the [backend specification](backend-spec.md).
 - [x] Publish the version check of the account (`/efbx/version`).
 - [ ] Update check and installer coordination.
 - [ ] Launcher and update coordinator behavior.
-- [ ] vPilot bridge compatibility.
+- [x] vPilot bridge compatibility.
 
 ## Phase 6 — feature parity
 

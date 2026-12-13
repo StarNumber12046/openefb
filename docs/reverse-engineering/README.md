@@ -18,6 +18,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [Account session and VATSIM OAuth](account-session-and-oauth.md)
 - [The account bootstrap routes](account-bootstrap-routes.md)
 - [The boot-adjacent route contracts](boot-adjacent-routes.md)
+- [The vPilot bridge](vpilot-bridge.md)
 - [Application package (`app.bin`) format](app-bin-format.md)
 - [Installed frontend application payloads](frontend-app-payloads.md)
 

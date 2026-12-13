@@ -3685,6 +3685,159 @@ fn prepares_the_background_preset_of_the_account() {
     server.shutdown();
 }
 
+#[test]
+fn accepts_the_messages_of_the_vpilot_plugin() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The plugin posts from the same PC as the connector, without a token.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/vpilot/message",
+        &[],
+        br#"{"kind":"radio","from":"vPilot","message":"EDDF 12 o'clock","callsign":"DLH400"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid bridge JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["ok"], serde_json::json!(true));
+    assert_eq!(body["id"], serde_json::json!(1));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/vpilot/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid status JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["mode"], serde_json::json!("vpilot-plugin-bridge"));
+    assert_eq!(
+        body["postEndpoint"],
+        serde_json::json!("/efbx/vpilot/message")
+    );
+    assert_eq!(
+        body["messagesEndpoint"],
+        serde_json::json!("/efbx/vpilot/messages")
+    );
+    assert_eq!(
+        body["eventsEndpoint"],
+        serde_json::json!("/efbx/vpilot/events")
+    );
+    assert_eq!(body["bridgeSeen"], serde_json::json!(true));
+    assert_eq!(body["lastCallsign"], serde_json::json!("DLH400"));
+    assert_eq!(body["lastKind"], serde_json::json!("radio"));
+    assert_eq!(body["messageCount"], serde_json::json!(1));
+    assert!(body["lastMessageUtc"].as_str().unwrap().ends_with('Z'));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/vpilot/messages?since=0&limit=10",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid messages JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["bridgeSeen"], serde_json::json!(true));
+    let messages = body["messages"].as_array().expect("the messages");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], serde_json::json!(1));
+    assert_eq!(messages[0]["kind"], serde_json::json!("radio"));
+    assert_eq!(messages[0]["from"], serde_json::json!("vPilot"));
+    assert_eq!(messages[0]["message"], serde_json::json!("EDDF 12 o'clock"));
+    assert_eq!(messages[0]["callsign"], serde_json::json!("DLH400"));
+    assert!(messages[0]["receivedUtc"].as_str().unwrap().ends_with('Z'));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_malformed_messages_of_the_vpilot_plugin() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(server.local_addr, "/efbx/vpilot/message", &[], b"   ");
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid bridge JSON");
+    assert_eq!(body["error"], serde_json::json!("empty_body"));
+
+    let response = http_post(server.local_addr, "/efbx/vpilot/message", &[], b"not json");
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid bridge JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_json"));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/vpilot/message",
+        &[],
+        br#"{"kind":"radio"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid bridge JSON");
+    assert_eq!(body["error"], serde_json::json!("missing_message"));
+
+    // The original only counts the messages that it accepted.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/vpilot/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid status JSON");
+    assert_eq!(body["bridgeSeen"], serde_json::json!(false));
+    assert_eq!(body["messageCount"], serde_json::json!(0));
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_messages_of_the_vpilot_plugin_to_the_stream() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let mut stream = open_stream(
+        server.local_addr,
+        "/efbx/vpilot/events",
+        &[("X-EFBX-Access", &token)],
+    );
+    let mut events = String::new();
+    read_stream_until(&mut stream, &mut events, "vpilot_bridge_stream_connected");
+    assert!(events.contains("200 OK"), "{events}");
+    assert!(events.contains("text/event-stream"), "{events}");
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/vpilot/message",
+        &[],
+        br#"{"message":"line up and wait"}"#,
+    );
+    assert_eq!(response.status, 200);
+
+    read_stream_until(&mut stream, &mut events, "vpilot_bridge_message");
+    assert!(events.contains("line up and wait"), "{events}");
+
+    drop(stream);
+    server.shutdown();
+}
+
 /// Opens a response that the connector keeps open.
 fn open_stream(address: SocketAddr, path: &str, headers: &[(&str, &str)]) -> TcpStream {
     let mut stream = TcpStream::connect(address).expect("connect to OpenEFB server");
