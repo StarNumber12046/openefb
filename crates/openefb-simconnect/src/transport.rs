@@ -231,6 +231,26 @@ pub trait SimConnectTransport: Send {
 
     /// Processes the messages that the simulator sent.
     fn call_dispatch(&mut self) -> Result<Vec<SimEvent>, TransportError>;
+
+    /// Removes one data definition from the session.
+    ///
+    /// The original replaces the definition of a single tank before it
+    /// writes the level of that tank, so that the definition always holds
+    /// exactly one datum.
+    fn clear_data_definition(&mut self, definition_id: u32) -> Result<(), TransportError>;
+
+    /// Writes one value into the data of an object.
+    ///
+    /// The original writes the level of a fuel tank this way: the value is
+    /// a double in gallons and the definition holds the quantity of the
+    /// tank.
+    fn set_data_on_sim_object(
+        &mut self,
+        definition_id: u32,
+        object_id: u32,
+        flags: u32,
+        value: f64,
+    ) -> Result<(), TransportError>;
 }
 
 /// The value of the native `SIMCONNECT_DATATYPE` enumeration.
@@ -316,6 +336,20 @@ impl SimConnectTransport for UnavailableTransport {
 
     fn call_dispatch(&mut self) -> Result<Vec<SimEvent>, TransportError> {
         Ok(Vec::new())
+    }
+
+    fn clear_data_definition(&mut self, _definition_id: u32) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn set_data_on_sim_object(
+        &mut self,
+        _definition_id: u32,
+        _object_id: u32,
+        _flags: u32,
+        _value: f64,
+    ) -> Result<(), TransportError> {
+        Ok(())
     }
 }
 

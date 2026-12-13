@@ -13,6 +13,9 @@ use tokio::sync::oneshot;
 use tracing::{error, info};
 
 mod account_session;
+mod aircraft_context;
+pub mod aircraft_ops;
+mod aircraft_profiles;
 mod airports;
 mod airports_api;
 mod app_archive;
@@ -22,11 +25,14 @@ mod connector_http;
 mod device_identity;
 mod endpoint_policy;
 mod frontend_api;
+mod fuel_api;
+mod fuel_core;
 mod installed_aircraft;
 mod installed_version;
 mod nav_api;
 mod nav_pack;
 mod oauth;
+mod payload_api;
 mod session_api;
 mod settings_file;
 mod sim_api;
@@ -43,6 +49,10 @@ pub use account_session::{
     default_app_data_root, AccountSessionConfig, AccountSessionService, AuthenticatedSession,
     SessionError,
 };
+pub use aircraft_ops::{
+    AircraftCommand, AircraftCommandSender, AircraftOps, AircraftOpsSlot, PayloadStationInfo,
+};
+pub use aircraft_profiles::AircraftProfileCatalogue;
 pub use airports::{AirportCache, AirportLookupItem};
 pub use app_archive::ArchiveKeyError;
 pub use app_catalogue::AppCatalogueEntry;
@@ -88,6 +98,9 @@ pub struct ServerHandle {
     nav_packs: Arc<nav_pack::NavPackStore>,
     simulator: Option<sim_bridge::SimulatorHandle>,
     simulator_lifecycle: Arc<openefb_simconnect::lifecycle::Lifecycle>,
+    simulator_control: Arc<std::sync::RwLock<Option<sim_bridge::SimulatorControl>>>,
+    aircraft_ops: aircraft_ops::AircraftOpsSlot,
+    aircraft_profiles: Arc<std::sync::RwLock<Option<Arc<AircraftProfileCatalogue>>>>,
     installed_aircraft: Arc<installed_aircraft::InstalledAircraftStore>,
     verified_session: Arc<verified_session::VerifiedSessionStore>,
     airports: Arc<airports::AirportStore>,
@@ -205,11 +218,23 @@ impl ServerHandle {
         {
             let transport = openefb_simconnect::native::NativeTransport::load()
                 .map_err(|error| error.to_string())?;
-            self.simulator = Some(sim_bridge::start(
+            let (handle, commands) = sim_bridge::start(
                 transport,
                 Arc::clone(&self.sim_state),
                 Arc::clone(&self.simulator_lifecycle),
-            ));
+            );
+            // The original writes to the simulator from the thread that
+            // owns the SimConnect session, so the port hands the commands
+            // of the routes over to that thread.
+            if let Some(control) = self
+                .simulator_control
+                .read()
+                .ok()
+                .and_then(|control| control.clone())
+            {
+                control.set_commands(commands);
+            }
+            self.simulator = Some(handle);
             Ok(())
         }
         #[cfg(not(windows))]
@@ -298,6 +323,50 @@ impl ServerHandle {
     /// the same file. The seam exists for the tests.
     pub fn set_installed_aircraft_settings_path(&self, settings_path: std::path::PathBuf) {
         self.installed_aircraft.set_settings_path(settings_path);
+    }
+
+    /// Publishes the catalogue of the aircraft profiles.
+    ///
+    /// The original reads `AircraftProfiles.json` from the directory of its
+    /// assembly. The catalogue decides which route the fuel and the
+    /// payload adapters use for the loaded aircraft.
+    pub fn set_aircraft_profiles(&self, catalogue: Option<Arc<AircraftProfileCatalogue>>) {
+        if let Ok(mut configured) = self.aircraft_profiles.write() {
+            *configured = catalogue;
+        }
+    }
+
+    /// Reads the catalogue of the aircraft profiles of the installation.
+    ///
+    /// The original reads `AircraftProfiles.json` from the directory of its
+    /// assembly. The port looks at the directory of the frontend first,
+    /// because that is the directory of the installed application.
+    pub fn load_aircraft_profiles(&self, frontend_root: Option<&std::path::Path>) {
+        let Some(path) = aircraft_profiles::profiles_path(frontend_root) else {
+            info!("The aircraft profiles of the installation were not found");
+            return;
+        };
+        match AircraftProfileCatalogue::load(&path) {
+            Ok(catalogue) => {
+                info!(
+                    count = catalogue.len(),
+                    path = %path.display(),
+                    "The aircraft profiles of the installation were loaded"
+                );
+                self.set_aircraft_profiles(Some(Arc::new(catalogue)));
+            }
+            Err(error) => {
+                error!(%error, path = %path.display(), "The aircraft profiles could not be read");
+            }
+        }
+    }
+
+    /// Replaces the operations on the aircraft.
+    ///
+    /// The original writes to the simulator through the thread that owns
+    /// the SimConnect session. The seam exists for the tests.
+    pub fn set_aircraft_ops(&self, ops: Arc<dyn aircraft_ops::AircraftOps>) {
+        self.aircraft_ops.set(ops);
     }
 
     /// Selects the cache of the airport dataset.
@@ -504,9 +573,17 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // exists even before the native session was opened. The diagnostics
     // routes report it.
     let simulator_lifecycle = Arc::new(openefb_simconnect::lifecycle::Lifecycle::new());
-    let simulator_control = Arc::new(std::sync::RwLock::new(Some(
-        sim_bridge::SimulatorControl::new(Arc::clone(&simulator_lifecycle)),
+    let simulator = sim_bridge::SimulatorControl::new(Arc::clone(&simulator_lifecycle));
+    let command_slot = simulator.command_slot();
+    let simulator_control = Arc::new(std::sync::RwLock::new(Some(simulator)));
+    // The original always owns the lifecycle of the connector, so the
+    // routes can always ask it to write to the simulator.
+    let aircraft_ops = aircraft_ops::AircraftOpsSlot::new();
+    aircraft_ops.set(Arc::new(aircraft_ops::SimulatorAircraftOps::new(
+        Arc::clone(&sim_state),
+        command_slot,
     )));
+    let aircraft_profiles = Arc::new(std::sync::RwLock::new(None));
     let installed_aircraft = Arc::new(installed_aircraft::InstalledAircraftStore::new(
         settings_file_path(),
     ));
@@ -534,6 +611,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         account_status: Arc::clone(&account_status),
         nav_packs: Arc::clone(&nav_packs),
         simulator_control: Arc::clone(&simulator_control),
+        aircraft_ops: aircraft_ops.clone(),
+        aircraft_profiles: Arc::clone(&aircraft_profiles),
         installed_aircraft: Arc::clone(&installed_aircraft),
         verified_session: Arc::clone(&verified_session),
         airports: Arc::clone(&airports),
@@ -581,6 +660,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         nav_packs,
         simulator: None,
         simulator_lifecycle,
+        simulator_control,
+        aircraft_ops,
+        aircraft_profiles,
         installed_aircraft,
         verified_session,
         airports,
@@ -661,6 +743,12 @@ async fn dispatch(
         }
         "/efbx/admin/macent" => frontend_api::device_identity(State(state), method).await,
         "/efbx/private-store" => frontend_api::private_store(State(state), method, request).await,
+        "/efbx/fuel/set" => fuel_api::fuel_set(State(state), method, request).await,
+        "/efbx/fuel/check-order" => fuel_api::fuel_check_order(State(state), method, request).await,
+        "/efbx/fuel/reset-aircraft" => {
+            fuel_api::reset_aircraft(State(state), method, request).await
+        }
+        "/efbx/setpayload" => payload_api::payload_set(State(state), method, request).await,
         "/aircraft/installed" => {
             installed_aircraft::installed(State(state), method, request.uri().query(), false).await
         }
@@ -698,6 +786,8 @@ struct AppState {
     account_status: Arc<std::sync::RwLock<sim_state::AccountStatus>>,
     nav_packs: Arc<nav_pack::NavPackStore>,
     simulator_control: Arc<std::sync::RwLock<Option<sim_bridge::SimulatorControl>>>,
+    aircraft_ops: aircraft_ops::AircraftOpsSlot,
+    aircraft_profiles: Arc<std::sync::RwLock<Option<Arc<AircraftProfileCatalogue>>>>,
     installed_aircraft: Arc<installed_aircraft::InstalledAircraftStore>,
     verified_session: Arc<verified_session::VerifiedSessionStore>,
     airports: Arc<airports::AirportStore>,
@@ -808,6 +898,19 @@ impl AppState {
     /// The cache of the installed aircraft.
     fn installed_aircraft(&self) -> Arc<installed_aircraft::InstalledAircraftStore> {
         Arc::clone(&self.installed_aircraft)
+    }
+
+    /// The operations on the aircraft that the fuel and payload routes use.
+    fn aircraft_ops(&self) -> Option<Arc<dyn aircraft_ops::AircraftOps>> {
+        self.aircraft_ops.get()
+    }
+
+    /// The catalogue of the aircraft profiles.
+    fn aircraft_profiles(&self) -> Option<Arc<AircraftProfileCatalogue>> {
+        self.aircraft_profiles
+            .read()
+            .ok()
+            .and_then(|profiles| profiles.clone())
     }
 }
 

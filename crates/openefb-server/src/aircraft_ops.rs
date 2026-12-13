@@ -1,0 +1,309 @@
+//! The seam between the fuel and payload routes and the simulator.
+//!
+//! The original connector writes the fuel and the payload through the
+//! SimConnect session that its connection loop owns. The routes themselves
+//! only need to read the state of the aircraft and to ask for a write, so
+//! the port puts that behind this seam.
+//!
+//! The seam keeps the routes testable: a test can answer with a fake
+//! aircraft instead of a running simulator.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use tokio::sync::oneshot;
+
+use crate::sim_state::SimStateStore;
+
+pub use crate::fuel_core::FuelTankStatus;
+
+/// The number of pounds in one kilogram.
+pub const POUNDS_PER_KILOGRAM: f64 = 0.453_592_37;
+
+/// The future of an operation on the aircraft.
+pub type AircraftFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// One payload station of the aircraft.
+///
+/// The original keeps the stations in the static `Location.PayloadStations`
+/// list. The weight is in kilograms, because the routes work in kilograms.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PayloadStationInfo {
+    /// The index of the station.
+    pub index: i64,
+    /// The name of the station.
+    pub name: String,
+    /// The weight of the station in kilograms.
+    pub weight_kg: f64,
+}
+
+/// A command that the routes send to the thread of the simulator.
+///
+/// The thread that owns the SimConnect session is the only thread that may
+/// write to it, so the routes hand their commands over to it.
+#[derive(Debug)]
+pub enum AircraftCommand {
+    /// Writes the level of a fuel tank.
+    SetFuelTank {
+        /// The name of the tank.
+        tank: String,
+        /// The level of the tank in kilograms.
+        level_kg: f64,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Writes the weight of a payload station.
+    SetPayloadStation {
+        /// The index of the station.
+        index: i64,
+        /// The weight of the station in kilograms.
+        weight_kg: f64,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+}
+
+/// The sender of the commands of the aircraft.
+#[derive(Clone)]
+pub struct AircraftCommandSender {
+    inner: std::sync::mpsc::Sender<AircraftCommand>,
+}
+
+impl AircraftCommandSender {
+    /// Builds a sender over a channel.
+    pub fn new(inner: std::sync::mpsc::Sender<AircraftCommand>) -> Self {
+        Self { inner }
+    }
+
+    /// Sends one command to the simulator thread.
+    pub fn send(&self, command: AircraftCommand) -> Result<(), String> {
+        self.inner
+            .send(command)
+            .map_err(|_| "The simulator connection is closed.".to_owned())
+    }
+}
+
+/// The slot that holds the channel of the simulator.
+///
+/// The original opens the SimConnect session after it starts, so the
+/// channel only exists once the simulator thread was started.
+pub type AircraftCommandSlot = Arc<std::sync::RwLock<Option<AircraftCommandSender>>>;
+
+/// Builds the slot of the channel of the simulator.
+pub fn command_slot() -> AircraftCommandSlot {
+    Arc::new(std::sync::RwLock::new(None))
+}
+
+/// The slot that holds the operations on the aircraft.
+///
+/// The original starts the simulator after it opens its server, so the
+/// routes find their operations in this slot.
+#[derive(Clone, Default)]
+pub struct AircraftOpsSlot {
+    inner: Arc<std::sync::RwLock<Option<Arc<dyn AircraftOps>>>>,
+}
+
+impl AircraftOpsSlot {
+    /// Builds an empty slot.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Puts the operations into the slot.
+    pub fn set(&self, ops: Arc<dyn AircraftOps>) {
+        if let Ok(mut configured) = self.inner.write() {
+            *configured = Some(ops);
+        }
+    }
+
+    /// The operations of the slot.
+    pub fn get(&self) -> Option<Arc<dyn AircraftOps>> {
+        self.inner.read().ok().and_then(|ops| ops.clone())
+    }
+}
+
+/// The operations that the fuel and payload routes need.
+pub trait AircraftOps: Send + Sync {
+    /// The title of the loaded aircraft.
+    fn aircraft_title(&self) -> String;
+
+    /// Whether the simulator is connected.
+    fn connected(&self) -> bool;
+
+    /// The fuel tanks of the aircraft.
+    fn fuel_tanks(&self) -> Vec<FuelTankStatus>;
+
+    /// The payload stations of the aircraft.
+    fn payload_stations(&self) -> Vec<PayloadStationInfo>;
+
+    /// The empty weight of the aircraft in kilograms.
+    fn empty_weight_kg(&self) -> f64;
+
+    /// The weight of the passengers and the cargo on board in kilograms.
+    fn payload_kg(&self) -> f64;
+
+    /// Writes the level of a fuel tank.
+    fn set_fuel_tank_level_kg<'a>(
+        &'a self,
+        tank: &'a str,
+        level_kg: f64,
+    ) -> AircraftFuture<'a, Result<(), String>>;
+
+    /// Writes the weight of a payload station.
+    fn set_payload_station_weight_kg<'a>(
+        &'a self,
+        index: i64,
+        weight_kg: f64,
+    ) -> AircraftFuture<'a, Result<(), String>>;
+}
+
+/// The operations that read the state of the simulator and write to it.
+///
+/// The state is published by the simulator thread into the store, and the
+/// writes travel back to that thread through the command channel.
+pub struct SimulatorAircraftOps {
+    state: Arc<SimStateStore>,
+    commands: AircraftCommandSlot,
+}
+
+impl SimulatorAircraftOps {
+    /// Builds the operations around a store and the channel of the
+    /// simulator.
+    pub fn new(state: Arc<SimStateStore>, commands: AircraftCommandSlot) -> Self {
+        Self { state, commands }
+    }
+
+    /// The channel of the simulator.
+    fn commands(&self) -> Option<AircraftCommandSender> {
+        self.commands
+            .read()
+            .ok()
+            .and_then(|commands| commands.clone())
+    }
+}
+
+impl AircraftOps for SimulatorAircraftOps {
+    fn aircraft_title(&self) -> String {
+        self.state
+            .snapshot()
+            .title
+            .unwrap_or_else(|| crate::sim_state::UNKNOWN_TITLE.to_owned())
+    }
+
+    fn connected(&self) -> bool {
+        self.state.snapshot().connected
+    }
+
+    fn fuel_tanks(&self) -> Vec<FuelTankStatus> {
+        let snapshot = self.state.snapshot();
+        let tanks = &snapshot.location.fuel_tanks;
+        if !tanks.is_empty() {
+            return tanks
+                .iter()
+                .map(|tank| FuelTankStatus {
+                    name: openefb_simconnect::definition::FUEL_TANKS
+                        .iter()
+                        .find(|name| name.eq_ignore_ascii_case(&tank.name))
+                        .copied()
+                        .unwrap_or("LEFT"),
+                    capacity_kg: tank.capacity_kg,
+                    level_kg: tank.level_kg,
+                })
+                .collect();
+        }
+        // The original keeps the eleven tanks of the enumeration, even
+        // before the simulator reported their capacities.
+        openefb_simconnect::definition::FUEL_TANKS
+            .iter()
+            .map(|name| FuelTankStatus {
+                name,
+                capacity_kg: 0.0,
+                level_kg: 0.0,
+            })
+            .collect()
+    }
+
+    fn payload_stations(&self) -> Vec<PayloadStationInfo> {
+        self.state
+            .snapshot()
+            .location
+            .payload_stations
+            .iter()
+            .map(|station| PayloadStationInfo {
+                index: station.index,
+                name: station.name.clone(),
+                weight_kg: station.weight_pounds * POUNDS_PER_KILOGRAM,
+            })
+            .collect()
+    }
+
+    fn empty_weight_kg(&self) -> f64 {
+        self.state.snapshot().location.empty_weight * POUNDS_PER_KILOGRAM
+    }
+
+    fn payload_kg(&self) -> f64 {
+        self.payload_stations()
+            .iter()
+            .map(|station| station.weight_kg.max(0.0))
+            .sum()
+    }
+
+    fn set_fuel_tank_level_kg<'a>(
+        &'a self,
+        tank: &'a str,
+        level_kg: f64,
+    ) -> AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::SetFuelTank {
+                tank: tank.to_owned(),
+                level_kg,
+                reply,
+            })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn set_payload_station_weight_kg<'a>(
+        &'a self,
+        index: i64,
+        weight_kg: f64,
+    ) -> AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::SetPayloadStation {
+                index,
+                weight_kg,
+                reply,
+            })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AircraftOps, SimulatorAircraftOps};
+    use crate::sim_state::SimStateStore;
+
+    #[test]
+    fn reads_the_state_of_the_aircraft() {
+        let store = SimStateStore::default();
+        let ops = SimulatorAircraftOps::new(std::sync::Arc::new(store), super::command_slot());
+
+        // The original keeps the eleven tanks of the enumeration, even
+        // before the simulator reported them.
+        assert_eq!(ops.fuel_tanks().len(), 11);
+        assert_eq!(ops.fuel_tanks()[0].name, "LEFT");
+        assert!(!ops.connected());
+        assert_eq!(ops.empty_weight_kg(), 0.0);
+    }
+}

@@ -242,7 +242,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         bind_addr,
         app_name: APP_NAME,
         app_version: APP_VERSION,
-        frontend_root,
+        frontend_root: frontend_root.clone(),
     })?;
     server.set_oauth_user_data_root(user_data_root());
     if let Some(version) = installed_version.as_deref() {
@@ -289,6 +289,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             server.set_session_failure("sign_in_required");
         }
     }
+
+    // The original connector loads the aircraft profiles when it starts.
+    // The catalogue decides which route the fuel and the payload adapters
+    // use for the loaded aircraft.
+    server.load_aircraft_profiles(frontend_root.as_deref());
 
     // The original scans the package folders of the simulators when it
     // starts, so the frontend can ask for the installed aircraft.

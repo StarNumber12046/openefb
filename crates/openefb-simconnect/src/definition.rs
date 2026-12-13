@@ -303,6 +303,52 @@ pub const FUEL_TANKS: [&str; 11] = [
     "LEFTTIP",
 ];
 
+/// The order of the tanks inside the sample of the fuel data.
+///
+/// The data definitions list the tanks in the order of the SimConnect
+/// variables, which is not the order of the enumeration `Data.FuelTank`.
+pub const FUEL_TANK_SAMPLE_ORDER: [&str; 11] = [
+    "CENTER",
+    "CENTER2",
+    "CENTER3",
+    "EXTERNAL1",
+    "EXTERNAL2",
+    "LEFTAUX",
+    "LEFT",
+    "LEFTTIP",
+    "RIGHTAUX",
+    "RIGHT",
+    "RIGHTTIP",
+];
+
+/// The SimConnect variable that holds the quantity of every fuel tank.
+///
+/// The original maps the tank of the enumeration `Data.FuelTank` onto the
+/// variable that holds its quantity.
+pub const FUEL_TANK_SIM_VARS: [(&str, &str); 11] = [
+    ("LEFT", "FUEL TANK LEFT MAIN QUANTITY"),
+    ("RIGHT", "FUEL TANK RIGHT MAIN QUANTITY"),
+    ("LEFTAUX", "FUEL TANK LEFT AUX QUANTITY"),
+    ("RIGHTAUX", "FUEL TANK RIGHT AUX QUANTITY"),
+    ("CENTER", "FUEL TANK CENTER QUANTITY"),
+    ("CENTER2", "FUEL TANK CENTER2 QUANTITY"),
+    ("CENTER3", "FUEL TANK CENTER3 QUANTITY"),
+    ("EXTERNAL1", "FUEL TANK EXTERNAL1 QUANTITY"),
+    ("EXTERNAL2", "FUEL TANK EXTERNAL2 QUANTITY"),
+    ("RIGHTTIP", "FUEL TANK RIGHT TIP QUANTITY"),
+    ("LEFTTIP", "FUEL TANK LEFT TIP QUANTITY"),
+];
+
+/// The SimConnect variable of one fuel tank.
+///
+/// The name of the tank is the name of the enumeration `Data.FuelTank`.
+pub fn fuel_tank_sim_var(tank: &str) -> Option<&'static str> {
+    FUEL_TANK_SIM_VARS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(tank))
+        .map(|(_, variable)| *variable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

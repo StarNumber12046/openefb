@@ -1284,14 +1284,14 @@ fn reports_an_unknown_post_endpoint_like_the_original() {
     // separately, so it never looks like an unknown endpoint.
     let unported = http_post(
         server.local_addr,
-        "/efbx/fuel/set",
+        "/efbx/gsx/fuel/order",
         &[("X-EFBX-Access", &token)],
         b"{}",
     );
     assert_eq!(unported.status, 501);
     assert_eq!(
         unported.body,
-        br#"{"success":false,"error":"not_implemented","path":"/efbx/fuel/set"}"#
+        br#"{"success":false,"error":"not_implemented","path":"/efbx/gsx/fuel/order"}"#
     );
 
     server.shutdown();
@@ -2564,6 +2564,332 @@ fn mirrors_the_failure_of_the_version_check() {
         String::from_utf8_lossy(&response.body),
         "the backend is unhappy"
     );
+
+    server.shutdown();
+}
+
+/// The document of the aircraft profiles that the tests use.
+const TEST_AIRCRAFT_PROFILES: &str = r#"{
+  "schemaVersion": 2,
+  "aircraft": [
+    {
+      "name": "Generic Test Aircraft",
+      "fuel": { "route": "generic_msfs_tanks", "gsxRefuelRateKgPerMinute": 1200 },
+      "payload": { "route": "generic_msfs_stations" },
+      "aircraftFolderContains": [ "test" ]
+    }
+  ]
+}"#;
+
+/// A fake aircraft that records the writes of the routes.
+struct FakeAircraft {
+    title: String,
+    tanks: Vec<openefb_server::aircraft_ops::FuelTankStatus>,
+    stations: Vec<openefb_server::PayloadStation>,
+    written_fuel: std::sync::Mutex<Vec<(String, f64)>>,
+    written_payload: std::sync::Mutex<Vec<(i64, f64)>>,
+}
+
+impl FakeAircraft {
+    fn new() -> Self {
+        Self {
+            title: "Test Aircraft".to_owned(),
+            tanks: vec![
+                openefb_server::aircraft_ops::FuelTankStatus {
+                    name: "LEFT",
+                    capacity_kg: 5000.0,
+                    level_kg: 1000.0,
+                },
+                openefb_server::aircraft_ops::FuelTankStatus {
+                    name: "RIGHT",
+                    capacity_kg: 5000.0,
+                    level_kg: 1000.0,
+                },
+            ],
+            stations: vec![
+                openefb_server::PayloadStation {
+                    index: 1,
+                    name: "Cabin 1".to_owned(),
+                    weight_pounds: 0.0,
+                },
+                openefb_server::PayloadStation {
+                    index: 2,
+                    name: "Cargo 1".to_owned(),
+                    weight_pounds: 0.0,
+                },
+            ],
+            written_fuel: std::sync::Mutex::new(Vec::new()),
+            written_payload: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl openefb_server::AircraftOps for FakeAircraft {
+    fn aircraft_title(&self) -> String {
+        self.title.clone()
+    }
+
+    fn connected(&self) -> bool {
+        true
+    }
+
+    fn fuel_tanks(&self) -> Vec<openefb_server::aircraft_ops::FuelTankStatus> {
+        self.tanks.clone()
+    }
+
+    fn payload_stations(&self) -> Vec<openefb_server::aircraft_ops::PayloadStationInfo> {
+        self.stations
+            .iter()
+            .map(|station| openefb_server::aircraft_ops::PayloadStationInfo {
+                index: station.index,
+                name: station.name.clone(),
+                weight_kg: station.weight_pounds * 0.453_592_37,
+            })
+            .collect()
+    }
+
+    fn empty_weight_kg(&self) -> f64 {
+        40_000.0
+    }
+
+    fn payload_kg(&self) -> f64 {
+        0.0
+    }
+
+    fn set_fuel_tank_level_kg<'a>(
+        &'a self,
+        tank: &'a str,
+        level_kg: f64,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if let Ok(mut written) = self.written_fuel.lock() {
+                written.push((tank.to_owned(), level_kg));
+            }
+            Ok(())
+        })
+    }
+
+    fn set_payload_station_weight_kg<'a>(
+        &'a self,
+        index: i64,
+        weight_kg: f64,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if let Ok(mut written) = self.written_payload.lock() {
+                written.push((index, weight_kg));
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Starts a server that believes that a supported aircraft is loaded.
+fn start_with_aircraft(frontend: &TestFrontend) -> openefb_server::ServerHandle {
+    let server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    server.set_aircraft_profiles(Some(Arc::new(
+        openefb_server::AircraftProfileCatalogue::parse(TEST_AIRCRAFT_PROFILES)
+            .expect("the test aircraft profiles"),
+    )));
+    server.set_aircraft_ops(Arc::new(FakeAircraft::new()));
+
+    let mut state = SimState {
+        connected: true,
+        title: Some("Test Aircraft".to_owned()),
+        aircraft_folder: Some("test-aircraft".to_owned()),
+        ..SimState::default()
+    };
+    state.location.on_ground = true;
+    state.location.engines_running = vec![false, false];
+    state.updated_at = Some(SystemTime::now());
+    server.publish_sim_state(state);
+    server
+}
+
+#[test]
+fn refuses_a_fuel_order_for_an_unsupported_aircraft() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1000}"#,
+    );
+    assert_eq!(response.status, 500);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("fuel_orchestrator_failed"));
+    assert_eq!(
+        body["detail"],
+        serde_json::json!(
+            "This aircraft is not supported by eBrief, or its aircraft folder has not been identified yet."
+        )
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn validates_the_fuel_order_like_the_original() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original refuses a body that it cannot read.
+    let invalid = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        b"not json",
+    );
+    assert_eq!(invalid.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&invalid.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_json"));
+    assert_eq!(
+        body["detail"],
+        serde_json::json!("Fuel set request body must be valid JSON.")
+    );
+
+    // The original refuses an amount that is not a number.
+    let missing = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"method": "instant"}"#,
+    );
+    assert_eq!(missing.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&missing.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("missing_or_invalid_fuel"));
+    assert_eq!(
+        body["detail"],
+        serde_json::json!("Send totalKg with a value of 0 or greater.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn fills_the_tanks_of_the_aircraft() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 4000, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["strategy"], serde_json::json!("genericMsfsTanks"));
+    assert_eq!(body["method"], serde_json::json!("instant"));
+    assert_eq!(body["methodNumber"], serde_json::json!(1));
+    assert_eq!(body["mode"], serde_json::json!("instant"));
+    assert_eq!(body["durationSeconds"], serde_json::json!(0));
+    assert_eq!(body["currentFuelKg"], serde_json::json!(2000.0));
+    assert_eq!(body["requestedTotalKg"], serde_json::json!(4000.0));
+    assert_eq!(body["targetFuelKg"], serde_json::json!(4000.0));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_payload_order_that_names_the_passengers_twice() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"passengerCount": 10, "passengerWeightKg": 800}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("ambiguous_passenger_value")
+    );
+    assert_eq!(
+        body["detail"],
+        serde_json::json!("Send passengerCount or passengerWeightKg, not both.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_payload_order_without_a_mode() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"zfwKg": 30000}"#,
+    );
+    // A zero fuel weight on its own is a mode of the original, but it lies
+    // below the empty weight of the aircraft.
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("zfw_below_empty_weight"));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"payloadWeightKg": 1000, "zfwKg": 50000}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_payload_mode"));
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_payload_of_the_aircraft() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"payloadWeightKg": 1000}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid payload JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["route"], serde_json::json!("generic_msfs_stations"));
+    assert_eq!(body["inputMode"], serde_json::json!("totalPayload"));
+    assert_eq!(body["emptyWeightKg"], serde_json::json!(40000.0));
+    assert_eq!(body["requestedPayloadKg"], serde_json::json!(1000.0));
+    assert_eq!(body["appliedPayloadKg"], serde_json::json!(1000.0));
+    assert_eq!(body["appliedZfwKg"], serde_json::json!(41000.0));
 
     server.shutdown();
 }

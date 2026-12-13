@@ -26,12 +26,15 @@ pub mod transport;
 pub mod native;
 
 pub use adapter::{Adapter, AdapterState};
-pub use definition::{DataType, DefinitionSet, Field};
+pub use definition::{
+    fuel_tank_sim_var, DataType, DefinitionSet, Field, FUEL_TANK_SAMPLE_ORDER, FUEL_TANK_SIM_VARS,
+};
 pub use lifecycle::{HealthSnapshot, Lifecycle, ManualReconnect, RecoveryReason, RecoveryStatus};
 pub use telemetry::{
-    calculate_prevailing_visibility_metres, decode_aircraft_status, decode_sample,
-    is_engine_running, map_sample, radians_to_degrees_if_valid, round_away_from_zero,
-    round_to_even, AircraftStatusSample, PayloadStation, SampleValue, Telemetry,
+    calculate_prevailing_visibility_metres, decode_aircraft_status, decode_fuel_tanks,
+    decode_sample, is_engine_running, map_sample, radians_to_degrees_if_valid,
+    round_away_from_zero, round_to_even, AircraftStatusSample, PayloadStation, SampleValue,
+    Telemetry,
 };
 pub use transport::{
     ObjectType, Period, SimConnectTransport, SimEvent, TransportError, CONNECTOR_NAME,

@@ -85,6 +85,13 @@ type CallDispatchFn = unsafe extern "system" fn(
     Option<unsafe extern "system" fn(*mut c_void, u32, *mut c_void)>,
     *mut c_void,
 ) -> i32;
+type ClearDataDefinitionFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+
+// The native call of `SimConnect_SetDataOnSimObject` is a C variadic
+// function. The original registers a structure with a single double and
+// passes that double, so the port declares the same shape and passes the
+// value in the named argument.
+type SetDataOnSimObjectFn = unsafe extern "system" fn(*mut c_void, u32, u32, u32, f64, ...) -> i32;
 
 /// The native library that the transport binds.
 struct NativeLibrary {
@@ -95,6 +102,8 @@ struct NativeLibrary {
     request_data_on_sim_object_type: RequestDataOnSimObjectTypeFn,
     request_data_on_sim_object: RequestDataOnSimObjectFn,
     call_dispatch: CallDispatchFn,
+    clear_data_definition: ClearDataDefinitionFn,
+    set_data_on_sim_object: SetDataOnSimObjectFn,
 }
 
 // The library handle is only used to resolve the exports. The library itself
@@ -128,6 +137,10 @@ impl NativeLibrary {
             let request_data_on_sim_object =
                 resolve::<RequestDataOnSimObjectFn>(module, "SimConnect_RequestDataOnSimObject")?;
             let call_dispatch = resolve::<CallDispatchFn>(module, "SimConnect_CallDispatch")?;
+            let clear_data_definition =
+                resolve::<ClearDataDefinitionFn>(module, "SimConnect_ClearDataDefinition")?;
+            let set_data_on_sim_object =
+                resolve::<SetDataOnSimObjectFn>(module, "SimConnect_SetDataOnSimObject")?;
             Ok(Self {
                 module,
                 open,
@@ -136,6 +149,8 @@ impl NativeLibrary {
                 request_data_on_sim_object_type,
                 request_data_on_sim_object,
                 call_dispatch,
+                clear_data_definition,
+                set_data_on_sim_object,
             })
         }
     }
@@ -373,6 +388,48 @@ impl SimConnectTransport for NativeTransport {
             events.append(&mut context.events);
         }
         Ok(events)
+    }
+
+    fn clear_data_definition(&mut self, definition_id: u32) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let result = unsafe { (self.library.clear_data_definition)(self.session, definition_id) };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_ClearDataDefinition",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn set_data_on_sim_object(
+        &mut self,
+        definition_id: u32,
+        object_id: u32,
+        flags: u32,
+        value: f64,
+    ) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let result = unsafe {
+            (self.library.set_data_on_sim_object)(
+                self.session,
+                definition_id,
+                object_id,
+                flags,
+                value,
+            )
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_SetDataOnSimObject",
+                hresult: result,
+            });
+        }
+        Ok(())
     }
 }
 

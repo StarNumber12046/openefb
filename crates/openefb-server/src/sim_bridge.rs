@@ -15,6 +15,7 @@ use openefb_simconnect::lifecycle::{Lifecycle, RecoveryReason};
 use openefb_simconnect::transport::{SimConnectTransport, TransportError};
 use openefb_simconnect::{Adapter, Telemetry};
 
+use crate::aircraft_ops::{AircraftCommand, AircraftCommandSender};
 use crate::sim_state::{Location, PayloadStation, SimState};
 
 /// The delay of the connection loop while no simulator is running.
@@ -39,6 +40,7 @@ pub(crate) fn is_simulator_process_running() -> bool {
 #[derive(Clone)]
 pub struct SimulatorControl {
     lifecycle: Arc<Lifecycle>,
+    commands: crate::aircraft_ops::AircraftCommandSlot,
 }
 
 impl SimulatorControl {
@@ -47,13 +49,32 @@ impl SimulatorControl {
     /// The original keeps the lifecycle of the connector in the process, so
     /// it exists even before the native session was opened.
     pub fn new(lifecycle: Arc<Lifecycle>) -> Self {
-        Self { lifecycle }
+        Self {
+            lifecycle,
+            commands: crate::aircraft_ops::command_slot(),
+        }
     }
 
     /// The health of the session, as the original reports it.
     pub fn health(&self) -> openefb_simconnect::HealthSnapshot {
         self.lifecycle
             .health_snapshot(is_simulator_process_running(), SystemTime::now())
+    }
+
+    /// The channel that reaches the thread of the simulator.
+    ///
+    /// The original writes to the simulator from the thread that owns the
+    /// SimConnect session, so the port hands the commands over to that
+    /// thread.
+    pub fn set_commands(&self, commands: AircraftCommandSender) {
+        if let Ok(mut configured) = self.commands.write() {
+            *configured = Some(commands);
+        }
+    }
+
+    /// The slot that holds the channel of the simulator.
+    pub fn command_slot(&self) -> crate::aircraft_ops::AircraftCommandSlot {
+        Arc::clone(&self.commands)
     }
 
     /// Asks the connector to reconnect.
@@ -97,19 +118,23 @@ pub fn start<T: SimConnectTransport + 'static>(
     transport: T,
     store: Arc<crate::sim_state::SimStateStore>,
     lifecycle: Arc<Lifecycle>,
-) -> SimulatorHandle {
+) -> (SimulatorHandle, AircraftCommandSender) {
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
     let adapter = Adapter::with_lifecycle(transport, Arc::clone(&lifecycle));
+    let (command_sender, command_receiver) = std::sync::mpsc::channel();
 
     let thread = std::thread::Builder::new()
         .name("openefb-simconnect".to_owned())
         .spawn(move || {
-            run(adapter, store, thread_stop);
+            run(adapter, store, thread_stop, command_receiver);
         })
         .ok();
 
-    SimulatorHandle { stop, thread }
+    (
+        SimulatorHandle { stop, thread },
+        AircraftCommandSender::new(command_sender),
+    )
 }
 
 /// Runs the connection and the poll loop.
@@ -117,6 +142,7 @@ fn run<T: SimConnectTransport>(
     mut adapter: Adapter<T>,
     store: Arc<crate::sim_state::SimStateStore>,
     stop: Arc<AtomicBool>,
+    commands: std::sync::mpsc::Receiver<AircraftCommand>,
 ) {
     let mut consecutive_failures: u32 = 0;
 
@@ -166,10 +192,48 @@ fn run<T: SimConnectTransport>(
             );
         }
 
-        sleep(POLL_INTERVAL, &stop);
+        // The original writes to the simulator from the thread that owns
+        // the session, so the commands of the routes are applied here.
+        match commands.recv_timeout(POLL_INTERVAL) {
+            Ok(command) => apply_command(&mut adapter, command),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
 
     adapter.disconnect();
+}
+
+/// Applies one command of the routes.
+fn apply_command<T: SimConnectTransport>(adapter: &mut Adapter<T>, command: AircraftCommand) {
+    match command {
+        AircraftCommand::SetFuelTank {
+            tank,
+            level_kg,
+            reply,
+        } => {
+            let result = match openefb_simconnect::definition::fuel_tank_sim_var(&tank) {
+                Some(variable) => adapter
+                    .set_fuel_tank_quantity(variable, level_kg)
+                    .map_err(|error| error.to_string()),
+                None => Err(format!("Unknown fuel tank: {tank}")),
+            };
+            let _ = reply.send(result);
+        }
+        AircraftCommand::SetPayloadStation {
+            index,
+            weight_kg,
+            reply,
+        } => {
+            let result = adapter
+                .set_payload_station_weight(
+                    &openefb_simconnect::adapter::payload_station_weight_sim_var(index),
+                    weight_kg,
+                )
+                .map_err(|error| error.to_string());
+            let _ = reply.send(result);
+        }
+    }
 }
 
 /// Receives the messages of the simulator and publishes the telemetry.
@@ -247,9 +311,34 @@ pub fn state_from_telemetry(telemetry: &Telemetry) -> SimState {
         simulation_rate: telemetry.simulation_rate,
         landing_rate: telemetry.landing_rate,
         engines_running: telemetry.engines_running.to_vec(),
+        fuel_tanks: fuel_tanks(telemetry),
     };
 
     state
+}
+
+/// Builds the fuel tanks of the aircraft from the telemetry.
+///
+/// The original reads the capacities and the levels of the eleven tanks in
+/// two samples and keeps them in the static `Data.FuelTanksStatus`
+/// dictionary. The port keeps the same order as the enumeration
+/// `Data.FuelTank`.
+fn fuel_tanks(telemetry: &Telemetry) -> Vec<crate::sim_state::FuelTank> {
+    openefb_simconnect::definition::FUEL_TANKS
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let sample_index = openefb_simconnect::definition::FUEL_TANK_SAMPLE_ORDER
+                .iter()
+                .position(|tank| tank.eq_ignore_ascii_case(name))
+                .unwrap_or(index);
+            crate::sim_state::FuelTank {
+                name: (*name).to_owned(),
+                capacity_kg: telemetry.fuel_tank_capacities_kg[sample_index],
+                level_kg: telemetry.fuel_tank_levels_kg[sample_index],
+            }
+        })
+        .collect()
 }
 
 /// Sleeps, but stops early when the connector is asked to stop.

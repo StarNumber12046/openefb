@@ -62,6 +62,12 @@ pub struct Location {
     pub simulation_rate: f64,
     pub landing_rate: f64,
     pub engines_running: Vec<bool>,
+    /// The fuel tanks of the aircraft.
+    ///
+    /// The original keeps the capacity and the level of every tank in the
+    /// static `Data.FuelTanksStatus` dictionary. The connector reads them
+    /// when it fills the tanks and when it reports the fuel order.
+    pub fuel_tanks: Vec<FuelTank>,
 }
 
 impl Default for Location {
@@ -104,8 +110,24 @@ impl Default for Location {
             simulation_rate: 1.0,
             landing_rate: 0.0,
             engines_running: Vec::new(),
+            fuel_tanks: Vec::new(),
         }
     }
+}
+
+/// One fuel tank of the simulated aircraft.
+///
+/// The fields mirror the `FuelStatus` class of the original connector. The
+/// capacity and the level are in kilograms, because the original converts
+/// the gallons of the simulator into kilograms.
+#[derive(Debug, Clone, Default)]
+pub struct FuelTank {
+    /// The name of the tank, as the enumeration `Data.FuelTank` names it.
+    pub name: String,
+    /// The capacity of the tank in kilograms.
+    pub capacity_kg: f64,
+    /// The level of the tank in kilograms.
+    pub level_kg: f64,
 }
 
 /// The title that the original reports before the simulator has sent one.

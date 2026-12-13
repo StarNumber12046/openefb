@@ -34,7 +34,7 @@ pub struct InstalledAircraftVariant {
 }
 
 /// An installed aircraft.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct InstalledAircraftInfo {
     /// The name of the package folder.
     #[serde(rename = "FolderName")]

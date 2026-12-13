@@ -9,6 +9,15 @@ use crate::definition::{DataType, DefinitionSet, ENGINE_COUNT, PAYLOAD_STATION_C
 /// The number of pounds in one kilogram.
 pub const POUNDS_PER_KILOGRAM: f64 = 0.453_592_37;
 
+/// The number of litres in one US gallon.
+pub const LITRES_PER_GALLON: f64 = 3.78541;
+
+/// The kilograms of Jet A in one litre.
+///
+/// The original converts the gallons of the simulator into kilograms with
+/// this density.
+pub const JET_A_DENSITY_KG_PER_LITRE: f64 = 0.8;
+
 /// One raw sample of the aircraft status.
 #[derive(Debug, Clone, Default)]
 pub struct AircraftStatusSample {
@@ -212,6 +221,14 @@ pub struct Telemetry {
     pub landing_rate: f64,
     /// Whether the four engines are running.
     pub engines_running: [bool; ENGINE_COUNT],
+    /// The capacity of the eleven fuel tanks in kilograms.
+    ///
+    /// The order of the tanks is the order of `FUEL_TANK_SAMPLE_ORDER`.
+    pub fuel_tank_capacities_kg: [f64; 11],
+    /// The level of the eleven fuel tanks in kilograms.
+    ///
+    /// The order of the tanks is the order of `FUEL_TANK_SAMPLE_ORDER`.
+    pub fuel_tank_levels_kg: [f64; 11],
 }
 
 impl Default for Telemetry {
@@ -257,8 +274,33 @@ impl Default for Telemetry {
             simulation_rate: 1.0,
             landing_rate: 0.0,
             engines_running: [false; ENGINE_COUNT],
+            fuel_tank_capacities_kg: [0.0; 11],
+            fuel_tank_levels_kg: [0.0; 11],
         }
     }
+}
+
+/// Decodes one sample of the fuel data.
+///
+/// The original reads the eleven tanks of the aircraft in one sample of
+/// doubles. The simulator reports the values in gallons, so the port
+/// converts them into kilograms with the density of Jet A.
+pub fn decode_fuel_tanks(data: &[u8]) -> Option<[f64; 11]> {
+    if data.len() < 11 * 8 {
+        return None;
+    }
+    let mut tanks = [0.0_f64; 11];
+    for (index, tank) in tanks.iter_mut().enumerate() {
+        let offset = index * 8;
+        let bytes: [u8; 8] = data[offset..offset + 8].try_into().ok()?;
+        let gallons = f64::from_le_bytes(bytes);
+        *tank = if gallons.is_finite() {
+            gallons * LITRES_PER_GALLON * JET_A_DENSITY_KG_PER_LITRE
+        } else {
+            0.0
+        };
+    }
+    Some(tanks)
 }
 
 /// Maps a raw sample onto the published telemetry.
@@ -348,6 +390,8 @@ pub fn map_sample(sample: &AircraftStatusSample, connected: bool) -> Telemetry {
         },
         landing_rate: sample.vertical_speed,
         engines_running,
+        fuel_tank_capacities_kg: [0.0; 11],
+        fuel_tank_levels_kg: [0.0; 11],
     }
 }
 

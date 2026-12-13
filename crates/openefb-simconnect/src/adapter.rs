@@ -38,6 +38,32 @@ pub const FUEL_FILL_REQUEST: u32 = 2;
 /// The flag of a data request.
 pub const DATA_REQUEST_FLAG_DEFAULT: u32 = 0;
 
+/// The id of the data definition that writes the level of one fuel tank.
+///
+/// The original replaces this definition before every write, so that it
+/// always holds exactly one datum.
+pub const FUEL_SET_SINGLE_TANK: u32 = 3;
+
+/// The object id of the user aircraft.
+pub const OBJECT_ID_USER: u32 = 0;
+
+/// The flag of a data write.
+pub const DATA_SET_FLAG_DEFAULT: u32 = 0;
+
+/// The litres in one US gallon.
+pub const LITRES_PER_GALLON: f64 = 3.78541;
+
+/// The kilograms of Jet A in one litre.
+pub const JET_A_DENSITY_KG_PER_LITRE: f64 = 0.8;
+
+/// The SimConnect variable that holds the weight of a payload station.
+///
+/// The original writes the weight of the station with this variable and
+/// the unit `kilograms`.
+pub fn payload_station_weight_sim_var(index: i64) -> String {
+    format!("PAYLOAD STATION WEIGHT:{index}")
+}
+
 /// The state of the adapter.
 #[derive(Debug, Clone, Default)]
 pub struct AdapterState {
@@ -254,13 +280,28 @@ impl<T: SimConnectTransport> Adapter<T> {
                 define_id, data, ..
             } = event
             {
-                if *define_id != AIRCRAFT_STATUS_DEFINITION {
-                    continue;
+                if *define_id == AIRCRAFT_STATUS_DEFINITION {
+                    let Some(sample) = decode_aircraft_status(data) else {
+                        continue;
+                    };
+                    self.publish_sample(session, &sample);
                 }
-                let Some(sample) = decode_aircraft_status(data) else {
-                    continue;
-                };
-                self.publish_sample(session, &sample);
+                if *define_id == FUEL_CAPACITY_DEFINITION {
+                    let Some(tanks) = crate::telemetry::decode_fuel_tanks(data) else {
+                        continue;
+                    };
+                    if let Ok(mut published) = self.telemetry.lock() {
+                        published.fuel_tank_capacities_kg = tanks;
+                    }
+                }
+                if *define_id == FUEL_FILL_DEFINITION {
+                    let Some(tanks) = crate::telemetry::decode_fuel_tanks(data) else {
+                        continue;
+                    };
+                    if let Ok(mut published) = self.telemetry.lock() {
+                        published.fuel_tank_levels_kg = tanks;
+                    }
+                }
             }
             if let SimEvent::Quit = event {
                 self.lifecycle
@@ -277,7 +318,14 @@ impl<T: SimConnectTransport> Adapter<T> {
             .on_aircraft_callback(session, &sample.title, now);
         let telemetry = map_sample(sample, true);
         if let Ok(mut published) = self.telemetry.lock() {
+            // The fuel data arrives in its own samples, so the status
+            // publication keeps the tanks that the last fuel sample
+            // reported.
+            let capacities = published.fuel_tank_capacities_kg;
+            let levels = published.fuel_tank_levels_kg;
             *published = telemetry.clone();
+            published.fuel_tank_capacities_kg = capacities;
+            published.fuel_tank_levels_kg = levels;
         }
         if let Ok(mut state) = self.state.lock() {
             state.title = sample.title.clone();
@@ -289,7 +337,70 @@ impl<T: SimConnectTransport> Adapter<T> {
     pub fn engine_count(&self) -> usize {
         ENGINE_COUNT
     }
+
+    /// Writes the quantity of one fuel tank.
+    ///
+    /// The original replaces the definition of the single tank, adds the
+    /// datum of that tank and writes the value in gallons. The port does the
+    /// same and converts the kilograms of the connector into the gallons of
+    /// the simulator.
+    pub fn set_fuel_tank_quantity(
+        &mut self,
+        sim_var: &str,
+        quantity_kg: f64,
+    ) -> Result<(), TransportError> {
+        let gallons = quantity_kg / JET_A_DENSITY_KG_PER_LITRE / LITRES_PER_GALLON;
+        self.transport.clear_data_definition(FUEL_SET_SINGLE_TANK)?;
+        self.transport.add_to_data_definition(
+            FUEL_SET_SINGLE_TANK,
+            &crate::definition::Field::new(
+                sim_var,
+                Some("gallons"),
+                crate::definition::DataType::Float64,
+            ),
+        )?;
+        self.transport.set_data_on_sim_object(
+            FUEL_SET_SINGLE_TANK,
+            OBJECT_ID_USER,
+            DATA_SET_FLAG_DEFAULT,
+            gallons,
+        )
+    }
+
+    /// Writes one value into the quantity of a payload station.
+    ///
+    /// The original writes the weight of a payload station in kilograms with
+    /// the variable `PAYLOAD STATION WEIGHT:<index>`.
+    pub fn set_payload_station_weight(
+        &mut self,
+        sim_var: &str,
+        weight_kg: f64,
+    ) -> Result<(), TransportError> {
+        self.transport
+            .clear_data_definition(PAYLOAD_SET_SINGLE_STATION)?;
+        self.transport.add_to_data_definition(
+            PAYLOAD_SET_SINGLE_STATION,
+            &crate::definition::Field::new(
+                sim_var,
+                Some("kilograms"),
+                crate::definition::DataType::Float64,
+            ),
+        )?;
+        self.transport.set_data_on_sim_object(
+            PAYLOAD_SET_SINGLE_STATION,
+            OBJECT_ID_USER,
+            DATA_SET_FLAG_DEFAULT,
+            weight_kg,
+        )
+    }
 }
+
+/// The id of the data definition that writes the weight of one payload
+/// station.
+///
+/// The original replaces this definition before every write, so that it
+/// always holds exactly one datum.
+pub const PAYLOAD_SET_SINGLE_STATION: u32 = 4;
 
 /// The delay before the next poll of a connected session.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -367,6 +478,20 @@ mod tests {
                 return Ok(Vec::new());
             }
             Ok(queue.remove(0))
+        }
+
+        fn clear_data_definition(&mut self, _definition_id: u32) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn set_data_on_sim_object(
+            &mut self,
+            _definition_id: u32,
+            _object_id: u32,
+            _flags: u32,
+            _value: f64,
+        ) -> Result<(), TransportError> {
+            Ok(())
         }
     }
 
