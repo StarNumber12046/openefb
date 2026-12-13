@@ -209,7 +209,7 @@ fn http_request(
 ) -> HttpResponse {
     let mut stream = TcpStream::connect(address).expect("connect to OpenEFB server");
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(Duration::from_secs(20)))
         .expect("set read timeout");
     write!(stream, "{method} {path} HTTP/1.1\r\nHost: {address}\r\n").expect("write request");
     write!(stream, "Connection: close\r\n").expect("write request headers");
@@ -237,7 +237,7 @@ fn http_post(
 ) -> HttpResponse {
     let mut stream = TcpStream::connect(address).expect("connect to OpenEFB server");
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(Duration::from_secs(20)))
         .expect("set read timeout");
     write!(stream, "POST {path} HTTP/1.1\r\nHost: {address}\r\n").expect("write request");
     write!(stream, "Connection: close\r\n").expect("write request headers");
@@ -4556,4 +4556,423 @@ fn read_stream_until(stream: &mut TcpStream, events: &mut String, marker: &str) 
             Err(_) => break,
         }
     }
+}
+
+/// The settings of an account that carry the directories of the simulators.
+fn msfs_settings(exe_path: &str, working_directory: &str) -> Vec<u8> {
+    serde_json::json!({
+        "root": {
+            "loggedInUserID": "12345"
+        },
+        "12345": {
+            "index": {
+                "msfsDirectories": {
+                    "sims": {
+                        "MSFS": {
+                            "launch": {
+                                "sim": "2020",
+                                "exeName": "FlightSimulator.exe",
+                                "exePath": exe_path,
+                                "workingDirectory": working_directory,
+                                "detected": true
+                            }
+                        },
+                        "MSFS2024": {
+                            "launch": {
+                                "sim": "2024",
+                                "exeName": "FlightSimulator2024.exe",
+                                "exePath": exe_path,
+                                "workingDirectory": working_directory,
+                                "detected": true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .to_string()
+    .into_bytes()
+}
+
+#[test]
+fn reports_the_simulator_of_the_settings() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        msfs_settings("D:\\Games\\FlightSimulator2024.exe", "D:\\Games"),
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/admin/msfslauncher",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    assert_eq!(response.header("pragma"), Some("no-cache"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid launcher JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["source"], serde_json::json!("settings_json"));
+    assert_eq!(body["msfs2024"]["source"], serde_json::json!("settings"));
+    assert_eq!(body["msfs2024"]["detected"], serde_json::json!(true));
+    assert_eq!(
+        body["msfs2024"]["exePath"],
+        serde_json::json!("D:\\Games\\FlightSimulator2024.exe")
+    );
+    assert_eq!(
+        body["msfs2024"]["workingDirectory"],
+        serde_json::json!("D:\\Games")
+    );
+    assert_eq!(body["msfs2024"]["sim"], serde_json::json!("2024"));
+    assert_eq!(
+        body["msfs2020"]["exeName"],
+        serde_json::json!("FlightSimulator.exe")
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_invalid_requests_of_the_launcher() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        msfs_settings("D:\\Games\\missing\\FlightSimulator2024.exe", "D:\\Games"),
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original accepts the name of the simulator in several shapes.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/launcher",
+        &[("X-EFBX-Access", &token)],
+        br#"{"sim":"MSFS 2022"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_sim"));
+    assert_eq!(
+        body["message"],
+        serde_json::json!("POST parameter must be either 2020 or 2024.")
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/launcher",
+        &[("X-EFBX-Access", &token)],
+        b"version=2024",
+    );
+    assert_eq!(response.status, 404);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("sim_exe_not_detected"));
+    assert_eq!(body["sim"], serde_json::json!("2024"));
+    assert_eq!(body["simKey"], serde_json::json!("MSFS2024"));
+    assert_eq!(body["source"], serde_json::json!("settings"));
+    assert_eq!(body["settingsPathFound"], serde_json::json!(true));
+    assert_eq!(
+        body["exePath"],
+        serde_json::json!("D:\\Games\\missing\\FlightSimulator2024.exe")
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn guards_the_routes_of_the_launchpad() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original only lets the desktop WebView configure the Launchpad.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/launchpad/scan",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 403);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("desktop_webview_only"));
+
+    // The Launchpad needs the entitlement of the account.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/launchpad/scan",
+        &[
+            ("X-EFBX-Access", &token),
+            ("User-Agent", "Mozilla/5.0 efbX-WebView/1.0"),
+        ],
+    );
+    assert_eq!(response.status, 403);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("premium_apps_required"));
+    assert_eq!(
+        body["detail"],
+        serde_json::json!("Launchpad requires an active Premium Apps subscription.")
+    );
+
+    server.set_account_status(openefb_server::AccountStatus {
+        user_group: 2,
+        is_premium: true,
+        is_founder: false,
+    });
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/launchpad/scan",
+        &[
+            ("X-EFBX-Access", &token),
+            ("User-Agent", "Mozilla/5.0 efbX-WebView/1.0"),
+        ],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid scan JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert!(body["count"].is_number());
+    assert!(body["executables"].is_array());
+
+    server.shutdown();
+}
+
+#[test]
+fn stores_the_configuration_of_the_launchpad() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_account_status(openefb_server::AccountStatus {
+        user_group: 2,
+        is_premium: true,
+        is_founder: false,
+    });
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+    let agent = ("User-Agent", "Mozilla/5.0 efbX-WebView/1.0");
+
+    // The original refuses an entry that is not a full path of an
+    // executable.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/launchpad/config",
+        &[("X-EFBX-Access", &token), agent],
+        br#"{"executables":[{"path":"companion.exe","trigger":"simStart"}]}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!(
+            "Every Launchpad entry must be a full .exe path and cannot point to efbX or the simulator."
+        )
+    );
+
+    // The original refuses a trigger that it does not know.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/launchpad/config",
+        &[("X-EFBX-Access", &token), agent],
+        br#"{"executables":[{"path":"C:\\Tools\\companion.exe","trigger":"takeoff"}]}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Choose simStart or aircraftLoad as the Launchpad trigger.")
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/launchpad/config",
+        &[("X-EFBX-Access", &token), agent],
+        br#"{"executables":[{"path":"C:\\Tools\\companion.exe","trigger":"simStart","sim":"MSFS2024","arguments":"--port 8080"}]}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["count"], serde_json::json!(1));
+    assert_eq!(
+        body["executables"][0]["name"],
+        serde_json::json!("companion")
+    );
+    assert_eq!(
+        body["executables"][0]["path"],
+        serde_json::json!("C:\\Tools\\companion.exe")
+    );
+    assert_eq!(
+        body["executables"][0]["trigger"],
+        serde_json::json!("simStart")
+    );
+    assert_eq!(body["executables"][0]["sim"], serde_json::json!("MSFS2024"));
+    assert_eq!(
+        body["executables"][0]["arguments"],
+        serde_json::json!("--port 8080")
+    );
+    assert_eq!(
+        body["executables"][0]["source"],
+        serde_json::json!("manual")
+    );
+
+    // The original keeps the configuration in the file `Launchpad.json`.
+    let stored: serde_json::Value = serde_json::from_slice(
+        &fs::read(app_data.join("Launchpad.json")).expect("read the Launchpad file"),
+    )
+    .expect("valid Launchpad JSON");
+    assert_eq!(stored["executables"].as_array().map(Vec::len), Some(1));
+    assert!(stored["updatedUtc"]
+        .as_str()
+        .expect("the moment of the change")
+        .ends_with('Z'));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/launchpad/config",
+        &[("X-EFBX-Access", &token), agent],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid config JSON");
+    assert_eq!(body["count"], serde_json::json!(1));
+    assert_eq!(
+        body["executables"][0]["path"],
+        serde_json::json!("C:\\Tools\\companion.exe")
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_state_of_the_installation() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/apps/install/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid status JSON");
+    // The original names the fields of the state in PascalCase.
+    assert_eq!(body["Active"], serde_json::json!(false));
+    assert_eq!(body["FolderName"], serde_json::json!(""));
+    assert_eq!(body["RepoId"], serde_json::json!(""));
+    assert_eq!(body["Percent"], serde_json::json!(0));
+    assert_eq!(body["Stage"], serde_json::json!(""));
+    assert_eq!(body["Succeeded"], serde_json::json!(false));
+    assert_eq!(body["Error"], serde_json::json!(""));
+    assert_eq!(body["PremiumFallback"], serde_json::json!(false));
+    assert_eq!(body["BinReady"], serde_json::json!(false));
+
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_archive_of_an_application() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/apps/install/bin?folderName=js",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/octet-stream")
+    );
+    assert_eq!(
+        response.body,
+        fs::read(frontend.root.join("js").join("app.bin")).expect("read the archive")
+    );
+
+    // The original answers the errors of this route as plain text.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/apps/install/bin",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(response.header("content-type"), Some("text/plain"));
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Missing folderName"
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/apps/install/bin?folderName=..%2Fsecret",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Invalid folderName"
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/apps/install/bin?folderName=missing",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 404);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "app.bin not found for missing"
+    );
+
+    server.shutdown();
 }

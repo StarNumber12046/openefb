@@ -68,7 +68,22 @@ are defined in the [backend specification](backend-spec.md).
 - [x] Login/session/token refresh.
 - [x] Publish the version check of the account (`/efbx/version`).
 - [ ] Update check and installer coordination.
+  - [x] `GET /efbx/apps/install/status` reports the state of the installation.
+  - [x] `GET /efbx/apps/install/bin` serves the archive of an installed
+        application.
+  - [ ] `POST /efbx/apps/install` downloads and installs a package of the
+        repository.
+  - [ ] `POST /efbx/apps/uninstall` removes an application and writes its
+        record.
+  - [ ] The stream of the installation (`GET /efbx/admin/installstream`).
 - [ ] Launcher and update coordinator behavior.
+  - [x] `POST /efbx/launcher` starts the simulator that the request names.
+  - [x] `GET /efbx/admin/msfslauncher` reports the simulator of the settings
+        or of the detection.
+  - [x] The Launchpad scans, stores and starts the companion applications of
+        the pilot.
+  - [ ] The coordinator checks the version of the connector and reports the
+        update.
 - [x] vPilot bridge compatibility.
 
 ## Phase 6 — feature parity

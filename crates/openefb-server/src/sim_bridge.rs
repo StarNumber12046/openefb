@@ -118,6 +118,7 @@ pub fn start<T: SimConnectTransport + 'static>(
     transport: T,
     store: Arc<crate::sim_state::SimStateStore>,
     lifecycle: Arc<Lifecycle>,
+    launchpad: Option<Arc<crate::launcher::Launchpad>>,
 ) -> (SimulatorHandle, AircraftCommandSender) {
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
@@ -127,7 +128,7 @@ pub fn start<T: SimConnectTransport + 'static>(
     let thread = std::thread::Builder::new()
         .name("openefb-simconnect".to_owned())
         .spawn(move || {
-            run(adapter, store, thread_stop, command_receiver);
+            run(adapter, store, thread_stop, command_receiver, launchpad);
         })
         .ok();
 
@@ -143,8 +144,10 @@ fn run<T: SimConnectTransport>(
     store: Arc<crate::sim_state::SimStateStore>,
     stop: Arc<AtomicBool>,
     commands: std::sync::mpsc::Receiver<AircraftCommand>,
+    launchpad: Option<Arc<crate::launcher::Launchpad>>,
 ) {
     let mut consecutive_failures: u32 = 0;
+    let mut loaded_aircraft = String::new();
 
     while !stop.load(Ordering::Acquire) {
         let now = SystemTime::now();
@@ -159,6 +162,7 @@ fn run<T: SimConnectTransport>(
 
         if !adapter.lifecycle().is_connected() {
             adapter.disconnect();
+            loaded_aircraft.clear();
             if !simulator_running {
                 consecutive_failures = 0;
                 sleep(NO_SIMULATOR_POLL_INTERVAL, &stop);
@@ -169,6 +173,11 @@ fn run<T: SimConnectTransport>(
                 Ok(()) => {
                     consecutive_failures = 0;
                     tracing::info!("the SimConnect session was established");
+                    // The original starts the companion applications of the
+                    // Launchpad when the session of the simulator opens.
+                    if let Some(launchpad) = launchpad.as_ref() {
+                        launchpad.simulator_started();
+                    }
                 }
                 Err(error) => {
                     consecutive_failures = consecutive_failures.saturating_add(1);
@@ -190,6 +199,16 @@ fn run<T: SimConnectTransport>(
                 adapter.lifecycle().session_number(),
                 RecoveryReason::OperationTransportFailure,
             );
+        }
+
+        // The original starts the companion applications of the Launchpad
+        // when an aircraft loads.
+        if let Some(launchpad) = launchpad.as_ref() {
+            let title = store.snapshot().title.unwrap_or_default();
+            if !title.trim().is_empty() && title != loaded_aircraft {
+                loaded_aircraft = title.clone();
+                launchpad.aircraft_loaded(&title);
+            }
         }
 
         // The original writes to the simulator from the thread that owns

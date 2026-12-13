@@ -35,6 +35,8 @@ mod fuel_core;
 mod gsx;
 mod installed_aircraft;
 mod installed_version;
+mod installer;
+mod launcher;
 mod local_time;
 mod logbook;
 mod manuals;
@@ -234,10 +236,18 @@ impl ServerHandle {
         {
             let transport = openefb_simconnect::native::NativeTransport::load()
                 .map_err(|error| error.to_string())?;
+            // The original starts the companion applications of the Launchpad
+            // with the session of the simulator.
+            let launchpad = Arc::new(launcher::Launchpad::new(
+                self.app_data.clone(),
+                Arc::clone(&self.account_status),
+                Arc::clone(&self.installed_aircraft),
+            ));
             let (handle, commands) = sim_bridge::start(
                 transport,
                 Arc::clone(&self.sim_state),
                 Arc::clone(&self.simulator_lifecycle),
+                Some(launchpad),
             );
             // The original writes to the simulator from the thread that
             // owns the SimConnect session, so the port hands the commands
@@ -700,6 +710,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         simbrief_callsign: Arc::clone(&simbrief_callsign),
         vpilot: Arc::new(vpilot::VpilotBridge::default()),
         logbook: Arc::new(logbook::LogbookStore::default()),
+        install_state: Arc::new(std::sync::RwLock::new(installer::InstallState::default())),
         fueling_active: Arc::new(AtomicBool::new(false)),
         busy_doors: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         pending_equipment: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -837,6 +848,29 @@ async fn dispatch(
         "/efbx/manuals/rename" => manuals::rename(State(state), method, request).await,
         "/efbx/manuals/delete" => manuals::delete(State(state), method, request).await,
         "/efbx/manuals/move" => manuals::move_document(State(state), method, request).await,
+        "/efbx/launcher" => launcher::launch(State(state), method, request).await,
+        "/efbx/admin/msfslauncher" => launcher::msfs_launcher(State(state), method).await,
+        "/efbx/launchpad/scan" => {
+            launcher::launchpad_scan(State(state), method, headers, connect_info).await
+        }
+        "/efbx/launchpad/config" => {
+            if method == Method::POST {
+                launcher::launchpad_config_post(
+                    State(state),
+                    method,
+                    headers,
+                    connect_info,
+                    request,
+                )
+                .await
+            } else {
+                launcher::launchpad_config_get(State(state), method, headers, connect_info).await
+            }
+        }
+        "/efbx/apps/install/status" => installer::install_status(State(state), method).await,
+        "/efbx/apps/install/bin" => {
+            installer::install_bin(State(state), method, request.uri().query()).await
+        }
         "/efbx/version" => version_api::version(State(state), method).await,
         "/efbx/simdata/getdata" => frontend_api::sim_data_get(State(state), method).await,
         "/efbx/simdata/storedata" => {
@@ -977,6 +1011,8 @@ struct AppState {
     vpilot: Arc<vpilot::VpilotBridge>,
     /// The logbook of the account.
     logbook: Arc<logbook::LogbookStore>,
+    /// The state of the installation of an application.
+    install_state: installer::SharedInstallState,
     /// Whether the fuel of the aircraft runs in the background.
     fueling_active: Arc<AtomicBool>,
     /// The doors that a command is still operating.
