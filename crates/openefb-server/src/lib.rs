@@ -30,6 +30,7 @@ mod fenix;
 mod frontend_api;
 mod fuel_api;
 mod fuel_core;
+mod gsx;
 mod installed_aircraft;
 mod installed_version;
 mod nav_api;
@@ -112,6 +113,7 @@ pub struct ServerHandle {
     installed_version: Arc<std::sync::RwLock<Option<String>>>,
     session: Arc<std::sync::RwLock<Option<AuthenticatedSession>>>,
     session_service: Arc<std::sync::RwLock<Option<Arc<AccountSessionService>>>>,
+    gsx: Arc<gsx::GsxService>,
 }
 
 impl ServerHandle {
@@ -372,6 +374,23 @@ impl ServerHandle {
         self.aircraft_ops.set(ops);
     }
 
+    /// Overrides the address of the remote server of GSX.
+    ///
+    /// The original connects to the port that the addons of Couatl name. The
+    /// seam lets the tests of the connector speak with a fake server of GSX.
+    pub fn set_gsx_endpoint(&self, endpoint: Option<String>) {
+        self.gsx.set_endpoint(endpoint);
+    }
+
+    /// Overrides the check of the processes of the simulator and of GSX.
+    ///
+    /// The original only connects to GSX when the simulator and GSX run. The
+    /// seam lets the tests of the connector speak with a fake server of GSX
+    /// without a simulator.
+    pub fn set_gsx_prerequisites_satisfied(&self, satisfied: Option<bool>) {
+        self.gsx.set_prerequisites_satisfied(satisfied);
+    }
+
     /// Selects the cache of the airport dataset.
     ///
     /// The original keeps the dataset and the AIRAC state below
@@ -597,6 +616,13 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let installed_version = Arc::new(std::sync::RwLock::new(None));
     let session = Arc::new(std::sync::RwLock::new(None));
     let session_service = Arc::new(std::sync::RwLock::new(None));
+    let gsx = Arc::new(gsx::GsxService::new());
+    // The original writes the flags of the automation of GSX through the
+    // session of the simulator before it sends a command to GSX.
+    gsx.set_aircraft_ops(aircraft_ops.clone());
+    // The original reads the speed of the aircraft and the state of the
+    // parking brake when it publishes the progress of the departure.
+    gsx.set_sim_state(Arc::clone(&sim_state));
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -624,6 +650,12 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         session: Arc::clone(&session),
         session_service: Arc::clone(&session_service),
         fenix: Some(Arc::new(fenix::FenixClient::new())),
+        gsx: Arc::clone(&gsx),
+        gsx_fuel_job: Arc::new(gsx::FuelJobStore::new()),
+        gsx_timeout_health: Arc::new(gsx::TimeoutHealth::new()),
+        gsx_restart_gate: Arc::new(tokio::sync::Mutex::new(())),
+        gsx_turnaround: Arc::new(gsx::Turnaround::new()),
+        fueling_active: Arc::new(AtomicBool::new(false)),
         busy_doors: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         pending_equipment: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         pmdg_cdu_busy: Arc::new(std::sync::Mutex::new(false)),
@@ -679,6 +711,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         installed_version,
         session,
         session_service,
+        gsx,
     })
 }
 
@@ -715,6 +748,7 @@ async fn dispatch(
 ) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_ascii_lowercase();
+    let headers = request.headers().clone();
 
     match path.as_str() {
         "/oauth/login" => oauth::login(State(state)).await,
@@ -765,6 +799,43 @@ async fn dispatch(
         "/efbx/ground-equipment/gpu" => {
             door_api::profile_gpu_set(State(state), method, request).await
         }
+        "/efbx/gsx/v2/state" => gsx::api::gsx_state(State(state)).await,
+        "/efbx/gsx/v2/departure-equipment" => gsx::api::gsx_departure_equipment(State(state)).await,
+        "/efbx/gsx/v2/command" => gsx::api::gsx_command(State(state), method, request).await,
+        "/efbx/gsx/v2/menu" => gsx::api::gsx_menu(State(state), method, request).await,
+        "/efbx/gsx/v2/menu/pick" => gsx::api::gsx_menu_pick(State(state), method, request).await,
+        "/efbx/gsx/v2/refuel" => gsx::api::gsx_refuel(State(state), method).await,
+        "/efbx/gsx/setmessageverbosity" => {
+            gsx::api::gsx_set_message_verbosity(State(state), method, request.uri().clone()).await
+        }
+        "/efbx/gsx/fuel/order" => gsx::api::gsx_fuel_order(State(state), method, request).await,
+        "/efbx/gsx/fuel/status" => gsx::api::gsx_fuel_status(State(state)).await,
+        "/efbx/gsx/fuel/abort" => gsx::api::gsx_fuel_abort(State(state), method, request).await,
+        "/efbx/gsx/order/cancel" => gsx::api::gsx_order_cancel(State(state), method, request).await,
+        "/efbx/gsx/timeout-health" => gsx::api::gsx_timeout_health(State(state)).await,
+        "/efbx/gsx/timeout-health/keep-waiting" => {
+            gsx::api::gsx_timeout_health_keep_waiting(State(state), method, request).await
+        }
+        "/efbx/gsx/restart-couatl" => {
+            gsx::api::gsx_restart_couatl(State(state), method, headers, connect_info).await
+        }
+        "/efbx/gsx/restart-couatl/" => {
+            gsx::api::gsx_restart_couatl(State(state), method, headers, connect_info).await
+        }
+        "/efbx/gsx/stands" => gsx::api::gsx_stands(State(state)).await,
+        "/efbx/gsx/stand-route-manual-offer" => {
+            gsx::api::gsx_stand_route_manual_offer(State(state), method).await
+        }
+        "/efbx/gsx/fuel/operator-logo" => {
+            gsx::api::gsx_fuel_operator_logo(State(state), method, request.uri().query()).await
+        }
+        "/efbx/gsx/v2/msfs-departure-handover" => {
+            gsx::api::gsx_msfs_departure_handover(State(state), method).await
+        }
+        "/efbx/gsx/v2/self-manoeuvring-departure" => {
+            gsx::api::gsx_self_manoeuvring_departure(State(state), method).await
+        }
+        "/gsx/setpax" => gsx::api::gsx_set_pax(State(state), method, request).await,
         "/aircraft/installed" => {
             installed_aircraft::installed(State(state), method, request.uri().query(), false).await
         }
@@ -813,6 +884,18 @@ struct AppState {
     session_service: Arc<std::sync::RwLock<Option<Arc<AccountSessionService>>>>,
     /// The client of the GraphQL service of the Fenix aircraft.
     fenix: Option<Arc<fenix::FenixClient>>,
+    /// The session with GSX.
+    gsx: Arc<gsx::GsxService>,
+    /// The job of the refuelling that GSX runs.
+    gsx_fuel_job: Arc<gsx::FuelJobStore>,
+    /// The watch of the operation of GSX when it stalls.
+    gsx_timeout_health: Arc<gsx::TimeoutHealth>,
+    /// The gate that owns the restart of Couatl.
+    gsx_restart_gate: Arc<tokio::sync::Mutex<()>>,
+    /// The state of the turnaround of the aircraft.
+    gsx_turnaround: Arc<gsx::Turnaround>,
+    /// Whether the fuel of the aircraft runs in the background.
+    fueling_active: Arc<AtomicBool>,
     /// The doors that a command is still operating.
     busy_doors: Arc<std::sync::Mutex<std::collections::HashSet<i64>>>,
     /// The external equipment that a request is still releasing.
@@ -929,6 +1012,69 @@ impl AppState {
     /// The operations on the aircraft that the fuel and payload routes use.
     fn aircraft_ops(&self) -> Option<Arc<dyn aircraft_ops::AircraftOps>> {
         self.aircraft_ops.get()
+    }
+
+    /// The session with GSX.
+    fn gsx(&self) -> Arc<gsx::GsxService> {
+        Arc::clone(&self.gsx)
+    }
+
+    /// The job of the refuelling that GSX runs.
+    ///
+    /// The original keeps the job of the refuelling in a static field.
+    fn gsx_fuel_job(&self) -> Arc<gsx::FuelJobStore> {
+        Arc::clone(&self.gsx_fuel_job)
+    }
+
+    /// The watch of the operation of GSX when it stalls.
+    ///
+    /// The original keeps the watch in a static field.
+    fn gsx_timeout_health(&self) -> Arc<gsx::TimeoutHealth> {
+        Arc::clone(&self.gsx_timeout_health)
+    }
+
+    /// The gate that owns the restart of Couatl.
+    ///
+    /// The original refuses a second restart while the first one runs.
+    fn gsx_restart_gate(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.gsx_restart_gate)
+    }
+
+    /// The state of the turnaround of the aircraft.
+    ///
+    /// The original keeps the state of the turnaround in a static field.
+    fn gsx_turnaround(&self) -> Arc<gsx::Turnaround> {
+        Arc::clone(&self.gsx_turnaround)
+    }
+
+    /// The answer of the routes of the departure of GSX.
+    ///
+    /// The original names the state of the turnaround `status`.
+    fn turnaround_payload(&self) -> serde_json::Value {
+        let sim = self.sim_state.snapshot();
+        let job_active = self
+            .gsx_fuel_job()
+            .job()
+            .map(|job| job.active)
+            .unwrap_or(false);
+        self.gsx_turnaround()
+            .payload(sim.connected, sim.location.on_ground, job_active)
+    }
+
+    /// The path of the settings document of the original.
+    ///
+    /// The original reads the preference of the operator for the stall of GSX
+    /// from this document.
+    fn settings_path(&self) -> Option<std::path::PathBuf> {
+        self.app_data.settings_path()
+    }
+
+    /// Whether the fuel of the aircraft runs in the background.
+    ///
+    /// The original remembers that the fuel of the aircraft runs, so that the
+    /// route of GSX refuses an order that would fight with it.
+    fn fueling_active(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.fueling_active)
     }
 
     /// The catalogue of the aircraft profiles.

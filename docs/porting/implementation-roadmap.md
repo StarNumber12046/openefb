@@ -4,6 +4,9 @@ Ordered by risk and dependency, not by feature polish. The unchanged efbX
 frontend remains the primary UI; feature work ports the connector behavior
 behind it.
 
+The target interfaces, invariants, and acceptance gates for the connector
+are defined in the [backend specification](backend-spec.md).
+
 ## Phase 1 — shell and server foundation
 
 - [x] Rust workspace with `core`, `server`, and `shell` crates.
@@ -53,7 +56,7 @@ behind it.
 
 - [x] Fuel and payload routes.
 - [x] Door and ground-equipment routes.
-- [ ] GSX command orchestration.
+- [x] GSX command orchestration.
 - [ ] Aircraft-specific adapters: PMDG, Fenix, FlyByWire, IniBuilds, iFly,
       TFDi, BlueBird, FS Labs.
 

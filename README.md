@@ -16,8 +16,9 @@ model.
   mutex behavior,
 - `crates/openefb-server` — Axum connector on TCP port `35810`, health/status
   endpoints, safe static-file delivery with the original MIME/cache/range
-  behavior, AES-CBC/PKCS7 encrypted `app.bin` archive delivery, and the
-  original frontend bootstrap/API-access policy,
+  behavior, AES-CBC/PKCS7 encrypted `app.bin` archive delivery, the original
+  frontend bootstrap/API-access policy, shared persistence and account
+  sessions, simulator/aircraft operations, and in-progress GSX orchestration,
 - `crates/openefb-shell` — GPUI desktop shell with a persistent WebView2 child,
   original browser arguments, the `efbX-WebView` user-agent marker, resize
   handling, and explicit disposal before the parent HWND is destroyed.
@@ -41,11 +42,12 @@ The connector listens on all interfaces at TCP port `35810`. The desktop
 WebView uses `http://localhost:35810` so the frontend and API remain
 same-origin. Set `OPENEFB_FRONTEND_ROOT` to override frontend discovery; the
 shell otherwise checks its sibling `efbFiles` directory and then the installed
-`%ProgramFiles%\efbX\efbFiles` tree. Current endpoints are:
-
-- `GET /openefb/health`
-- `GET /openefb/status`
-- `GET /` and the frontend's disk-backed and encrypted static paths
+`%ProgramFiles%\efbX\efbFiles` tree. The implemented endpoint families cover
+health/status, frontend delivery, account and settings persistence, airports
+and navigation, simulator status, installed aircraft, fuel, payload, doors,
+ground equipment, and the in-progress GSX routes. The compatibility baseline
+and backend target are documented in the
+[backend specification](docs/porting/backend-spec.md).
 
 ## Documentation
 
@@ -62,6 +64,8 @@ shell otherwise checks its sibling `efbFiles` directory and then the installed
 - [The account bootstrap routes](docs/reverse-engineering/account-bootstrap-routes.md)
 - [The fuel and payload routes](docs/reverse-engineering/fuel-and-payload-routes.md)
 - [The door and ground-equipment routes](docs/reverse-engineering/door-and-ground-equipment-routes.md)
+- [The GSX Remote API v2](docs/reverse-engineering/gsx-remote-api.md)
+- [Backend specification](docs/porting/backend-spec.md)
 - [Rust monorepo architecture](docs/porting/monorepo-architecture.md)
 - [Implementation roadmap](docs/porting/implementation-roadmap.md)
 - [Porting progress chart](docs/porting/progress-chart.html) — checklist completion

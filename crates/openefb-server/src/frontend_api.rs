@@ -51,7 +51,7 @@ impl AppDataPaths {
         self.root.read().ok().and_then(|root| root.clone())
     }
 
-    fn settings_path(&self) -> Option<PathBuf> {
+    pub(crate) fn settings_path(&self) -> Option<PathBuf> {
         self.root().map(|root| root.join("Settings.json"))
     }
 

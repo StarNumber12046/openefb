@@ -11,6 +11,7 @@ axum.workspace = true
 base64.workspace = true
 cbc.workspace = true
 cipher.workspace = true
+futures-util.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 iana-time-zone.workspace = true
@@ -22,6 +23,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+tokio-tungstenite.workspace = true
 tracing.workspace = true
 url.workspace = true
 zip.workspace = true
@@ -32,4 +34,6 @@ windows = { workspace = true, features = ["Win32_NetworkManagement_IpHelper", "W
 
 [dev-dependencies]
 aes-gcm.workspace = true
+futures-util.workspace = true
 openefb-appbin.path = "../openefb-appbin"
+tokio-tungstenite.workspace = true

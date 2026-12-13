@@ -1284,14 +1284,14 @@ fn reports_an_unknown_post_endpoint_like_the_original() {
     // separately, so it never looks like an unknown endpoint.
     let unported = http_post(
         server.local_addr,
-        "/efbx/gsx/fuel/order",
+        "/efbx/analytics/app-active",
         &[("X-EFBX-Access", &token)],
         b"{}",
     );
     assert_eq!(unported.status, 501);
     assert_eq!(
         unported.body,
-        br#"{"success":false,"error":"not_implemented","path":"/efbx/gsx/fuel/order"}"#
+        br#"{"success":false,"error":"not_implemented","path":"/efbx/analytics/app-active"}"#
     );
 
     server.shutdown();

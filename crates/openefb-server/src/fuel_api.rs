@@ -56,7 +56,7 @@ pub(crate) async fn fuel_set(
     // The original requires a supported aircraft before it reads the body.
     let routes = aircraft_routes(&state);
     if !routes.supported {
-        return fuel_failure(UNSUPPORTED_AIRCRAFT);
+        return fuel_failure(UNSUPPORTED_AIRCRAFT).into_response();
     }
 
     let body = match read_body(request, MAX_BODY_BYTES).await {
@@ -108,41 +108,90 @@ pub(crate) async fn fuel_set(
         }
     }
 
-    let requested_total_kg = read_fuel_amount(&payload);
+    match apply_fuel_order(&state, &payload).await {
+        Ok(document) => json_response(document),
+        Err(failure) => error_response(failure.status, failure.body),
+    }
+}
+
+/// The failure of an order of the fuel.
+pub(crate) struct FuelFailure {
+    /// The status of the answer.
+    pub status: StatusCode,
+    /// The body of the answer.
+    pub body: Value,
+}
+
+impl FuelFailure {
+    /// Turns the failure into the answer of the connector.
+    pub(crate) fn into_response(self) -> Response {
+        error_response(self.status, self.body)
+    }
+}
+
+/// Fills the tanks of the aircraft.
+///
+/// The original answers the route of the fuel with the work that it does, and
+/// the worker of the order of GSX asks the same route for the fuel of the
+/// aircraft. The port keeps the work in one place, so that both use it.
+pub(crate) async fn apply_fuel_order(
+    state: &AppState,
+    payload: &Value,
+) -> Result<Value, FuelFailure> {
+    let routes = aircraft_routes(state);
+    if !routes.supported {
+        return Err(fuel_failure(UNSUPPORTED_AIRCRAFT));
+    }
+
+    let requested_total_kg = read_fuel_amount(payload);
     if !requested_total_kg.is_finite() || requested_total_kg < 0.0 {
-        return error_response(
+        return Err(failure_value(
             StatusCode::BAD_REQUEST,
             json!({
                 "success": false,
                 "error": "missing_or_invalid_fuel",
                 "detail": "Send totalKg with a value of 0 or greater.",
             }),
-        );
+        ));
     }
     let requested_total_kg = round_to_even(requested_total_kg, 1);
 
     // The original refuses a direct order that is not the order of the
-    // running GSX job. The GSX orchestration is not ported yet, so such an
-    // order is never the current one.
+    // running GSX job.
     let gsx_managed = payload
         .get("gsxManaged")
         .and_then(Value::as_bool)
         .or_else(|| payload.get("GsxManaged").and_then(Value::as_bool))
         .unwrap_or(false);
     if gsx_managed {
-        return fuel_failure("The GSX fuel order was cancelled or replaced.");
+        let job_id = payload
+            .get("gsxJobId")
+            .or_else(|| payload.get("GsxJobId"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let current = state
+            .gsx_fuel_job()
+            .job()
+            .map(|job| job.job_id)
+            .unwrap_or_default();
+        if job_id.is_empty() || job_id != current {
+            return Err(fuel_failure(
+                "The GSX fuel order was cancelled or replaced.",
+            ));
+        }
     }
 
     let Some(ops) = state.aircraft_ops() else {
-        return fuel_failure("SimConnect is not connected.");
+        return Err(fuel_failure("SimConnect is not connected."));
     };
 
-    let delivery = resolve_fuel_delivery_selection(&payload);
+    let delivery = resolve_fuel_delivery_selection(payload);
     let current_fuel_kg = current_total_fuel_kg(&*ops);
     let aircraft_title = ops.aircraft_title();
 
     if fuel_already_at_target(current_fuel_kg, requested_total_kg) {
-        return json_response(json!({
+        return Ok(json!({
             "success": true,
             "aircraftTitle": aircraft_title,
             "strategy": "already_at_target",
@@ -155,9 +204,9 @@ pub(crate) async fn fuel_set(
     match routes.fuel_route {
         "generic_msfs_tanks" | "ifly_737max" => {}
         other => {
-            return fuel_failure(&format!(
+            return Err(fuel_failure(&format!(
                 "The fuel adapter of the route '{other}' is not available yet."
-            ));
+            )));
         }
     }
 
@@ -168,11 +217,11 @@ pub(crate) async fn fuel_set(
         build_distributed_tanks_data(applied_total_kg, delivery.duration_seconds, &tanks);
     let target_fuel_kg = capacity_clamped_total_kg(&tanks_data, &tanks);
 
-    if let Err(detail) = apply_fuel(&ops, &tanks_data, &tanks).await {
-        return fuel_failure(&detail);
+    if let Err(detail) = apply_fuel(&ops, &tanks_data, &tanks, state.fueling_active()).await {
+        return Err(fuel_failure(&detail));
     }
 
-    json_response(json!({
+    Ok(json!({
         "success": true,
         "aircraftTitle": aircraft_title,
         "strategy": if routes.fuel_route == "ifly_737max" {
@@ -502,6 +551,7 @@ async fn apply_fuel(
     ops: &Arc<dyn AircraftOps>,
     tanks_data: &TanksData,
     tanks: &[FuelTankStatus],
+    fueling_active: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), String> {
     let target = tanks_data
         .levels
@@ -536,6 +586,9 @@ async fn apply_fuel(
         .collect::<Vec<_>>();
     let duration = tanks_data.duration_seconds;
     let ops = Arc::clone(ops);
+    // The original remembers that the fuel of the aircraft runs, so that the
+    // route of GSX refuses an order that would fight with it.
+    fueling_active.store(true, std::sync::atomic::Ordering::Release);
     tokio::spawn(async move {
         let mut current = start
             .iter()
@@ -563,6 +616,7 @@ async fn apply_fuel(
             .map(|uplift| uplift.max(0.0))
             .sum::<f64>();
         if total_to_add <= 0.0 {
+            fueling_active.store(false, std::sync::atomic::Ordering::Release);
             return;
         }
 
@@ -594,6 +648,7 @@ async fn apply_fuel(
                 for (tank, _) in &active {
                     let level = level_of(&current, tank) + per_tank_per_second;
                     if ops.set_fuel_tank_level_kg(tank, level).await.is_err() {
+                        fueling_active.store(false, std::sync::atomic::Ordering::Release);
                         return;
                     }
                     current.insert(tank.clone(), level);
@@ -601,6 +656,8 @@ async fn apply_fuel(
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
+
+        fueling_active.store(false, std::sync::atomic::Ordering::Release);
     });
     Ok(())
 }
@@ -647,14 +704,20 @@ fn succeeded(result: &Result<Value, String>) -> bool {
 }
 
 /// The answer of the connector when the fuel order failed.
-fn fuel_failure(detail: &str) -> Response {
-    let mut response = json_response(json!({
-        "success": false,
-        "error": "fuel_orchestrator_failed",
-        "detail": detail,
-    }));
-    *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-    response
+fn fuel_failure(detail: &str) -> FuelFailure {
+    failure_value(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        json!({
+            "success": false,
+            "error": "fuel_orchestrator_failed",
+            "detail": detail,
+        }),
+    )
+}
+
+/// The failure of an order with another answer of the connector.
+fn failure_value(status: StatusCode, body: Value) -> FuelFailure {
+    FuelFailure { status, body }
 }
 
 /// The answer of the connector when the loading check failed.

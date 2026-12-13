@@ -14,6 +14,24 @@ const DEFAULT_REMOTE_SERVER_PORT: i64 = 8744;
 /// The names of the running processes.
 #[cfg(windows)]
 pub(crate) fn process_names() -> Vec<String> {
+    process_entries()
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect()
+}
+
+/// A running process.
+#[derive(Debug, Clone)]
+pub(crate) struct ProcessEntry {
+    /// The name of the process without its extension.
+    pub name: String,
+    /// The number of the process.
+    pub pid: u32,
+}
+
+/// The running processes with their numbers.
+#[cfg(windows)]
+pub(crate) fn process_entries() -> Vec<ProcessEntry> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -24,7 +42,7 @@ pub(crate) fn process_names() -> Vec<String> {
         return Vec::new();
     };
 
-    let mut names = Vec::new();
+    let mut entries = Vec::new();
     let mut entry = PROCESSENTRY32W {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
@@ -33,7 +51,10 @@ pub(crate) fn process_names() -> Vec<String> {
     unsafe {
         if Process32FirstW(snapshot, &mut entry).is_ok() {
             loop {
-                names.push(window_process_name(&entry.szExeFile));
+                entries.push(ProcessEntry {
+                    name: window_process_name(&entry.szExeFile),
+                    pid: entry.th32ProcessID,
+                });
                 if Process32NextW(snapshot, &mut entry).is_err() {
                     break;
                 }
@@ -42,7 +63,13 @@ pub(crate) fn process_names() -> Vec<String> {
         let _ = CloseHandle(snapshot);
     }
 
-    names
+    entries
+}
+
+/// The running processes with their numbers.
+#[cfg(not(windows))]
+pub(crate) fn process_entries() -> Vec<ProcessEntry> {
+    Vec::new()
 }
 
 /// The name of a process without its extension.
@@ -227,6 +254,12 @@ pub(crate) struct CouatlAddonsSnapshot {
     pub exists: bool,
     /// Whether the verbosity of the menu is two.
     pub ui_verbosity_is_2: bool,
+    /// The raw text of the verbosity of the menu.
+    pub ui_verbosity_raw: String,
+    /// The verbosity of the menu.
+    pub ui_verbosity: Option<i64>,
+    /// The message of the last failure.
+    pub error: String,
     /// The port of the remote server.
     pub remote_server_port: i64,
     /// Whether the file names a remote server port.
@@ -238,6 +271,9 @@ impl Default for CouatlAddonsSnapshot {
         Self {
             exists: false,
             ui_verbosity_is_2: false,
+            ui_verbosity_raw: String::new(),
+            ui_verbosity: None,
+            error: String::new(),
             remote_server_port: DEFAULT_REMOTE_SERVER_PORT,
             remote_server_port_found: false,
         }
@@ -309,8 +345,13 @@ fn parse_couatl_addons(content: &str, snapshot: &mut CouatlAddonsSnapshot) {
         }
 
         if key.eq_ignore_ascii_case("ui_verbosity") {
+            snapshot.ui_verbosity_raw = value.clone();
             if let Ok(parsed) = value.parse::<i64>() {
+                snapshot.ui_verbosity = Some(parsed);
                 snapshot.ui_verbosity_is_2 = parsed == 2;
+            } else {
+                snapshot.error =
+                    format!("ui_verbosity in CouatlAddons.ini is not a number: '{value}'");
             }
         }
         if key.eq_ignore_ascii_case("remote_server_port") {

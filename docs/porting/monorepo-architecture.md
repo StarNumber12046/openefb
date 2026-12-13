@@ -36,8 +36,7 @@ can be added without forcing the server or UI layers to depend on one another.
 Owns the local service surface. It is the Rust replacement for the original
 `HttpListener` connector and currently provides:
 
-- `/openefb/health` — process health/version,
-- `/openefb/status` — connector metadata,
+- `/openefb/health` and `/openefb/status` for process diagnostics,
 - a disk-backed frontend tree with safe path containment, original MIME and
   cache policies, single byte ranges, `416` handling, and `HEAD` support,
 - encrypted per-application `app.bin` archives with AES-CBC/PKCS7 decoding,
@@ -45,20 +44,29 @@ Owns the local service surface. It is the Rust replacement for the original
   expiry,
 - the original same-origin HTML bootstrap, HMAC application tokens, resource
   cookie, 251-route caller policy, and API denial contract,
-- a mutable installed-app catalogue that controls which disk-backed HTML
-  documents receive an application-scoped token.
+- account restore and refresh, device identity, VATSIM OAuth, and the
+  authenticated application catalogue,
+- the shared settings, simulator-data, private-store, airport, and navigation
+  lifecycles,
+- simulator telemetry and recovery, installed-aircraft discovery,
+  aircraft-profile loading, fuel, payload, door, and ground-equipment routes,
+- the in-progress GSX command, state, refueling, timeout, and restart
+  orchestration.
 
 The frontend root is injected through `ServerConfig`, so the server does not
 depend on a particular installation location. The desktop shell discovers the
 installed `efbFiles` directory and passes it to the server.
 
 The compatibility target is the 251-route `/efbx/...` contract documented in
-the reverse-engineering route inventory. The server now enforces that route
-and caller policy and injects the frontend bootstrap, but the feature route
-handlers and event streams remain to be implemented while keeping the frontend
-and API same-origin. The archive key and installed-app catalogue are accepted
-through mutable server session boundaries so authentication can rotate them
-without restarting the listener.
+the reverse-engineering route inventory. The route and caller policy is
+already enforced. Feature route families are implemented in dependency order,
+while the frontend and API remain same-origin. The archive key and installed
+app catalogue are accepted through mutable server session boundaries so
+authentication can rotate them without restarting the listener.
+
+The backend's target interfaces, state ownership, security rules, and
+implementation order are specified in
+[`backend-spec.md`](backend-spec.md).
 
 ### `openefb-shell`
 
@@ -77,14 +85,18 @@ The WebView adapter is deliberately isolated from the connector and simulator
 code. If GPUI later proves unsuitable on Windows, an egui, Slint, or native
 Win32 host can replace this adapter without changing the HTTP/API contract.
 
-## Deliberate non-goals for this first slice
+## Porting constraints
 
-- No replacement of the original web UI with native GPUI modules.
-- No SimConnect integration yet.
-- No aircraft profiles yet.
-- No feature API route handlers yet.
-- No authentication/update flow yet.
+- The original web UI remains the primary interface; there is no replacement
+  of it with native GPUI modules.
+- Proprietary frontend payloads remain external to the repository.
+- The `/efbx/...` interface remains a compatibility contract rather than a
+  newly designed local API.
+- Simulator, aircraft, GSX, and account behavior stays behind explicit
+  module interfaces instead of being folded into the UI process.
+- Elevation and installer work stay in a separate update coordinator so that
+  the request-handling backend does not execute privileged installers.
 
-These are intentionally deferred until the shell/server seam is stable, so
-simulator and aircraft behavior can be added behind clear seams rather than
-being folded into the UI process early.
+The detailed backend target is maintained in
+[`backend-spec.md`](backend-spec.md), and delivery order is maintained in
+[`implementation-roadmap.md`](implementation-roadmap.md).

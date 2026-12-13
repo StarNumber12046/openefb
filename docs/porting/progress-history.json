@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-13T13:14:13+01:00",
+  "generated_at": "2026-12-13T18:03:12+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -688,10 +688,10 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-13T13:14:13+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "20c17ba24f8a1672bd568186fff3510d154255ac",
+      "short": "20c17ba",
+      "date": "2026-12-13T13:14:36+01:00",
+      "subject": "Port the door and ground-equipment routes of the connector",
       "done": 33,
       "total": 44,
       "percent": 75.0,
@@ -710,6 +710,44 @@
         },
         "Phase 4 — aircraft and GSX integration": {
           "done": 2,
+          "total": 4
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 2,
+          "total": 5
+        },
+        "Phase 6 — feature parity": {
+          "done": 0,
+          "total": 6
+        }
+      },
+      "changed": true,
+      "delta_done": 1,
+      "delta_total": 0
+    },
+    {
+      "commit": "working-tree",
+      "short": "working tree",
+      "date": "2026-12-13T18:03:12+01:00",
+      "subject": "Uncommitted roadmap changes",
+      "done": 34,
+      "total": 44,
+      "percent": 77.3,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 15,
+          "total": 15
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 3,
           "total": 4
         },
         "Phase 5 — account and lifecycle": {
