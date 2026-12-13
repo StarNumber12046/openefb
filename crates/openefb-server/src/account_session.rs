@@ -104,6 +104,76 @@ pub enum SessionError {
     Http(String),
 }
 
+/// The failure of the version check of the efbX backend.
+///
+/// The original mirrors the status of the backend and publishes the body of
+/// the answer in `/efbx/version`, so the port keeps both.
+#[derive(Debug, Clone)]
+pub struct VersionCheckFailure {
+    /// The status of the answer of the backend, when it answered.
+    pub status: Option<reqwest::StatusCode>,
+    /// The body of the answer of the backend, when it answered.
+    pub body: String,
+    /// The message of the transport failure.
+    pub message: Option<String>,
+}
+
+impl VersionCheckFailure {
+    /// A failure of the transport to the backend.
+    fn transport(message: String) -> Self {
+        Self {
+            status: None,
+            body: String::new(),
+            message: Some(message),
+        }
+    }
+
+    /// The failure as the failure of a session.
+    ///
+    /// The original treats a rejected token as a missing sign-in and every
+    /// other failure as an unavailable authentication.
+    pub fn session_error(&self) -> SessionError {
+        match self.status {
+            Some(reqwest::StatusCode::UNAUTHORIZED) | Some(reqwest::StatusCode::FORBIDDEN) => {
+                SessionError::SignInRequired
+            }
+            _ => SessionError::AuthenticationUnavailable,
+        }
+    }
+}
+
+impl fmt::Display for VersionCheckFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.message, self.status) {
+            (Some(message), _) => formatter.write_str(message),
+            (None, Some(status)) => write!(formatter, "the backend answered with {status}"),
+            (None, None) => formatter.write_str("the backend could not be reached"),
+        }
+    }
+}
+
+impl SessionError {
+    /// The reason the original connector reports when the session is not
+    /// available.
+    ///
+    /// The original keeps the reason in `Program.AuthenticationFailure` and
+    /// publishes it in `/efbx/auth/session`.
+    pub fn failure_reason(&self) -> &'static str {
+        match self {
+            SessionError::SignInRequired => "sign_in_required",
+            SessionError::AuthenticationUnavailable => "authentication_unavailable",
+            SessionError::DeviceMismatch => "device_mismatch",
+            SessionError::LocalStorageUnavailable => "local_user_storage_unavailable",
+            SessionError::InvalidResponse(_) => "authentication_unavailable",
+            SessionError::Io(error) => match error.kind() {
+                std::io::ErrorKind::NotFound => "sign_in_required",
+                _ => "authentication_unavailable",
+            },
+            SessionError::Http(_) => "authentication_unavailable",
+        }
+    }
+}
+
 impl fmt::Display for SessionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -198,6 +268,21 @@ impl AccountSessionService {
         self.user_group.load(Ordering::Acquire)
     }
 
+    /// The application stream of the account.
+    ///
+    /// The original names the stream when it downloads the startup page of
+    /// the account. The port serves the installed page and names the stream
+    /// that the account is entitled to.
+    pub fn app_stream(&self) -> Option<String> {
+        match self.user_group() {
+            0 => Some("public".to_owned()),
+            1 => Some("beta".to_owned()),
+            2 => Some("alpha".to_owned()),
+            3 => Some("dev".to_owned()),
+            _ => None,
+        }
+    }
+
     /// Restores the account session from the original `Settings.json`.
     ///
     /// The stored access token is validated first. When it is rejected, the
@@ -269,29 +354,10 @@ impl AccountSessionService {
         &self,
         session: &AuthenticatedSession,
     ) -> Result<String, SessionError> {
-        let response = self
-            .client
-            .post(&self.config.app_stream_url)
-            .query(&[("macEnt", session.device_identity.as_str())])
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body("{}")
-            .bearer_auth(session.access_token.as_str())
-            .send()
+        let body = self
+            .version_check(session, None)
             .await
-            .map_err(|error| SessionError::Http(error.to_string()))?;
-
-        let status = response.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-            return Err(SessionError::SignInRequired);
-        }
-        if !status.is_success() {
-            return Err(SessionError::AuthenticationUnavailable);
-        }
-
-        let body = response
-            .text()
-            .await
-            .map_err(|error| SessionError::Http(error.to_string()))?;
+            .map_err(|failure| failure.session_error())?;
         let payload: Value = serde_json::from_str(&body)
             .map_err(|_| SessionError::InvalidResponse("invalid_app_stream_json"))?;
 
@@ -320,6 +386,62 @@ impl AccountSessionService {
             3 => Ok("dev".to_owned()),
             _ => Err(SessionError::InvalidResponse("invalid_app_stream")),
         }
+    }
+
+    /// Reads the version document of the efbX backend.
+    ///
+    /// The original asks the backend for the version of the account and
+    /// publishes the answer in `/efbx/version`. The installed version is
+    /// only part of the request when the caller knows it. The answer is
+    /// returned unchanged so that the caller can publish a document that
+    /// the backend did not write.
+    pub async fn version_check(
+        &self,
+        session: &AuthenticatedSession,
+        current_version: Option<&str>,
+    ) -> Result<String, VersionCheckFailure> {
+        let mut body = serde_json::Map::new();
+        if let Some(version) = current_version {
+            body.insert(
+                "currentVersion".to_owned(),
+                Value::String(version.to_owned()),
+            );
+            body.insert(
+                "macEnt".to_owned(),
+                Value::String(session.device_identity.clone()),
+            );
+        }
+        let body = if body.is_empty() {
+            "{}".to_owned()
+        } else {
+            serde_json::to_string(&Value::Object(body)).unwrap_or_else(|_| "{}".to_owned())
+        };
+
+        let response = self
+            .client
+            .post(&self.config.app_stream_url)
+            .query(&[("macEnt", session.device_identity.as_str())])
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .bearer_auth(session.access_token.as_str())
+            .send()
+            .await
+            .map_err(|error| VersionCheckFailure::transport(error.to_string()))?;
+
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|error| VersionCheckFailure::transport(error.to_string()))?;
+        if !status.is_success() {
+            return Err(VersionCheckFailure {
+                status: Some(status),
+                body,
+                message: None,
+            });
+        }
+
+        Ok(body)
     }
 
     async fn validate(
@@ -716,10 +838,29 @@ fn parse_catalogue(body: &str) -> Result<Vec<AppCatalogueEntry>, SessionError> {
         entries.push(AppCatalogueEntry {
             id: id.clone(),
             folder_name: folder_name.to_owned(),
+            app_name: app_property(app, "AppName"),
+            app_img: app_property(app, "AppImg"),
+            app_hash: app_property(app, "AppHash"),
+            app_description: app_property(app, "AppDescription"),
+            auto_open: app_property(app, "AutoOpen"),
         });
     }
 
     Ok(entries)
+}
+
+/// Reads one property of an application of the catalogue.
+///
+/// The original stores the catalogue in a dictionary of `AppItem`, so the
+/// backend names the properties of the applications without regard to case.
+fn app_property(app: &Map<String, Value>, name: &str) -> Option<String> {
+    app.iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .and_then(|(_, value)| match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        })
 }
 
 fn local_time_zone() -> String {

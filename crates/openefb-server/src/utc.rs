@@ -49,9 +49,22 @@ pub(crate) fn civil_from_seconds(seconds: i64) -> (i64, u32, u32, u32, u32, u32)
     (year, month, day, hour, minute, second)
 }
 
+/// Turns a calendar date into the number of days since the Unix epoch.
+///
+/// The inverse of [`civil_from_seconds`] for the date part.
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let month_prime = if month > 2 { month - 3 } else { month + 9 } as i64;
+    let day_of_year = (153 * month_prime + 2) / 5 + day as i64 - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{civil_from_seconds, format_utc};
+    use super::{civil_from_seconds, days_from_civil, format_utc};
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
@@ -82,6 +95,16 @@ mod tests {
         assert_eq!(
             civil_from_seconds(1_700_000_000),
             (2023, 11, 14, 22, 13, 20)
+        );
+    }
+
+    #[test]
+    fn counts_the_days_since_the_epoch() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2025, 1, 23), 20_111);
+        assert_eq!(
+            civil_from_seconds(days_from_civil(2026, 12, 13) * 86_400),
+            (2026, 12, 13, 0, 0, 0)
         );
     }
 }

@@ -13,6 +13,8 @@ use tokio::sync::oneshot;
 use tracing::{error, info};
 
 mod account_session;
+mod airports;
+mod airports_api;
 mod app_archive;
 mod app_catalogue;
 mod connector_api;
@@ -21,9 +23,11 @@ mod device_identity;
 mod endpoint_policy;
 mod frontend_api;
 mod installed_aircraft;
+mod installed_version;
 mod nav_api;
 mod nav_pack;
 mod oauth;
+mod session_api;
 mod settings_file;
 mod sim_api;
 mod sim_bridge;
@@ -32,16 +36,21 @@ mod sim_probe;
 mod sim_state;
 mod static_files;
 mod utc;
+mod verified_session;
+mod version_api;
 
 pub use account_session::{
     default_app_data_root, AccountSessionConfig, AccountSessionService, AuthenticatedSession,
     SessionError,
 };
+pub use airports::{AirportCache, AirportLookupItem};
 pub use app_archive::ArchiveKeyError;
 pub use app_catalogue::AppCatalogueEntry;
 pub use connector_api::ApiAccountError;
+pub use installed_version::installed_efbx_version;
 pub use oauth::OAuthConfig;
 pub use sim_state::{AccountStatus, Location, PayloadStation, SimState};
+pub use verified_session::VerifiedSession;
 
 pub const CONNECTOR_PORT: u16 = 35810;
 pub const CONNECTOR_LOOPBACK_ORIGIN: &str = "http://127.0.0.1:35810";
@@ -80,6 +89,13 @@ pub struct ServerHandle {
     simulator: Option<sim_bridge::SimulatorHandle>,
     simulator_lifecycle: Arc<openefb_simconnect::lifecycle::Lifecycle>,
     installed_aircraft: Arc<installed_aircraft::InstalledAircraftStore>,
+    verified_session: Arc<verified_session::VerifiedSessionStore>,
+    airports: Arc<airports::AirportStore>,
+    airport_cache: Arc<std::sync::RwLock<Option<airports::AirportCache>>>,
+    loaded_shell_stream: Arc<std::sync::RwLock<Option<String>>>,
+    installed_version: Arc<std::sync::RwLock<Option<String>>>,
+    session: Arc<std::sync::RwLock<Option<AuthenticatedSession>>>,
+    session_service: Arc<std::sync::RwLock<Option<Arc<AccountSessionService>>>>,
 }
 
 impl ServerHandle {
@@ -116,7 +132,45 @@ impl ServerHandle {
             status.is_premium = session.premium;
             status.is_founder = session.founder;
         }
+        // The original publishes the verified session in
+        // `/efbx/auth/session`.
+        self.set_verified_session(session);
+        if let Ok(mut stored) = self.session.write() {
+            *stored = Some(session.clone());
+        }
         Ok(())
+    }
+
+    /// Publishes the verified account session.
+    ///
+    /// The original keeps the session in a static dictionary and answers
+    /// `/efbx/auth/session` with it.
+    pub fn set_verified_session(&self, session: &AuthenticatedSession) {
+        self.verified_session
+            .set_valid(verified_session::VerifiedSession {
+                user_id: session.user_id.trim().to_owned(),
+                username: session.username.trim().to_owned(),
+                email: session.email.trim().to_owned(),
+                first_name: session.first_name.trim().to_owned(),
+                last_name: session.last_name.trim().to_owned(),
+            });
+    }
+
+    /// Records that no account is signed in.
+    ///
+    /// The original reports the reason in `/efbx/auth/session`.
+    pub fn set_session_failure(&self, reason: &str) {
+        self.verified_session.set_failure(reason);
+    }
+
+    /// Selects the service that restores and refreshes the account session.
+    ///
+    /// The original refreshes the application catalogue from the backend
+    /// when the frontend asks for it.
+    pub fn set_session_service(&self, service: Arc<AccountSessionService>) {
+        if let Ok(mut configured) = self.session_service.write() {
+            *configured = Some(service);
+        }
     }
 
     /// Publishes the latest snapshot of the simulator.
@@ -246,6 +300,94 @@ impl ServerHandle {
         self.installed_aircraft.set_settings_path(settings_path);
     }
 
+    /// Selects the cache of the airport dataset.
+    ///
+    /// The original keeps the dataset and the AIRAC state below
+    /// `%APPDATA%\efbX\cache`.
+    pub fn set_airport_cache(&self, cache: AirportCache) {
+        if let Ok(mut configured) = self.airport_cache.write() {
+            *configured = Some(cache);
+        }
+    }
+
+    /// Publishes the airport lookup table.
+    ///
+    /// The original builds the table from the cached dataset and publishes
+    /// it in `/efbx/airports`. The seam exists for the tests and for ports
+    /// that manage the dataset themselves.
+    pub fn set_airport_lookup(&self, items: Vec<AirportLookupItem>) {
+        self.airports.publish(items);
+    }
+
+    /// Names the stream that the loaded shell was built for.
+    ///
+    /// The original downloads the startup page of the account and names the
+    /// stream it used. The port serves the installed page and names the
+    /// stream that the account is entitled to.
+    pub fn set_loaded_shell_stream(&self, stream: Option<&str>) {
+        if let Ok(mut configured) = self.loaded_shell_stream.write() {
+            *configured = stream
+                .map(str::trim)
+                .filter(|stream| !stream.is_empty())
+                .map(str::to_owned);
+        }
+    }
+
+    /// Names the version of the installed efbX application.
+    ///
+    /// The original reports the version of its own executable in
+    /// `/efbx/version`, so the frontend can tell the pilot that the
+    /// installed shell is outdated.
+    pub fn set_installed_version(&self, version: Option<&str>) {
+        if let Ok(mut configured) = self.installed_version.write() {
+            *configured = version
+                .map(str::trim)
+                .filter(|version| !version.is_empty())
+                .map(str::to_owned);
+        }
+    }
+
+    /// Loads the airport lookup in the background.
+    ///
+    /// The original downloads the airport dataset when the cache is missing
+    /// or when it belongs to an older AIRAC cycle.
+    pub fn start_airport_load(&self) {
+        let Some(cache) = self
+            .airport_cache
+            .read()
+            .ok()
+            .and_then(|cache| cache.clone())
+        else {
+            return;
+        };
+
+        let store = Arc::clone(&self.airports);
+        std::thread::spawn(move || match load_airport_lookup(&cache) {
+            Ok(items) => {
+                info!(count = items.len(), "The airport lookup is ready");
+                store.publish(items);
+            }
+            Err(error) => {
+                error!(%error, "The airport lookup could not be loaded");
+            }
+        });
+    }
+
+    /// Waits until the airport lookup is ready.
+    ///
+    /// The original waits for the airport data before it shows the frontend,
+    /// because the frontend refuses to start without the airport list.
+    pub fn wait_for_airport_data(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if self.airports.snapshot().is_some() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        self.airports.snapshot().is_some()
+    }
+
     /// Selects the original `%APPDATA%\efbX` directory.
     ///
     /// The directory holds the shared settings file, the privacy consent and
@@ -368,6 +510,13 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let installed_aircraft = Arc::new(installed_aircraft::InstalledAircraftStore::new(
         settings_file_path(),
     ));
+    let verified_session = Arc::new(verified_session::VerifiedSessionStore::default());
+    let airports = Arc::new(airports::AirportStore::default());
+    let airport_cache = Arc::new(std::sync::RwLock::new(None));
+    let loaded_shell_stream = Arc::new(std::sync::RwLock::new(None));
+    let installed_version = Arc::new(std::sync::RwLock::new(None));
+    let session = Arc::new(std::sync::RwLock::new(None));
+    let session_service = Arc::new(std::sync::RwLock::new(None));
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -386,6 +535,12 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         nav_packs: Arc::clone(&nav_packs),
         simulator_control: Arc::clone(&simulator_control),
         installed_aircraft: Arc::clone(&installed_aircraft),
+        verified_session: Arc::clone(&verified_session),
+        airports: Arc::clone(&airports),
+        loaded_shell_stream: Arc::clone(&loaded_shell_stream),
+        installed_version: Arc::clone(&installed_version),
+        session: Arc::clone(&session),
+        session_service: Arc::clone(&session_service),
     };
     let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -427,6 +582,13 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         simulator: None,
         simulator_lifecycle,
         installed_aircraft,
+        verified_session,
+        airports,
+        airport_cache,
+        loaded_shell_stream,
+        installed_version,
+        session,
+        session_service,
     })
 }
 
@@ -468,8 +630,19 @@ async fn dispatch(
         "/oauth/login" => oauth::login(State(state)).await,
         "/oauth/callback" => oauth::callback(State(state), request.uri().clone()).await,
         "/oauth/close" => oauth::close().await,
+        "/efbx/auth/session" => session_api::verified_session(State(state), method).await,
+        "/efbx/airports" | "/efbx/airports/" => {
+            airports_api::airport_list(State(state), method).await
+        }
+        "/efbx/airports/nearest" => {
+            airports_api::nearest_airport(State(state), method, request.uri().query()).await
+        }
         "/efbx/settings/get" => frontend_api::settings_get(State(state), method).await,
         "/efbx/settings/store" => frontend_api::settings_store(State(state), method, request).await,
+        "/efbx/settings/apps" => frontend_api::app_catalogue(State(state), method).await,
+        "/efbx/settings/appids" => frontend_api::app_ids(State(state), method).await,
+        "/efbx/settings/user" => frontend_api::sync_user_apps(State(state), method, request).await,
+        "/efbx/version" => version_api::version(State(state), method).await,
         "/efbx/simdata/getdata" => frontend_api::sim_data_get(State(state), method).await,
         "/efbx/simdata/storedata" => {
             frontend_api::sim_data_store(State(state), method, request).await
@@ -526,6 +699,12 @@ struct AppState {
     nav_packs: Arc<nav_pack::NavPackStore>,
     simulator_control: Arc<std::sync::RwLock<Option<sim_bridge::SimulatorControl>>>,
     installed_aircraft: Arc<installed_aircraft::InstalledAircraftStore>,
+    verified_session: Arc<verified_session::VerifiedSessionStore>,
+    airports: Arc<airports::AirportStore>,
+    loaded_shell_stream: Arc<std::sync::RwLock<Option<String>>>,
+    installed_version: Arc<std::sync::RwLock<Option<String>>>,
+    session: Arc<std::sync::RwLock<Option<AuthenticatedSession>>>,
+    session_service: Arc<std::sync::RwLock<Option<Arc<AccountSessionService>>>>,
 }
 
 impl AppState {
@@ -534,12 +713,72 @@ impl AppState {
         self.session_authenticated.load(Ordering::Acquire)
     }
 
+    /// The verified account session.
+    fn verified_account_session(&self) -> Option<AuthenticatedSession> {
+        self.session.read().ok().and_then(|session| session.clone())
+    }
+
+    /// The service that restores and refreshes the account session.
+    fn account_session_service(&self) -> Option<Arc<AccountSessionService>> {
+        self.session_service
+            .read()
+            .ok()
+            .and_then(|service| service.clone())
+    }
+
+    /// Refreshes the application catalogue from the backend.
+    ///
+    /// The original refreshes the catalogue when the frontend asks the
+    /// connector to synchronise the applications of the account.
+    async fn refresh_app_catalogue(&self) -> Result<(), SessionError> {
+        let Some(service) = self.account_session_service() else {
+            return Err(SessionError::AuthenticationUnavailable);
+        };
+        let Some(session) = self.verified_account_session() else {
+            return Err(SessionError::SignInRequired);
+        };
+        let catalogue = service.load_catalogue(&session).await?;
+        self.app_catalogue.replace(&catalogue);
+        Ok(())
+    }
+
     /// The account facts that the simulator status reports.
     fn account_status(&self) -> sim_state::AccountStatus {
         self.account_status
             .read()
             .map(|status| *status)
             .unwrap_or_default()
+    }
+
+    /// Applies the user group that the version check reported.
+    fn set_user_group(&self, user_group: i64) {
+        if let Ok(mut configured) = self.account_status.write() {
+            configured.user_group = user_group;
+        }
+    }
+
+    /// The stream that the loaded shell was built for.
+    ///
+    /// The original names the stream when it downloads the startup page of
+    /// the account and publishes it in `/efbx/version`.
+    fn loaded_shell_stream(&self) -> Option<String> {
+        self.loaded_shell_stream
+            .read()
+            .ok()
+            .and_then(|stream| stream.clone())
+    }
+
+    /// The version of the installed efbX application.
+    ///
+    /// The original reports the version of its own executable. The port
+    /// serves the frontend of the installed application and reports the
+    /// version of that application.
+    fn installed_version(&self) -> String {
+        self.installed_version
+            .read()
+            .ok()
+            .and_then(|version| version.clone())
+            .unwrap_or_else(|| self.app_version.to_owned())
     }
 
     /// The shared control of the SimConnect session, if the connector runs.
@@ -561,6 +800,62 @@ async fn health() -> Json<serde_json::Value> {
         "status": "ok",
         "version": openefb_core::APP_VERSION,
     }))
+}
+
+/// Loads the airport lookup of the original connector.
+///
+/// The original reads the cached dataset when it belongs to the current
+/// AIRAC cycle and downloads it otherwise.
+fn load_airport_lookup(
+    cache: &airports::AirportCache,
+) -> Result<Vec<airports::AirportLookupItem>, String> {
+    let cycle = airports::current_airac_cycle(std::time::SystemTime::now());
+    let cached_cycle = airports::read_airac_cycle_state(&cache.cycle_state)
+        .as_ref()
+        .and_then(|state| state.get("airports"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+
+    if cached_cycle == cycle && cache.dataset.is_file() {
+        let bytes = std::fs::read(&cache.dataset).map_err(|error| error.to_string())?;
+        // The original reads the dataset as UTF-8 and replaces the malformed
+        // sequences instead of refusing the document.
+        let text = String::from_utf8_lossy(&bytes);
+        return Ok(airports::build_airport_lookup_from_csv(&text));
+    }
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let text = runtime.block_on(async {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(120))
+            .build()
+            .map_err(|error| error.to_string())?;
+        let response = client
+            .get(airports::AIRPORTS_DATA_URL)
+            .send()
+            .await
+            .map_err(|error| error.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "the airport dataset answered HTTP {}",
+                response.status().as_u16()
+            ));
+        }
+        response.text().await.map_err(|error| error.to_string())
+    })?;
+
+    if let Some(parent) = cache.dataset.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(&cache.dataset, text.as_bytes()).map_err(|error| error.to_string())?;
+    airports::record_airport_cycle(&cache.cycle_state, &cycle)
+        .map_err(|error| error.to_string())?;
+
+    Ok(airports::build_airport_lookup_from_csv(&text))
 }
 
 async fn status(State(state): State<AppState>) -> Json<serde_json::Value> {

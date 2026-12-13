@@ -59,8 +59,13 @@ shell otherwise checks its sibling `efbFiles` directory and then the installed
 - [Installed frontend application payloads](docs/reverse-engineering/frontend-app-payloads.md)
 - [Frontend session bootstrap](docs/reverse-engineering/frontend-session-bootstrap.md)
 - [Account session and VATSIM OAuth](docs/reverse-engineering/account-session-and-oauth.md)
+- [The account bootstrap routes](docs/reverse-engineering/account-bootstrap-routes.md)
 - [Rust monorepo architecture](docs/porting/monorepo-architecture.md)
 - [Implementation roadmap](docs/porting/implementation-roadmap.md)
+- [Porting progress chart](docs/porting/progress-chart.html) — checklist completion
+  over time, backfilled from git history. Regenerate it (and
+  `progress-history.json`) with
+  `python docs/porting/generate-progress.py` after roadmap changes.
 
 Generated decompilation and reverse-engineering tools live under the ignored
 `tools/` directory. Durable findings belong in `docs/`.

@@ -31,15 +31,15 @@ Against the running connector on `http://127.0.0.1:35810` with the installed
 frontend at `C:\Program Files\efbX\efbFiles`:
 
 ```text
-GET / -> 200 (656882 bytes)
+GET / -> 200 (657603 bytes)
   content-type: text/html; charset=utf-8
   cache-control: no-store, no-cache, must-revalidate, max-age=0
   bootstrap injected: True
   bootstrap token: present
 
-checked 53 asset references
+checked 52 asset references
 summary:
-  43 api-not-ported
+  39 api-not-ported
   2 missing-in-install
 ```
 
@@ -49,7 +49,7 @@ summary:
 - The two `missing-in-install` references are `/img/scratchpad/ifr.png` and
   `/img/scratchpad/vfr6.png`. The `img/scratchpad` folder is not part of the
   installation, so the original answers `404` for them as well.
-- The 43 remaining failures are API routes that the original implements and
+- The 39 remaining failures are API routes that the original implements and
   the connector does not serve yet. They are the remaining work of the
   milestones below.
 
@@ -63,6 +63,20 @@ The shared routes answer as expected:
 | `/efbx/settings/get` | `200` with the redacted settings document |
 
 ## What the integration uncovered
+
+### The boot chain of the frontend
+
+The first run of the check uncovered that the frontend cannot start without
+five routes that the original implements: `/efbx/auth/session`,
+`/efbx/airports/`, `/efbx/settings/apps`, `/efbx/settings/appids` and
+`/efbx/settings/user`. Without them the splash of the frontend stays at
+"INITIALISING EFBX" and the page reports that it cannot fetch the airport
+data.
+
+The port now answers all five, together with `/efbx/version`, which the
+frontend asks for the badge of the installed shell. The contracts are
+documented in
+[account-bootstrap-routes.md](account-bootstrap-routes.md).
 
 ### The navigation pack
 
@@ -113,14 +127,14 @@ and `DELETE` alike.
 
 ## The remaining API surface
 
-The 43 routes that the frontend still asks for are grouped by the milestone
+The 39 routes that the frontend still asks for are grouped by the milestone
 that will implement them:
 
 | Group | Routes |
 | ----- | ------ |
-| Account and session | `/efbx/auth/session`, `/efbx/auth/retry`, `/efbx/user/logout`, `/efbx/billing/summary`, `/efbx/social/*`, `/efbx/raven/settings`, `/efbx/analytics/app-active`, `/efbx/settings/createuser` |
-| Applications | `/efbx/apps/catalogue`, `/efbx/apps/stream`, `/efbx/apps/install/status`, `/efbx/apps/onboarding/*`, `/efbx/apps/install/bin`, `/efbx/apps/uninstall`, `/efbx/apps/retire-routemanual-lite`, `/efbx/settings/apps`, `/efbx/settings/appids` |
-| Data sets | `/efbx/airports/`, `/efbx/airlines/logo`, `/efbx/backgrounds/state`, `/efbx/scratchpad`, `/efbx/disembarkation/*`, `/efbx/flights/current` |
+| Account and session | `/efbx/auth/retry`, `/efbx/user/logout`, `/efbx/billing/summary`, `/efbx/social/*`, `/efbx/raven/settings`, `/efbx/analytics/app-active`, `/efbx/settings/createuser` |
+| Applications | `/efbx/apps/catalogue`, `/efbx/apps/stream`, `/efbx/apps/install/status`, `/efbx/apps/onboarding/*`, `/efbx/apps/install/bin`, `/efbx/apps/uninstall`, `/efbx/apps/retire-routemanual-lite` |
+| Data sets | `/efbx/airlines/logo`, `/efbx/backgrounds/state`, `/efbx/scratchpad`, `/efbx/disembarkation/*`, `/efbx/flights/current` |
 | Simulator and GSX | `/efbx/gsx/*`, `/efbx/fenix/simbrief/apply`, `/efbx/flights/current/restart-from-simbrief` |
 | Integrations | `/efbx/discord/*`, `/efbx/audio/*`, `/efbx/screenshots/*`, `/oauth/vatsim/validate`, `/oauth/vatsim/refresh`, `/efbx/mobile-app/qr` |
 | Diagnostics | `/efbx/admin/sessionid`, `/efbx/admin/ipv4`, `/efbx/admin/killgui` |

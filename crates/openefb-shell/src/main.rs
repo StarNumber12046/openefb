@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{div, prelude::*, px, rgb, size, Bounds, Context, Window, WindowBounds, WindowOptions};
 use gpui_platform::application;
@@ -143,9 +144,22 @@ fn frontend_root() -> Option<PathBuf> {
 /// The original connector validates the stored access token before it starts
 /// the standard server, so the restored session is applied before the
 /// WebView is attached.
-fn restore_session() -> Option<(AuthenticatedSession, Vec<AppCatalogueEntry>, i64)> {
+struct RestoredSession {
+    /// The service that restores and refreshes the session.
+    service: Arc<AccountSessionService>,
+    /// The verified session, when the account could be restored.
+    session: Option<AuthenticatedSession>,
+    /// The catalogue of the installed applications.
+    catalogue: Vec<AppCatalogueEntry>,
+    /// The user group that the version check reported.
+    user_group: i64,
+    /// The reason the session is not available.
+    failure: Option<&'static str>,
+}
+
+fn restore_session() -> Option<RestoredSession> {
     let service = match AccountSessionService::new(AccountSessionConfig::default()) {
-        Ok(service) => service,
+        Ok(service) => Arc::new(service),
         Err(error) => {
             tracing::warn!(%error, "The efbX session service could not be created");
             return None;
@@ -163,12 +177,20 @@ fn restore_session() -> Option<(AuthenticatedSession, Vec<AppCatalogueEntry>, i6
         }
     };
 
-    runtime.block_on(async {
-        let session = match service.restore().await {
+    let service_for_restore = Arc::clone(&service);
+    runtime.block_on(async move {
+        let session = match service_for_restore.restore().await {
             Ok(session) => session,
             Err(error) => {
                 tracing::warn!(%error, "The efbX account session could not be restored");
-                return None;
+                let user_group = service.user_group();
+                return Some(RestoredSession {
+                    service,
+                    session: None,
+                    catalogue: Vec::new(),
+                    user_group,
+                    failure: Some(error.failure_reason()),
+                });
             }
         };
 
@@ -180,7 +202,14 @@ fn restore_session() -> Option<(AuthenticatedSession, Vec<AppCatalogueEntry>, i6
             }
         };
 
-        Some((session, catalogue, service.user_group()))
+        let user_group = service.user_group();
+        Some(RestoredSession {
+            service,
+            session: Some(session),
+            catalogue,
+            user_group,
+            failure: None,
+        })
     })
 }
 
@@ -205,6 +234,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         info!("OpenEFB frontend root was not found; serving the development placeholder");
     }
+    // The original reports the version of its own executable in
+    // `/efbx/version`. The port serves the frontend of the installed
+    // application and reports the version of that application.
+    let installed_version = openefb_server::installed_efbx_version(frontend_root.as_deref());
     let mut server = spawn_server(ServerConfig {
         bind_addr,
         app_name: APP_NAME,
@@ -212,7 +245,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         frontend_root,
     })?;
     server.set_oauth_user_data_root(user_data_root());
-    server.set_app_data_root(Some(openefb_server::default_app_data_root()));
+    if let Some(version) = installed_version.as_deref() {
+        info!(
+            version,
+            "The version of the installed efbX application was read"
+        );
+        server.set_installed_version(Some(version));
+    }
+    let app_data_root = openefb_server::default_app_data_root();
+    server.set_app_data_root(Some(app_data_root.clone()));
+
+    // The original connector loads the airport dataset from the cache of the
+    // account and downloads it when the cache belongs to an older cycle.
+    server.set_airport_cache(openefb_server::AirportCache::in_app_data(&app_data_root));
+    server.start_airport_load();
 
     // The original connector opens the SimConnect session as soon as it
     // starts and reconnects whenever the simulator appears.
@@ -220,12 +266,28 @@ fn main() -> Result<(), Box<dyn Error>> {
         warn!(%error, "The SimConnect adapter could not be started");
     }
 
-    if let Some((session, catalogue, user_group)) = restore_session() {
-        info!(user_id = %session.user_id, "The efbX account session was restored");
-        server.apply_session(&session, &catalogue)?;
-        // The original reports the user group of the version check in the
-        // simulator status.
-        server.set_user_group(user_group);
+    match restore_session() {
+        Some(restored) => {
+            // The frontend asks the connector to refresh the catalogue of the
+            // installed applications.
+            server.set_session_service(Arc::clone(&restored.service));
+            if let Some(session) = restored.session.as_ref() {
+                info!(user_id = %session.user_id, "The efbX account session was restored");
+                server.apply_session(session, &restored.catalogue)?;
+                // The original reports the user group of the version check in
+                // the simulator status.
+                server.set_user_group(restored.user_group);
+                // The original names the stream of the startup page that it
+                // downloaded for the account.
+                server.set_loaded_shell_stream(restored.service.app_stream().as_deref());
+            } else if let Some(failure) = restored.failure {
+                info!(failure, "The efbX account session is not available");
+                server.set_session_failure(failure);
+            }
+        }
+        None => {
+            server.set_session_failure("sign_in_required");
+        }
     }
 
     // The original scans the package folders of the simulators when it

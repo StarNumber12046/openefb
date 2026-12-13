@@ -37,12 +37,16 @@ behind it.
 - [x] Integrate the installed frontend with the Rust connector.
 - [x] Port the remaining shared routes (`/efbx/simdata`, `/simdata/status`).
 - [x] Serve the encrypted navigation pack from `/efbx/navdata`.
+- [x] Port the boot-critical account routes (`/efbx/auth/session`,
+      `/efbx/airports`, `/efbx/settings/apps`, `/efbx/settings/appids`,
+      `/efbx/settings/user`).
 
 ## Phase 3 — simulator connection
 
 - [x] Model SimConnect as its own crate seam.
 - [x] Preserve connection/recovery behavior from the original connector.
 - [x] Expose simulator status through the server.
+- [x] Discover the installed aircraft and scenery of the simulators.
 - [ ] Add aircraft-profile loading.
 
 ## Phase 4 — aircraft and GSX integration
@@ -56,6 +60,7 @@ behind it.
 ## Phase 5 — account and lifecycle
 
 - [x] Login/session/token refresh.
+- [x] Publish the version check of the account (`/efbx/version`).
 - [ ] Update check and installer coordination.
 - [ ] Launcher and update coordinator behavior.
 - [ ] vPilot bridge compatibility.

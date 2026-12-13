@@ -61,10 +61,7 @@ impl TestArchive {
             .set_archive_key_base64(&BASE64.encode([0x42_u8; 32]))
             .expect("configure the archive key");
         server.bind_account("12345").expect("bind the test account");
-        server.set_app_catalogue(&[AppCatalogueEntry {
-            id: "1".to_owned(),
-            folder_name: APP_FOLDER.to_owned(),
-        }]);
+        server.set_app_catalogue(&[AppCatalogueEntry::new("1", APP_FOLDER)]);
         server
     }
 }

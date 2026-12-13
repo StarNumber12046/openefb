@@ -1,8 +1,9 @@
 use std::fs;
 use std::io::{Cursor, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
@@ -382,10 +383,7 @@ fn injects_disk_application_html_only_for_catalogue_apps() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
     server.bind_account("12345").expect("bind the test account");
-    server.set_app_catalogue(&[AppCatalogueEntry {
-        id: "42".to_owned(),
-        folder_name: "eBrief".to_owned(),
-    }]);
+    server.set_app_catalogue(&[AppCatalogueEntry::new("42", "eBrief")]);
 
     let catalogue_app = http_get(server.local_addr, "/ebrief/index.html");
     assert_eq!(catalogue_app.status, 200);
@@ -1042,13 +1040,7 @@ fn serves_the_private_application_store() {
     let app_data = test_app_data();
     server.set_app_data_root(Some(app_data.clone()));
     server
-        .apply_session(
-            &test_session(),
-            &[AppCatalogueEntry {
-                id: "42".to_owned(),
-                folder_name: "eBrief".to_owned(),
-            }],
-        )
+        .apply_session(&test_session(), &[AppCatalogueEntry::new("42", "eBrief")])
         .expect("apply the test session");
 
     let index = http_get(server.local_addr, "/");
@@ -1466,13 +1458,7 @@ fn separates_the_private_store_json_failures() {
     let app_data = test_app_data();
     server.set_app_data_root(Some(app_data.clone()));
     server
-        .apply_session(
-            &test_session(),
-            &[AppCatalogueEntry {
-                id: "42".to_owned(),
-                folder_name: "eBrief".to_owned(),
-            }],
-        )
+        .apply_session(&test_session(), &[AppCatalogueEntry::new("42", "eBrief")])
         .expect("apply the test session");
 
     let index = http_get(server.local_addr, "/");
@@ -2086,6 +2072,498 @@ fn reports_the_installed_aircraft_of_a_package_folder() {
     );
     let body: serde_json::Value = serde_json::from_slice(&other.body).expect("valid aircraft JSON");
     assert_eq!(body["Count"], serde_json::json!(0));
+
+    server.shutdown();
+}
+
+/// A tiny HTTP/1.1 mock of the efbX backend.
+///
+/// The mock answers one request per connection and records the requests it
+/// received, so the test can assert on them after the route answered.
+struct MockBackend {
+    address: SocketAddr,
+    requests: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl MockBackend {
+    fn start(responses: Vec<(String, String)>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the mock backend");
+        let address = listener.local_addr().expect("mock backend address");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let recorded = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for (_expected_path, body) in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                loop {
+                    let read = match stream.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(read) => read,
+                        Err(_) => break,
+                    };
+                    request.extend_from_slice(&buffer[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                if let Ok(mut recorded) = recorded.lock() {
+                    recorded.push(String::from_utf8_lossy(&request).into_owned());
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        Self { address, requests }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .map(|requests| requests.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The session service of a test that points at a mock backend.
+fn mock_session_service(address: SocketAddr) -> openefb_server::AccountSessionService {
+    openefb_server::AccountSessionService::new(openefb_server::AccountSessionConfig {
+        settings_path: test_app_data().join("Settings.json"),
+        device_identity_path: test_app_data().join("DeviceIdentity.json"),
+        validate_url: format!("http://{address}/auth/validate.php"),
+        refresh_url: format!("http://{address}/auth/refreshTokens.php"),
+        app_stream_url: format!("http://{address}/version/checkVersion.php"),
+        app_catalogue_url: format!("http://{address}/php/getUserApps.php"),
+        time_zone: "UTC".to_owned(),
+        device_identity: Some("a".repeat(64)),
+    })
+    .expect("the session service")
+}
+
+#[test]
+fn publishes_the_verified_account_session() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // Without an account the original asks the frontend to sign in.
+    let anonymous = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/auth/session",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(anonymous.status, 401);
+    assert_eq!(anonymous.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&anonymous.body).expect("valid session JSON");
+    assert_eq!(body["status"], serde_json::json!("invalid"));
+    assert_eq!(body["error"], serde_json::json!("sign_in_required"));
+
+    // The route needs the access of the connector.
+    let denied = http_get(server.local_addr, "/efbx/auth/session");
+    assert_eq!(denied.status, 403);
+
+    // A restored session is published with the facts of the account. The
+    // original binds the account before the frontend loads, so the token of
+    // the page belongs to the account.
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the test session");
+    let valid = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/auth/session",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(valid.status, 200);
+    assert_eq!(valid.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value = serde_json::from_slice(&valid.body).expect("valid session JSON");
+    assert_eq!(body["status"], serde_json::json!("valid"));
+    assert_eq!(body["userId"], serde_json::json!("12345"));
+    assert_eq!(body["username"], serde_json::json!("tester"));
+    assert_eq!(
+        body["useremail"],
+        serde_json::json!("tester@example.invalid")
+    );
+    assert_eq!(body["userFirst"], serde_json::json!("Test"));
+    assert_eq!(body["userLast"], serde_json::json!("User"));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_an_unavailable_account_session() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    server.set_session_failure("authentication_unavailable");
+    let unavailable = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/auth/session",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(unavailable.status, 503);
+    assert_eq!(unavailable.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&unavailable.body).expect("valid session JSON");
+    assert_eq!(body["status"], serde_json::json!("invalid"));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("authentication_unavailable")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_airport_lookup() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original refuses the list until the dataset was loaded.
+    for path in ["/efbx/airports", "/efbx/airports/"] {
+        let not_ready = http_request(server.local_addr, "GET", path, &[("X-EFBX-Access", &token)]);
+        assert_eq!(not_ready.status, 503, "the answer of {path}");
+        assert_eq!(not_ready.header("content-type"), Some("application/json"));
+        let body: serde_json::Value =
+            serde_json::from_slice(&not_ready.body).expect("valid error JSON");
+        assert_eq!(body["success"], serde_json::json!(false));
+        assert_eq!(body["error"], serde_json::json!("airport_data_not_ready"));
+    }
+
+    server.set_airport_lookup(vec![openefb_server::AirportLookupItem {
+        ident: "KJFK".to_owned(),
+        iata_code: Some("JFK".to_owned()),
+        name: Some("John F Kennedy International Airport".to_owned()),
+        municipality: Some("New York".to_owned()),
+        iso_country: Some("US".to_owned()),
+        iso_region: Some("NY".to_owned()),
+        airport_type: Some("large_airport".to_owned()),
+        latitude_deg: 40.6398,
+        longitude_deg: -73.7789,
+    }]);
+
+    for path in ["/efbx/airports", "/efbx/airports/"] {
+        let ready = http_request(server.local_addr, "GET", path, &[("X-EFBX-Access", &token)]);
+        assert_eq!(ready.status, 200, "the answer of {path}");
+        assert_eq!(ready.header("content-type"), Some("application/json"));
+        assert_eq!(ready.header("cache-control"), Some("private, max-age=3600"));
+        let body: serde_json::Value =
+            serde_json::from_slice(&ready.body).expect("valid airport JSON");
+        let airport = &body[0];
+        assert_eq!(airport["ident"], serde_json::json!("KJFK"));
+        assert_eq!(airport["iata_code"], serde_json::json!("JFK"));
+        assert_eq!(
+            airport["name"],
+            serde_json::json!("John F Kennedy International Airport")
+        );
+        assert_eq!(airport["municipality"], serde_json::json!("New York"));
+        assert_eq!(airport["iso_country"], serde_json::json!("US"));
+        assert_eq!(airport["iso_region"], serde_json::json!("NY"));
+        assert_eq!(airport["type"], serde_json::json!("large_airport"));
+        assert_eq!(airport["latitude_deg"], serde_json::json!(40.6398));
+        assert_eq!(airport["longitude_deg"], serde_json::json!(-73.7789));
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_catalogue_of_the_installed_applications() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    server.set_app_catalogue(&[
+        openefb_server::AppCatalogueEntry {
+            app_name: Some("eBrief".to_owned()),
+            app_img: Some("img/logo/logo1_SML.png".to_owned()),
+            app_hash: Some("abc123".to_owned()),
+            app_description: Some("The briefing".to_owned()),
+            auto_open: Some("0".to_owned()),
+            ..openefb_server::AppCatalogueEntry::new("42", "eBrief")
+        },
+        openefb_server::AppCatalogueEntry::new("7", "routeManual"),
+    ]);
+
+    let catalogue = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/settings/apps",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(catalogue.status, 200);
+    assert_eq!(catalogue.header("content-type"), Some("application/json"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&catalogue.body).expect("valid catalogue JSON");
+    assert_eq!(body["42"]["FolderName"], serde_json::json!("eBrief"));
+    assert_eq!(body["42"]["AppName"], serde_json::json!("eBrief"));
+    assert_eq!(
+        body["42"]["AppImg"],
+        serde_json::json!("img/logo/logo1_SML.png")
+    );
+    assert_eq!(body["42"]["AppHash"], serde_json::json!("abc123"));
+    assert_eq!(
+        body["42"]["AppDescription"],
+        serde_json::json!("The briefing")
+    );
+    assert_eq!(body["42"]["AutoOpen"], serde_json::json!("0"));
+    assert_eq!(body["7"]["FolderName"], serde_json::json!("routeManual"));
+    assert!(body["7"]["AppName"].is_null());
+
+    let identifiers = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/settings/appids",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(identifiers.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&identifiers.body).expect("valid identifier JSON");
+    assert_eq!(body, serde_json::json!(["42", "7"]));
+
+    server.shutdown();
+}
+
+#[test]
+fn refreshes_the_catalogue_when_the_frontend_asks_for_it() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let backend = MockBackend::start(vec![
+        (
+            "POST /version/checkVersion.php".to_owned(),
+            serde_json::json!({
+                "success": true,
+                "deviceKnown": true,
+                "userGroup": 1
+            })
+            .to_string(),
+        ),
+        (
+            "GET /php/getUserApps.php".to_owned(),
+            serde_json::json!({
+                "apps": {
+                    "42": {
+                        "folderName": "eBrief",
+                        "AppName": "eBrief",
+                        "AppImg": "img/logo/logo1_SML.png",
+                        "AppHash": "abc123",
+                        "AppDescription": "The briefing",
+                        "AutoOpen": "0"
+                    }
+                },
+                "appOrder": ["42"]
+            })
+            .to_string(),
+        ),
+    ]);
+
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the test session");
+    server.set_session_service(Arc::new(mock_session_service(backend.address)));
+
+    // A body that names another account is refused.
+    let mismatch = http_post(
+        server.local_addr,
+        "/efbx/settings/user",
+        &[("X-EFBX-Access", &token)],
+        b"99999",
+    );
+    assert_eq!(mismatch.status, 401);
+    let body: serde_json::Value = serde_json::from_slice(&mismatch.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("session_user_mismatch"));
+
+    // The original refreshes the catalogue of the account.
+    let refreshed = http_post(
+        server.local_addr,
+        "/efbx/settings/user",
+        &[("X-EFBX-Access", &token)],
+        b"12345",
+    );
+    assert_eq!(refreshed.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&refreshed.body).expect("valid result JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+
+    let catalogue = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/settings/apps",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&catalogue.body).expect("valid catalogue JSON");
+    assert_eq!(body["42"]["FolderName"], serde_json::json!("eBrief"));
+    assert_eq!(body["42"]["AppName"], serde_json::json!("eBrief"));
+    assert_eq!(body["42"]["AppHash"], serde_json::json!("abc123"));
+
+    let requests = backend.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("GET /php/getUserApps.php")),
+        "the catalogue was not loaded: {requests:?}"
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_to_refresh_the_catalogue_without_an_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let refused = http_post(
+        server.local_addr,
+        "/efbx/settings/user",
+        &[("X-EFBX-Access", &token)],
+        b"12345",
+    );
+    assert_eq!(refused.status, 401);
+    let body: serde_json::Value = serde_json::from_slice(&refused.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("sign_in_required"));
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_version_of_the_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let backend = MockBackend::start(vec![(
+        "POST /version/checkVersion.php".to_owned(),
+        serde_json::json!({
+            "success": true,
+            "deviceKnown": true,
+            "userGroup": 1,
+            "maxUserGroup": 2,
+            "streamResolution": "authenticated",
+            "latestVersion": "1.1.9",
+            "upToDate": false
+        })
+        .to_string(),
+    )]);
+
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the test session");
+    server.set_session_service(Arc::new(mock_session_service(backend.address)));
+    server.set_installed_version(Some("1.1.5"));
+    server.set_loaded_shell_stream(Some("beta"));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/version",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid version JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["installedVersion"], serde_json::json!("1.1.5"));
+    assert_eq!(body["loadedShellStream"], serde_json::json!("beta"));
+    assert_eq!(body["selectedStream"], serde_json::json!("beta"));
+    assert_eq!(body["maxEntitledStream"], serde_json::json!("alpha"));
+    assert_eq!(body["streamSelectionVerified"], serde_json::json!(true));
+    assert_eq!(body["streamMatchesSelection"], serde_json::json!(true));
+    assert_eq!(body["streamMismatch"], serde_json::json!(false));
+
+    // The original sends the installed version and the identity of the
+    // device to the backend.
+    let requests = backend.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("\"currentVersion\":\"1.1.5\"")
+                && request.contains("\"macEnt\"")),
+        "the version check did not name the installed version: {requests:?}"
+    );
+
+    // The original reports the group of the account in the simulator status.
+    let status = http_request(
+        server.local_addr,
+        "GET",
+        "/simdata/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(status.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&status.body).expect("valid status JSON");
+    assert_eq!(body["userGroup"], serde_json::json!(1));
+
+    server.shutdown();
+}
+
+#[test]
+fn mirrors_the_failure_of_the_version_check() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let backend = MockBackend::start(vec![(
+        "POST /version/checkVersion.php".to_owned(),
+        "the backend is unhappy".to_owned(),
+    )]);
+
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the test session");
+    server.set_session_service(Arc::new(mock_session_service(backend.address)));
+    server.set_installed_version(Some("1.1.5"));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/version",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    // The original publishes the answer of the backend unchanged when the
+    // backend did not write a document that it could read.
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "the backend is unhappy"
+    );
 
     server.shutdown();
 }

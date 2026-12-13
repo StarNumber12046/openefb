@@ -232,6 +232,89 @@ pub(crate) async fn settings_store(
     }
 }
 
+/// The response of `GET /efbx/settings/apps`.
+///
+/// The original publishes the catalogue of the installed applications as a
+/// dictionary that is keyed by the identifier of the application.
+pub(crate) async fn app_catalogue(State(state): State<AppState>, method: Method) -> Response {
+    if method == Method::POST {
+        return unknown_post_endpoint("/efbx/settings/apps");
+    }
+
+    json_response(state.app_catalogue.to_json())
+}
+
+/// The response of `GET /efbx/settings/appids`.
+///
+/// The original publishes the identifiers of the installed applications in
+/// the order of the catalogue.
+pub(crate) async fn app_ids(State(state): State<AppState>, method: Method) -> Response {
+    if method == Method::POST {
+        return unknown_post_endpoint("/efbx/settings/appids");
+    }
+
+    json_response(state.app_catalogue.ids())
+}
+
+/// The response of `POST /efbx/settings/user`.
+///
+/// The original verifies the session of the connector, checks that the body
+/// names the same account and then refreshes the catalogue of the installed
+/// applications from the backend.
+pub(crate) async fn sync_user_apps(
+    State(state): State<AppState>,
+    method: Method,
+    request: Request,
+) -> Response {
+    if method != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let (session, failure) = state.verified_session.snapshot();
+    let Some(session) = session else {
+        let mut response = json_response(json!({ "error": failure }));
+        *response.status_mut() = if failure == super::verified_session::AUTHENTICATION_UNAVAILABLE {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        return response;
+    };
+
+    let body = match read_body(request, MAX_SETTINGS_BYTES).await {
+        Ok(body) => body,
+        Err(status) => return status.into_response(),
+    };
+    let requested = String::from_utf8_lossy(&body).trim().to_owned();
+    let matches = requested.parse::<i64>().is_ok()
+        && session.user_id.trim().parse::<i64>().ok() == requested.parse::<i64>().ok();
+    if !matches {
+        let mut response = json_response(json!({ "error": "session_user_mismatch" }));
+        *response.status_mut() = StatusCode::UNAUTHORIZED;
+        return response;
+    }
+
+    match state.refresh_app_catalogue().await {
+        Ok(()) => json_response(json!({ "success": true })),
+        Err(super::SessionError::SignInRequired) => {
+            let mut response = json_response(json!({ "error": "sign_in_required" }));
+            *response.status_mut() = StatusCode::UNAUTHORIZED;
+            response
+        }
+        Err(super::SessionError::InvalidResponse(reason)) => {
+            let mut response = json_response(json!({ "error": reason }));
+            *response.status_mut() = StatusCode::BAD_GATEWAY;
+            response
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the application catalogue could not be refreshed");
+            let mut response = json_response(json!({ "error": "apps_unavailable" }));
+            *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+            response
+        }
+    }
+}
+
 /// The response of `GET /efbx/simdata/getdata`.
 pub(crate) async fn sim_data_get(State(state): State<AppState>, method: Method) -> Response {
     if method == Method::POST {
