@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-13T11:31:55+01:00",
+  "generated_at": "2026-12-13T11:34:45+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -460,10 +460,10 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-13T11:31:55+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "1c0acd6042058e4dabe03e4b5a991e95b4cf3581",
+      "short": "1c0acd6",
+      "date": "2026-12-13T11:34:41+01:00",
+      "subject": "Port the account bootstrap routes of the connector",
       "done": 30,
       "total": 44,
       "percent": 68.2,
