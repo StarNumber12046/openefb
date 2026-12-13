@@ -60,6 +60,7 @@ shell otherwise checks its sibling `efbFiles` directory and then the installed
 - [Frontend session bootstrap](docs/reverse-engineering/frontend-session-bootstrap.md)
 - [Account session and VATSIM OAuth](docs/reverse-engineering/account-session-and-oauth.md)
 - [The account bootstrap routes](docs/reverse-engineering/account-bootstrap-routes.md)
+- [The fuel and payload routes](docs/reverse-engineering/fuel-and-payload-routes.md)
 - [Rust monorepo architecture](docs/porting/monorepo-architecture.md)
 - [Implementation roadmap](docs/porting/implementation-roadmap.md)
 - [Porting progress chart](docs/porting/progress-chart.html) — checklist completion

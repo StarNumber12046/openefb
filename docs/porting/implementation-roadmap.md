@@ -47,11 +47,11 @@ behind it.
 - [x] Preserve connection/recovery behavior from the original connector.
 - [x] Expose simulator status through the server.
 - [x] Discover the installed aircraft and scenery of the simulators.
-- [ ] Add aircraft-profile loading.
+- [x] Add aircraft-profile loading.
 
 ## Phase 4 — aircraft and GSX integration
 
-- [ ] Fuel and payload routes.
+- [x] Fuel and payload routes.
 - [ ] Door and ground-equipment routes.
 - [ ] GSX command orchestration.
 - [ ] Aircraft-specific adapters: PMDG, Fenix, FlyByWire, IniBuilds, iFly,
