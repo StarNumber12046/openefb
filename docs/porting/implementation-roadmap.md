@@ -82,7 +82,10 @@ are defined in the [backend specification](backend-spec.md).
 - [ ] The repair of the logbook.
 - [ ] The tracked flights of the logbook.
 - [ ] Charts.
-- [ ] Manuals.
+- [x] The manuals of the account (`/efbx/manuals/get`,
+      `/efbx/manuals/render`, `/efbx/manuals/upload`,
+      `/efbx/manuals/createfolder`, `/efbx/manuals/rename`,
+      `/efbx/manuals/delete`, `/efbx/manuals/move`).
 - [ ] Weather.
 - [ ] Performance.
 - [ ] Screenshots and electronic briefing.

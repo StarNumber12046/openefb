@@ -63,6 +63,14 @@ impl AppDataPaths {
         self.root().map(|root| root.join("Flights"))
     }
 
+    /// The folder that holds the manuals of the account.
+    ///
+    /// The original keeps the manuals of the pilot in the folder `Manuals`
+    /// of the account.
+    pub(crate) fn manuals_folder(&self) -> Option<PathBuf> {
+        self.root().map(|root| root.join("Manuals"))
+    }
+
     fn privacy_consent_path(&self) -> Option<PathBuf> {
         self.root().map(|root| root.join("PrivacyConsent.json"))
     }

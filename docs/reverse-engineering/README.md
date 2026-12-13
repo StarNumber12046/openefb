@@ -20,6 +20,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The boot-adjacent route contracts](boot-adjacent-routes.md)
 - [The vPilot bridge](vpilot-bridge.md)
 - [The logbook routes](logbook-routes.md)
+- [The manual routes](manuals.md)
 - [Application package (`app.bin`) format](app-bin-format.md)
 - [Installed frontend application payloads](frontend-app-payloads.md)
 

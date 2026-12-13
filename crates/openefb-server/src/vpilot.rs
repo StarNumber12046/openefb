@@ -405,30 +405,10 @@ fn query_parameter(query: Option<&str>, name: &str) -> Option<String> {
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         if key.eq_ignore_ascii_case(name) {
-            return Some(percent_decode(value));
+            return Some(super::percent_decode(value));
         }
     }
     None
-}
-
-/// Decodes the percent escapes of a query parameter.
-fn percent_decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let escape = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
-            if let Some(byte) = escape.and_then(|escape| u8::from_str_radix(escape, 16).ok()) {
-                decoded.push(byte);
-                index += 3;
-                continue;
-            }
-        }
-        decoded.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 /// Cleans the text of a field of the bridge.
@@ -459,7 +439,7 @@ fn json_response(status: StatusCode, value: Value) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean, percent_decode, query_parameter, VpilotBridge};
+    use super::{clean, query_parameter, VpilotBridge};
     use serde_json::json;
 
     #[test]
@@ -482,8 +462,8 @@ mod tests {
 
     #[test]
     fn decodes_the_escapes_of_a_query_parameter() {
-        assert_eq!(percent_decode("a%20b"), "a b");
-        assert_eq!(percent_decode("plain"), "plain");
+        assert_eq!(crate::percent_decode("a%20b"), "a b");
+        assert_eq!(crate::percent_decode("plain"), "plain");
     }
 
     #[test]

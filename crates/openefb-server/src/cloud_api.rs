@@ -105,7 +105,7 @@ pub(crate) async fn app_catalogue(State(state): State<AppState>, method: Method)
     let url = format!(
         "{}?stream={}",
         service.app_store_url(),
-        escape_data_string(&stream)
+        super::escape_data_string(&stream)
     );
     let response = service.client.get(url).bearer_auth(token).send().await;
     let Ok(response) = response else {
@@ -198,22 +198,6 @@ fn remove_retired_applications(document: &mut Value) {
     });
 }
 
-/// Escapes a value the way `Uri.EscapeDataString` does.
-///
-/// Everything but the unreserved characters of RFC 3986 is percent encoded.
-fn escape_data_string(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for byte in value.as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                escaped.push(*byte as char);
-            }
-            _ => escaped.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    escaped
-}
-
 /// A JSON response of the cloud routes.
 fn json_response(status: StatusCode, value: Value) -> Response {
     let body = serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec());
@@ -244,7 +228,8 @@ fn no_store(mut response: Response) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_data_string, remove_retired_applications};
+    use super::remove_retired_applications;
+    use crate::escape_data_string;
     use serde_json::json;
 
     #[test]

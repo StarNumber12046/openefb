@@ -35,7 +35,9 @@ mod fuel_core;
 mod gsx;
 mod installed_aircraft;
 mod installed_version;
+mod local_time;
 mod logbook;
+mod manuals;
 mod nav_api;
 mod nav_pack;
 mod oauth;
@@ -826,6 +828,15 @@ async fn dispatch(
         "/efbx/flights/logbook/import/status" => logbook::import_status(State(state), method).await,
         "/efbx/flights/logbook/delete" => logbook::delete(State(state), method, request).await,
         "/efbx/flights/updatelogbook" => logbook::update(State(state), method, request).await,
+        "/efbx/manuals/get" => manuals::tree(State(state), method).await,
+        "/efbx/manuals/render" => {
+            manuals::render(State(state), method, request.uri().query()).await
+        }
+        "/efbx/manuals/upload" => manuals::upload(State(state), method, request).await,
+        "/efbx/manuals/createfolder" => manuals::create_folder(State(state), method, request).await,
+        "/efbx/manuals/rename" => manuals::rename(State(state), method, request).await,
+        "/efbx/manuals/delete" => manuals::delete(State(state), method, request).await,
+        "/efbx/manuals/move" => manuals::move_document(State(state), method, request).await,
         "/efbx/version" => version_api::version(State(state), method).await,
         "/efbx/simdata/getdata" => frontend_api::sim_data_get(State(state), method).await,
         "/efbx/simdata/storedata" => {
@@ -1407,6 +1418,44 @@ pub(crate) fn json_text(value: Option<&serde_json::Value>) -> String {
         Some(serde_json::Value::Null) | None => String::new(),
         Some(other) => other.to_string(),
     }
+}
+
+/// Escapes a value the way `Uri.EscapeDataString` does.
+///
+/// Everything but the unreserved characters of RFC 3986 is percent encoded.
+pub(crate) fn escape_data_string(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                escaped.push(*byte as char);
+            }
+            _ => escaped.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    escaped
+}
+
+/// Decodes the percent escapes of a query parameter.
+///
+/// The original decodes the escapes of a query with `Uri.UnescapeDataString`.
+pub(crate) fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let escape = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
+            if let Some(byte) = escape.and_then(|escape| u8::from_str_radix(escape, 16).ok()) {
+                decoded.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 /// Checks that the bytes are a JPEG image.

@@ -3931,6 +3931,454 @@ fn reports_the_progress_of_the_logbook_import() {
 }
 
 #[test]
+fn serves_the_tree_of_the_manuals() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    let manuals = app_data.join("Manuals");
+    fs::create_dir_all(manuals.join("Aircraft")).expect("create the manuals folder");
+    let document = b"%PDF-1.4 test";
+    fs::write(manuals.join("Aircraft").join("A320.pdf"), document).expect("write the manual");
+    fs::write(manuals.join("notes.html"), b"<html>notes</html>").expect("write the manual");
+    fs::write(manuals.join("ignored.txt"), b"ignored").expect("write the ignored file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/manuals/get",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid tree JSON");
+    let entries = body.as_array().expect("the children of the manuals");
+    assert_eq!(entries.len(), 2);
+
+    // The original puts the folders before the documents.
+    assert_eq!(entries[0]["type"], serde_json::json!("folder"));
+    assert_eq!(entries[0]["title"], serde_json::json!("Aircraft"));
+    assert_eq!(entries[0]["relativePath"], serde_json::json!("Aircraft"));
+    assert_eq!(entries[0]["id"], serde_json::json!("folder-aircraft"));
+    let children = entries[0]["children"]
+        .as_array()
+        .expect("the children of the folder");
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0]["type"], serde_json::json!("pdf"));
+    assert_eq!(children[0]["title"], serde_json::json!("A320"));
+    assert_eq!(children[0]["fileName"], serde_json::json!("A320.pdf"));
+    assert_eq!(
+        children[0]["relativePath"],
+        serde_json::json!("Aircraft/A320.pdf")
+    );
+    assert_eq!(
+        children[0]["url"],
+        serde_json::json!("/efbx/manuals/render?path=Aircraft%2FA320.pdf")
+    );
+    assert_eq!(
+        children[0]["sizeBytes"],
+        serde_json::json!(document.len() as u64)
+    );
+    assert!(children[0]["lastModifiedUtc"]
+        .as_str()
+        .expect("the moment of the change")
+        .ends_with('Z'));
+
+    // The documents of the root come after the folders.
+    assert_eq!(entries[1]["type"], serde_json::json!("html"));
+    assert_eq!(entries[1]["title"], serde_json::json!("notes"));
+    assert_eq!(entries[1]["relativePath"], serde_json::json!("notes.html"));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn renders_a_manual_of_the_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    let manuals = app_data.join("Manuals");
+    fs::create_dir_all(manuals.join("Aircraft")).expect("create the manuals folder");
+    let document = b"%PDF-1.4 test";
+    fs::write(manuals.join("Aircraft").join("A320.pdf"), document).expect("write the manual");
+    fs::write(manuals.join("notes.html"), b"<html>notes</html>").expect("write the manual");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/manuals/render?path=Aircraft%2FA320.pdf",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/pdf"));
+    assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(response.body, document);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/manuals/render?path=notes.html",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert!(response
+        .header("content-security-policy")
+        .expect("the policy of the document")
+        .starts_with("sandbox allow-scripts;"));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/manuals/render",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Missing 'path' parameter."
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/manuals/render?path=..%2F..%2FWindows%2Fwin.ini",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(String::from_utf8_lossy(&response.body), "Forbidden path.");
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/manuals/render?path=missing.pdf",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 404);
+    assert_eq!(String::from_utf8_lossy(&response.body), "Manual not found.");
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn uploads_a_manual_of_the_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    let manuals = app_data.join("Manuals");
+    fs::create_dir_all(&manuals).expect("create the manuals folder");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let payload = serde_json::json!({
+        "folderPath": "Aircraft",
+        "fileName": "A320.pdf",
+        "fileBase64": BASE64.encode(b"%PDF-1.4 uploaded"),
+    })
+    .to_string();
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/upload",
+        &[("X-EFBX-Access", &token)],
+        payload.as_bytes(),
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["ok"], serde_json::json!(true));
+    assert_eq!(
+        body["message"],
+        serde_json::json!("Manual uploaded successfully.")
+    );
+    assert_eq!(body["savedPath"], serde_json::json!("Aircraft/A320.pdf"));
+    assert!(manuals.join("Aircraft").join("A320.pdf").is_file());
+
+    // The original keeps the document that carries the same name and gives
+    // the new document another name.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/upload",
+        &[("X-EFBX-Access", &token)],
+        payload.as_bytes(),
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["savedPath"],
+        serde_json::json!("Aircraft/A320 (2).pdf")
+    );
+    assert!(manuals.join("Aircraft").join("A320 (2).pdf").is_file());
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn changes_the_manuals_of_the_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    let manuals = app_data.join("Manuals");
+    fs::create_dir_all(&manuals).expect("create the manuals folder");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/createfolder",
+        &[("X-EFBX-Access", &token)],
+        br#"{"parentFolderPath":"","folderName":"Aircraft"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["ok"], serde_json::json!(true));
+    assert_eq!(
+        body["message"],
+        serde_json::json!("Folder created successfully.")
+    );
+    assert_eq!(body["createdPath"], serde_json::json!("Aircraft"));
+    assert!(manuals.join("Aircraft").is_dir());
+
+    let payload = serde_json::json!({
+        "folderPath": "Aircraft",
+        "fileName": "A320.pdf",
+        "fileBase64": BASE64.encode(b"%PDF-1.4 uploaded"),
+    })
+    .to_string();
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/upload",
+        &[("X-EFBX-Access", &token)],
+        payload.as_bytes(),
+    );
+    assert_eq!(response.status, 200);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/rename",
+        &[("X-EFBX-Access", &token)],
+        br#"{"itemType":"folder","relativePath":"Aircraft","newName":"Fleet"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["ok"], serde_json::json!(true));
+    assert!(manuals.join("Fleet").is_dir());
+    assert!(!manuals.join("Aircraft").exists());
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/move",
+        &[("X-EFBX-Access", &token)],
+        br#"{"itemType":"pdf","relativePath":"Fleet/A320.pdf","targetFolderPath":""}"#,
+    );
+    assert_eq!(response.status, 200);
+    assert!(manuals.join("A320.pdf").is_file());
+    assert!(!manuals.join("Fleet").join("A320.pdf").exists());
+
+    // The original keeps the extension of the document when the new name
+    // carries none.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/rename",
+        &[("X-EFBX-Access", &token)],
+        br#"{"itemType":"pdf","relativePath":"A320.pdf","newName":"A321"}"#,
+    );
+    assert_eq!(response.status, 200);
+    assert!(manuals.join("A321.pdf").is_file());
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/delete",
+        &[("X-EFBX-Access", &token)],
+        br#"{"itemType":"pdf","relativePath":"A321.pdf"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["ok"], serde_json::json!(true));
+    assert!(!manuals.join("A321.pdf").exists());
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/delete",
+        &[("X-EFBX-Access", &token)],
+        br#"{"itemType":"folder","relativePath":"Fleet"}"#,
+    );
+    assert_eq!(response.status, 200);
+    assert!(!manuals.join("Fleet").exists());
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_invalid_requests_of_the_manuals() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/upload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"folderPath":"","fileName":"","fileBase64":"JVBERi0="}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Missing file name."
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/upload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"folderPath":"","fileName":"notes.txt","fileBase64":"JVBERi0="}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Only PDF and HTML files are allowed."
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/upload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"folderPath":"","fileName":"notes.pdf","fileBase64":"not base64"}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Invalid file data."
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/upload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"folderPath":"","fileName":"notes.pdf","fileBase64":"bm90IGEgcGRm"}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Uploaded file is not a valid PDF."
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/createfolder",
+        &[("X-EFBX-Access", &token)],
+        br#"{"parentFolderPath":"missing","folderName":"Aircraft"}"#,
+    );
+    assert_eq!(response.status, 404);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Parent folder does not exist."
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/createfolder",
+        &[("X-EFBX-Access", &token)],
+        br#"{"parentFolderPath":"","folderName":""}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Folder name is required."
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/rename",
+        &[("X-EFBX-Access", &token)],
+        br#"{"itemType":"folder","relativePath":"","newName":"Aircraft"}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Missing path or new name."
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/rename",
+        &[("X-EFBX-Access", &token)],
+        br#"{"itemType":"word","relativePath":"notes.txt","newName":"other.txt"}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Invalid item type."
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/delete",
+        &[("X-EFBX-Access", &token)],
+        br#"{"itemType":"pdf","relativePath":""}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Missing item path."
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/delete",
+        &[("X-EFBX-Access", &token)],
+        br#"{"itemType":"pdf","relativePath":"missing.pdf"}"#,
+    );
+    assert_eq!(response.status, 404);
+    assert_eq!(String::from_utf8_lossy(&response.body), "File not found.");
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/manuals/move",
+        &[("X-EFBX-Access", &token)],
+        br#"{"itemType":"folder","relativePath":"Aircraft","targetFolderPath":""}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Missing source path or invalid document type."
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
 fn accepts_the_messages_of_the_vpilot_plugin() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
