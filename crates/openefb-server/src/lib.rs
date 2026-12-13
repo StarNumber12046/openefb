@@ -20,6 +20,7 @@ mod connector_http;
 mod device_identity;
 mod endpoint_policy;
 mod frontend_api;
+mod installed_aircraft;
 mod nav_api;
 mod nav_pack;
 mod oauth;
@@ -30,6 +31,7 @@ mod sim_diagnostics;
 mod sim_probe;
 mod sim_state;
 mod static_files;
+mod utc;
 
 pub use account_session::{
     default_app_data_root, AccountSessionConfig, AccountSessionService, AuthenticatedSession,
@@ -43,6 +45,13 @@ pub use sim_state::{AccountStatus, Location, PayloadStation, SimState};
 
 pub const CONNECTOR_PORT: u16 = 35810;
 pub const CONNECTOR_LOOPBACK_ORIGIN: &str = "http://127.0.0.1:35810";
+
+/// The path of the settings file of the connector.
+///
+/// The original reads `%APPDATA%\efbX\Settings.json`.
+fn settings_file_path() -> std::path::PathBuf {
+    account_session::default_app_data_root().join("Settings.json")
+}
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -70,6 +79,7 @@ pub struct ServerHandle {
     nav_packs: Arc<nav_pack::NavPackStore>,
     simulator: Option<sim_bridge::SimulatorHandle>,
     simulator_lifecycle: Arc<openefb_simconnect::lifecycle::Lifecycle>,
+    installed_aircraft: Arc<installed_aircraft::InstalledAircraftStore>,
 }
 
 impl ServerHandle {
@@ -194,6 +204,48 @@ impl ServerHandle {
         self.nav_packs.set_folder(folder);
     }
 
+    /// The installed aircraft that were found by the last scan.
+    ///
+    /// The original scans the package folders of every simulator when it
+    /// starts and answers `/aircraft/installed` from that cache.
+    pub fn installed_aircraft(&self) -> installed_aircraft::InstalledAircraftSnapshot {
+        self.installed_aircraft.snapshot()
+    }
+
+    /// Scans the package folders of every simulator again.
+    ///
+    /// The original refreshes the cache when `/aircraft/installed/rescan` is
+    /// called and when it scans the simulator content at startup.
+    pub fn rescan_installed_aircraft(&self) -> installed_aircraft::InstalledAircraftSnapshot {
+        self.installed_aircraft.rescan()
+    }
+
+    /// Scans the package folders of every simulator in the background.
+    ///
+    /// The original scans the simulator content when it starts, so the
+    /// frontend can ask for the installed aircraft without waiting for the
+    /// scan to finish.
+    pub fn start_installed_aircraft_scan(&self) {
+        let store = Arc::clone(&self.installed_aircraft);
+        std::thread::spawn(move || {
+            let snapshot = store.rescan();
+            tracing::info!(
+                success = snapshot.success,
+                reason = %snapshot.reason,
+                count = snapshot.count,
+                "The installed aircraft were scanned"
+            );
+        });
+    }
+
+    /// Selects the settings file that holds the simulator directories.
+    ///
+    /// The original reads `%APPDATA%\efbX\Settings.json`, so the port uses
+    /// the same file. The seam exists for the tests.
+    pub fn set_installed_aircraft_settings_path(&self, settings_path: std::path::PathBuf) {
+        self.installed_aircraft.set_settings_path(settings_path);
+    }
+
     /// Selects the original `%APPDATA%\efbX` directory.
     ///
     /// The directory holds the shared settings file, the privacy consent and
@@ -313,6 +365,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let simulator_control = Arc::new(std::sync::RwLock::new(Some(
         sim_bridge::SimulatorControl::new(Arc::clone(&simulator_lifecycle)),
     )));
+    let installed_aircraft = Arc::new(installed_aircraft::InstalledAircraftStore::new(
+        settings_file_path(),
+    ));
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -330,6 +385,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         account_status: Arc::clone(&account_status),
         nav_packs: Arc::clone(&nav_packs),
         simulator_control: Arc::clone(&simulator_control),
+        installed_aircraft: Arc::clone(&installed_aircraft),
     };
     let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -370,6 +426,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         nav_packs,
         simulator: None,
         simulator_lifecycle,
+        installed_aircraft,
     })
 }
 
@@ -431,6 +488,12 @@ async fn dispatch(
         }
         "/efbx/admin/macent" => frontend_api::device_identity(State(state), method).await,
         "/efbx/private-store" => frontend_api::private_store(State(state), method, request).await,
+        "/aircraft/installed" => {
+            installed_aircraft::installed(State(state), method, request.uri().query(), false).await
+        }
+        "/aircraft/installed/rescan" => {
+            installed_aircraft::installed(State(state), method, request.uri().query(), true).await
+        }
         _ if method == Method::POST => {
             if endpoint_policy::is_registered("POST", &path) {
                 frontend_api::not_implemented_post_endpoint(&path)
@@ -462,6 +525,7 @@ struct AppState {
     account_status: Arc<std::sync::RwLock<sim_state::AccountStatus>>,
     nav_packs: Arc<nav_pack::NavPackStore>,
     simulator_control: Arc<std::sync::RwLock<Option<sim_bridge::SimulatorControl>>>,
+    installed_aircraft: Arc<installed_aircraft::InstalledAircraftStore>,
 }
 
 impl AppState {
@@ -484,6 +548,11 @@ impl AppState {
             .read()
             .ok()
             .and_then(|control| control.clone())
+    }
+
+    /// The cache of the installed aircraft.
+    fn installed_aircraft(&self) -> Arc<installed_aircraft::InstalledAircraftStore> {
+        Arc::clone(&self.installed_aircraft)
     }
 }
 

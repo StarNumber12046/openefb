@@ -1867,3 +1867,225 @@ fn serves_the_simulator_status_like_the_original() {
 
     server.shutdown();
 }
+
+#[test]
+fn serves_the_installed_aircraft_routes_like_the_original() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    // The scan reads the simulator directories of the settings, so the test
+    // uses a settings file of its own.
+    let settings = test_app_data().join("Settings.json");
+    server.set_installed_aircraft_settings_path(settings.clone());
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The route needs the access of the connector, so an anonymous request
+    // is denied by the access policy of the original.
+    let anonymous = http_get(server.local_addr, "/aircraft/installed");
+    assert_eq!(anonymous.status, 403);
+    assert_eq!(
+        anonymous.header("x-efbx-access-error"),
+        Some("missing_token")
+    );
+
+    // Before the first scan the original reports that nothing was scanned.
+    let scanned = http_request(
+        server.local_addr,
+        "GET",
+        "/aircraft/installed",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(scanned.status, 200);
+    assert_eq!(scanned.header("content-type"), Some("application/json"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&scanned.body).expect("valid aircraft JSON");
+    assert_eq!(body["Success"], serde_json::json!(false));
+    assert_eq!(body["ScanSkipped"], serde_json::json!(true));
+    assert_eq!(
+        body["Reason"],
+        serde_json::Value::String("not_scanned_yet".to_owned())
+    );
+    assert!(body["ScannedAtUtc"].is_null());
+    assert_eq!(body["Count"], serde_json::json!(0));
+    assert!(body["Items"].as_array().expect("the items").is_empty());
+
+    // The original only accepts the two simulators of Microsoft Flight
+    // Simulator.
+    let invalid = http_request(
+        server.local_addr,
+        "GET",
+        "/aircraft/installed?sim=2021",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(invalid.status, 400);
+    assert_eq!(invalid.header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&invalid.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::Value::String("invalid_sim".to_owned())
+    );
+    assert_eq!(
+        body["details"],
+        serde_json::Value::String(
+            "Use sim=2020 or sim=2024, or omit sim to return all installed aircraft.".to_owned()
+        )
+    );
+
+    // The rescan refreshes the cache before it answers.
+    let rescan = http_request(
+        server.local_addr,
+        "GET",
+        "/aircraft/installed/rescan",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(rescan.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&rescan.body).expect("valid aircraft JSON");
+    assert!(body["ScannedAtUtc"].is_string());
+    let reason = body["Reason"].as_str().expect("the reason of the scan");
+    assert!(
+        matches!(
+            reason,
+            "ok" | "package_folders_not_found" | "scan_partial_failure" | "scan_exception"
+        ),
+        "the scan reported {reason}"
+    );
+
+    // The simulator of the aircraft can be selected.
+    let selected = http_request(
+        server.local_addr,
+        "GET",
+        "/aircraft/installed?sim=2020",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(selected.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&selected.body).expect("valid aircraft JSON");
+    assert_eq!(body["Count"], serde_json::json!(0));
+
+    // The original dispatches the route without regard to the case of the
+    // path.
+    let mixed_case = http_request(
+        server.local_addr,
+        "GET",
+        "/Aircraft/Installed",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(mixed_case.status, 200);
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_installed_aircraft_of_a_package_folder() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+
+    // The settings of the connector name the package folder of the
+    // simulator.
+    let root = test_app_data();
+    let packages = root.join("packages");
+    let package = packages.join("Community").join("pmdg-aircraft");
+    let airplane = package.join("SimObjects").join("Airplanes").join("pmdg737");
+    fs::create_dir_all(&airplane).expect("the aircraft folder");
+    fs::write(
+        package.join("manifest.json"),
+        br#"{"content_type":"AIRCRAFT","title":"PMDG 737","creator":"PMDG"}"#,
+    )
+    .expect("the manifest");
+    fs::write(
+        airplane.join("aircraft.cfg"),
+        "[fltsim.0]\ntitle = \"PMDG 737\"\nui_type = \"PMDG 737\"\n",
+    )
+    .expect("the aircraft configuration");
+    fs::write(airplane.join("panel.cfg"), "").expect("the panel configuration");
+    fs::write(
+        root.join("Settings.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "root": { "loggedInUserID": "12345" },
+            "12345": {
+                "index": {
+                    "msfsDirectories": {
+                        "sims": {
+                            "MSFS2024": {
+                                "installedPackagesPaths": [packages.to_string_lossy()]
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+        .expect("the settings"),
+    )
+    .expect("the settings file");
+    server.set_installed_aircraft_settings_path(root.join("Settings.json"));
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let rescan = http_request(
+        server.local_addr,
+        "GET",
+        "/aircraft/installed/rescan",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(rescan.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&rescan.body).expect("valid aircraft JSON");
+    assert_eq!(body["Success"], serde_json::json!(true));
+    assert_eq!(body["ScanSkipped"], serde_json::json!(false));
+    assert_eq!(body["Reason"], serde_json::Value::String("ok".to_owned()));
+    assert_eq!(body["Count"], serde_json::json!(1));
+    let item = &body["Items"][0];
+    assert_eq!(
+        item["FolderName"],
+        serde_json::Value::String("pmdg-aircraft".to_owned())
+    );
+    assert_eq!(
+        item["AircraftFolder"],
+        serde_json::Value::String("pmdg737".to_owned())
+    );
+    assert_eq!(
+        item["Title"],
+        serde_json::Value::String("PMDG 737".to_owned())
+    );
+    assert_eq!(
+        item["Creator"],
+        serde_json::Value::String("PMDG".to_owned())
+    );
+    assert_eq!(
+        item["SourceType"],
+        serde_json::Value::String("Community".to_owned())
+    );
+    assert_eq!(item["SourceSim"], serde_json::json!(["MSFS2024"]));
+    assert_eq!(
+        item["Variants"][0]["Title"],
+        serde_json::Value::String("PMDG 737".to_owned())
+    );
+
+    // The simulator of the aircraft can be selected.
+    let selected = http_request(
+        server.local_addr,
+        "GET",
+        "/aircraft/installed?sim=2024",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&selected.body).expect("valid aircraft JSON");
+    assert_eq!(body["Count"], serde_json::json!(1));
+
+    let other = http_request(
+        server.local_addr,
+        "GET",
+        "/aircraft/installed?sim=2020",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value = serde_json::from_slice(&other.body).expect("valid aircraft JSON");
+    assert_eq!(body["Count"], serde_json::json!(0));
+
+    server.shutdown();
+}

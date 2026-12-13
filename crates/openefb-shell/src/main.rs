@@ -228,6 +228,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         server.set_user_group(user_group);
     }
 
+    // The original scans the package folders of the simulators when it
+    // starts, so the frontend can ask for the installed aircraft.
+    server.start_installed_aircraft_scan();
+
     info!(address = %server.local_addr, "OpenEFB server listening");
     let server_addr = Rc::new(server.local_addr.to_string());
 
