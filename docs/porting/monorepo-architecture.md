@@ -64,8 +64,10 @@ startup and passes the same validated values to the account client and server
 composition. A missing group disables its dependent operation. The account
 client keeps legacy paths, aliases, authentication forms, and status mapping
 inside its adapter boundary; callers receive typed account facts. The
-account-portal CORS exception is derived from the configured portal origin and
-is absent when that origin is unset.
+application-store and billing-summary routes derive their endpoints from the
+account-web and billing groups and do not fall back when either group is
+unset. The account-portal CORS exception is derived from the configured portal
+origin and is absent when that origin is unset.
 
 The compatibility target is the 251-route `/efbx/...` contract documented in
 the reverse-engineering route inventory. The route and caller policy is

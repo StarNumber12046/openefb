@@ -6,7 +6,7 @@
 //! catalogue of the application store.
 
 use std::sync::RwLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::State;
@@ -14,9 +14,15 @@ use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use reqwest::Client;
 use serde_json::{json, Value};
+use url::Url;
 
+use super::account_client::{transport_failure, APP_STORE_PATH};
 use super::json_text;
+use super::origin::{OriginBase, OriginConfig, OriginError, OriginGroup};
 use super::AppState;
+
+/// The summary of the billing account.
+const BILLING_SUMMARY_PATH: &str = "/billing/summary-paddle.php";
 
 /// The identifier of the retired application of the route manual.
 const RETIRED_APP_ID: &str = "RMLITE";
@@ -24,53 +30,34 @@ const RETIRED_APP_ID: &str = "RMLITE";
 /// The folder of the retired application of the route manual.
 const RETIRED_APP_FOLDER: &str = "routemanuallite";
 
-/// The client and the endpoints of the efbX backend.
+/// The client for the application-store and billing origins.
 ///
-/// The endpoints are configurable so that the tests can point the routes at
-/// a mock backend.
+/// A missing origin disables the dependent route. The service never falls
+/// back to another origin.
 pub(crate) struct CloudService {
     client: Client,
-    app_store_url: RwLock<String>,
-    billing_summary_url: RwLock<String>,
-    billing_api_url: RwLock<String>,
-    developer_url: RwLock<String>,
-    dev_data_url: RwLock<String>,
+    origins: OriginConfig,
+    app_store_override: RwLock<Option<String>>,
+    billing_summary_override: RwLock<Option<String>>,
+    billing_api_override: RwLock<Option<String>>,
+    developer_override: RwLock<Option<String>>,
+    dev_data_override: RwLock<Option<String>>,
 }
 
 impl CloudService {
-    /// Builds the client of the backend of efbX.
-    ///
-    /// The original names the addresses of the services of efbX in its own
-    /// code, and the port keeps them, so that the port works against the
-    /// services of efbX. The environment or the caller may replace every
-    /// address, so that the port may work against another backend later.
-    pub(crate) fn new() -> Result<Self, reqwest::Error> {
-        let client = Client::builder().timeout(Duration::from_secs(15)).build()?;
+    pub(crate) fn new(origins: OriginConfig) -> Result<Self, reqwest::Error> {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
         Ok(Self {
             client,
-            app_store_url: RwLock::new(
-                super::vendor::address(super::vendor::APP_STORE_VARIABLE, super::vendor::APP_STORE)
-                    .unwrap_or_default(),
-            ),
-            billing_summary_url: RwLock::new(
-                super::vendor::address(super::vendor::BILLING_VARIABLE, super::vendor::BILLING)
-                    .unwrap_or_default(),
-            ),
-            billing_api_url: RwLock::new(
-                super::vendor::folder(
-                    super::vendor::BILLING_API_VARIABLE,
-                    super::vendor::BILLING_API,
-                )
-                .unwrap_or_default(),
-            ),
-            developer_url: RwLock::new(
-                super::vendor::folder(super::vendor::DEVELOPER_VARIABLE, super::vendor::DEVELOPER)
-                    .unwrap_or_default(),
-            ),
-            dev_data_url: RwLock::new(
-                super::vendor::folder(super::vendor::DEV_DATA_VARIABLE, super::vendor::DEV_DATA)
-                    .unwrap_or_default(),
-            ),
+            origins,
+            app_store_override: RwLock::new(None),
+            billing_summary_override: RwLock::new(None),
+            billing_api_override: RwLock::new(None),
+            developer_override: RwLock::new(None),
+            dev_data_override: RwLock::new(None),
         })
     }
 
@@ -79,121 +66,114 @@ impl CloudService {
         &self.client
     }
 
-    fn app_store_url(&self) -> String {
-        self.app_store_url
-            .read()
-            .map(|url| url.clone())
-            .unwrap_or_else(|_| super::vendor::APP_STORE.to_owned())
-    }
-
-    fn billing_summary_url(&self) -> String {
-        self.billing_summary_url
-            .read()
-            .map(|url| url.clone())
-            .unwrap_or_else(|_| super::vendor::BILLING.to_owned())
-    }
-
-    /// The address of the service that drives the payments of the account.
-    ///
-    /// The original names the whole address of every route of the billing, so
-    /// that the port may replace the service that drives the payments.
-    pub(crate) fn billing_api_url(&self) -> Option<String> {
-        let url = self
-            .billing_api_url
-            .read()
-            .map(|url| url.clone())
-            .unwrap_or_else(|_| super::vendor::BILLING_API.to_owned());
-        if url.trim().is_empty() {
-            None
-        } else {
-            Some(url)
+    fn app_store_url(&self) -> Result<Url, OriginError> {
+        match self.override_url(&self.app_store_override, OriginGroup::AccountWeb)? {
+            Some(url) => Ok(url),
+            None => self
+                .origins
+                .endpoint(OriginGroup::AccountWeb, APP_STORE_PATH),
         }
     }
 
+    fn billing_summary_url(&self) -> Result<Url, OriginError> {
+        match self.override_url(&self.billing_summary_override, OriginGroup::Billing)? {
+            Some(url) => Ok(url),
+            None => self
+                .origins
+                .endpoint(OriginGroup::Billing, BILLING_SUMMARY_PATH),
+        }
+    }
+
+    /// The address of the service that drives the payments of the account.
+    pub(crate) fn billing_api_url(&self) -> Option<String> {
+        if let Ok(Some(url)) =
+            self.override_url(&self.billing_api_override, OriginGroup::Billing)
+        {
+            return Some(folder_url(url));
+        }
+        self.origins
+            .endpoint(OriginGroup::Billing, "/billing/")
+            .ok()
+            .map(folder_url)
+    }
+
     pub(crate) fn set_app_store_url(&self, url: Option<String>) {
-        if let Ok(mut configured) = self.app_store_url.write() {
-            *configured = url.unwrap_or_else(|| super::vendor::APP_STORE.to_owned());
+        if let Ok(mut configured) = self.app_store_override.write() {
+            *configured = url.filter(|value| !value.trim().is_empty());
         }
     }
 
     pub(crate) fn set_billing_summary_url(&self, url: Option<String>) {
-        if let Ok(mut configured) = self.billing_summary_url.write() {
-            *configured = url.unwrap_or_else(|| super::vendor::BILLING.to_owned());
+        if let Ok(mut configured) = self.billing_summary_override.write() {
+            *configured = url.filter(|value| !value.trim().is_empty());
         }
     }
 
     /// Replaces the address of the service that drives the payments.
     pub(crate) fn set_billing_api_url(&self, url: Option<String>) {
-        if let Ok(mut configured) = self.billing_api_url.write() {
-            *configured = url
-                .map(|value| {
-                    if value.ends_with('/') {
-                        value
-                    } else {
-                        format!("{value}/")
-                    }
-                })
-                .unwrap_or_default();
+        if let Ok(mut configured) = self.billing_api_override.write() {
+            *configured = url.filter(|value| !value.trim().is_empty());
         }
     }
 
     /// The address of the service of the developers of efbX.
     pub(crate) fn developer_url(&self) -> Option<String> {
-        let url = self
-            .developer_url
-            .read()
-            .map(|url| url.clone())
-            .unwrap_or_else(|_| super::vendor::DEVELOPER.to_owned());
-        if url.trim().is_empty() {
-            None
-        } else {
-            Some(url)
+        if let Ok(Some(url)) =
+            self.override_url(&self.developer_override, OriginGroup::AccountApi)
+        {
+            return Some(folder_url(url));
         }
+        self.origins
+            .endpoint(OriginGroup::AccountApi, "/developer/")
+            .ok()
+            .map(folder_url)
     }
 
     /// The address of the service of the data of the developers of efbX.
     pub(crate) fn dev_data_url(&self) -> Option<String> {
-        let url = self
-            .dev_data_url
-            .read()
-            .map(|url| url.clone())
-            .unwrap_or_else(|_| super::vendor::DEV_DATA.to_owned());
-        if url.trim().is_empty() {
-            None
-        } else {
-            Some(url)
+        if let Ok(Some(url)) =
+            self.override_url(&self.dev_data_override, OriginGroup::AccountWeb)
+        {
+            return Some(folder_url(url));
         }
+        self.origins
+            .endpoint(OriginGroup::AccountWeb, "/data/")
+            .ok()
+            .map(folder_url)
     }
 
     /// Replaces the address of the service of the developers of efbX.
     pub(crate) fn set_developer_url(&self, url: Option<String>) {
-        if let Ok(mut configured) = self.developer_url.write() {
-            *configured = url
-                .map(|value| {
-                    if value.ends_with('/') {
-                        value
-                    } else {
-                        format!("{value}/")
-                    }
-                })
-                .unwrap_or_default();
+        if let Ok(mut configured) = self.developer_override.write() {
+            *configured = url.filter(|value| !value.trim().is_empty());
         }
     }
 
     /// Replaces the address of the service of the data of the developers.
     pub(crate) fn set_dev_data_url(&self, url: Option<String>) {
-        if let Ok(mut configured) = self.dev_data_url.write() {
-            *configured = url
-                .map(|value| {
-                    if value.ends_with('/') {
-                        value
-                    } else {
-                        format!("{value}/")
-                    }
-                })
-                .unwrap_or_default();
+        if let Ok(mut configured) = self.dev_data_override.write() {
+            *configured = url.filter(|value| !value.trim().is_empty());
         }
     }
+
+    fn override_url(
+        &self,
+        value: &RwLock<Option<String>>,
+        group: OriginGroup,
+    ) -> Result<Option<Url>, OriginError> {
+        let Some(value) = value.read().ok().and_then(|value| value.clone()) else {
+            return Ok(None);
+        };
+        OriginBase::parse(group, &value, self.origins.profile())
+            .map(|base| Some(base.url().clone()))
+    }
+}
+
+fn folder_url(mut url: Url) -> String {
+    if !url.path().ends_with('/') {
+        url.set_path(&format!("{}/", url.path()));
+    }
+    url.to_string()
 }
 
 /// The response of `GET /efbx/apps/catalogue`.
@@ -221,20 +201,51 @@ pub(crate) async fn app_catalogue(State(state): State<AppState>, method: Method)
     };
 
     let service = &state.cloud;
-    let url = format!(
-        "{}?stream={}",
-        service.app_store_url(),
-        super::escape_data_string(&stream)
-    );
-    let response = service.client.get(url).bearer_auth(token).send().await;
-    let Ok(response) = response else {
+    let Ok(mut url) = service.app_store_url() else {
         return no_store(json_response(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({ "error": "App catalogue unavailable" }),
         ));
     };
+    url.set_query(Some(&format!(
+        "stream={}",
+        super::escape_data_string(&stream)
+    )));
+    let started = Instant::now();
+    let origin = service
+        .origins
+        .get(OriginGroup::AccountWeb)
+        .map(|base| base.origin())
+        .unwrap_or_default();
+    let response = service.client.get(url).bearer_auth(token).send().await;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::debug!(
+                group = %OriginGroup::AccountWeb,
+                origin = %origin,
+                path = APP_STORE_PATH,
+                duration_ms = started.elapsed().as_millis() as u64,
+                failure_class = transport_failure(&error),
+                "The application-store request failed"
+            );
+            return no_store(json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "error": "App catalogue unavailable" }),
+            ));
+        }
+    };
 
     let status = response.status();
+    tracing::debug!(
+        group = %OriginGroup::AccountWeb,
+        origin = %origin,
+        path = APP_STORE_PATH,
+        status = status.as_u16(),
+        duration_ms = started.elapsed().as_millis() as u64,
+        failure_class = if status.is_success() { "none" } else { "http_status" },
+        "The application-store request completed"
+    );
     let bytes = response.bytes().await.unwrap_or_default();
     let mut body = bytes.to_vec();
     if status.is_success() {
@@ -270,15 +281,30 @@ pub(crate) async fn billing_summary(State(state): State<AppState>, method: Metho
     };
 
     let service = &state.cloud;
-    let response = service
-        .client
-        .get(service.billing_summary_url())
-        .bearer_auth(code)
-        .send()
-        .await;
+    let Ok(url) = service.billing_summary_url() else {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "success": false, "error": "Billing origin is not configured" }),
+        );
+    };
+    let started = Instant::now();
+    let origin = service
+        .origins
+        .get(OriginGroup::Billing)
+        .map(|base| base.origin())
+        .unwrap_or_default();
+    let response = service.client.get(url).bearer_auth(code).send().await;
     let response = match response {
         Ok(response) => response,
         Err(error) => {
+            tracing::debug!(
+                group = %OriginGroup::Billing,
+                origin = %origin,
+                path = BILLING_SUMMARY_PATH,
+                duration_ms = started.elapsed().as_millis() as u64,
+                failure_class = transport_failure(&error),
+                "The billing-summary request failed"
+            );
             return json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 json!({ "success": false, "error": error.to_string() }),
@@ -287,6 +313,15 @@ pub(crate) async fn billing_summary(State(state): State<AppState>, method: Metho
     };
 
     let status = response.status();
+    tracing::debug!(
+        group = %OriginGroup::Billing,
+        origin = %origin,
+        path = BILLING_SUMMARY_PATH,
+        status = status.as_u16(),
+        duration_ms = started.elapsed().as_millis() as u64,
+        failure_class = if status.is_success() { "none" } else { "http_status" },
+        "The billing-summary request completed"
+    );
     let text = response.text().await.unwrap_or_default();
     if status.is_success() {
         if let Ok(document) = serde_json::from_str::<Value>(&text) {

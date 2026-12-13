@@ -60,7 +60,7 @@ that the deployment owns with environment variables before starting the shell:
 | Service group | Environment variable |
 | --- | --- |
 | Account API | `OPENEFB_ORIGIN_ACCOUNT_API` |
-| Account web | `OPENEFB_ORIGIN_ACCOUNT_WEB` |
+| Account web (catalogue and app store) | `OPENEFB_ORIGIN_ACCOUNT_WEB` |
 | Account portal | `OPENEFB_ORIGIN_ACCOUNT_PORTAL` |
 | Artifacts | `OPENEFB_ORIGIN_ARTIFACTS` |
 | Static data | `OPENEFB_ORIGIN_STATIC_DATA` |
@@ -68,7 +68,7 @@ that the deployment owns with environment variables before starting the shell:
 | Social | `OPENEFB_ORIGIN_SOCIAL` |
 | Presence | `OPENEFB_ORIGIN_PRESENCE` |
 | Discord | `OPENEFB_ORIGIN_DISCORD` |
-| Billing | `OPENEFB_ORIGIN_BILLING` |
+| Billing (subscription summary) | `OPENEFB_ORIGIN_BILLING` |
 | Maps | `OPENEFB_ORIGIN_MAPS` |
 | History | `OPENEFB_ORIGIN_HISTORY` |
 | Third party | `OPENEFB_ORIGIN_THIRD_PARTY` |

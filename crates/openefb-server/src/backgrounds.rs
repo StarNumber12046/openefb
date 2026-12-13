@@ -10,6 +10,8 @@ use std::time::SystemTime;
 
 use serde_json::{json, Value};
 
+use super::legacy_migration::LEGACY_BACKGROUND_LOCATIONS;
+
 /// The presets of the backgrounds of the airlines.
 const PRESETS: &[&str] = &[
     "aer-lingus",
@@ -139,12 +141,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("QLK", "QFA"),
 ];
 
-/// The legacy locations of the manual background.
-const LEGACY_LOCATIONS: &[&str] = &[
-    "https://repo.efbx.io/bgs/",
-    "https://tiles.efbx.io/bgs/",
-    "img/bgs/",
-];
+/// The local location of a manual background without a leading slash.
+const RELATIVE_MANUAL_LOCATION: &str = "img/bgs/";
 
 /// The location of a manual background.
 const MANUAL_LOCATION: &str = "/img/bgs/";
@@ -274,10 +272,13 @@ pub(crate) fn is_preset(name: &str) -> bool {
 
 /// Moves a legacy location of a background to the location of the frontend.
 pub(crate) fn normalise_manual(value: &str) -> String {
-    for legacy in LEGACY_LOCATIONS {
+    for legacy in LEGACY_BACKGROUND_LOCATIONS {
         if let Some(rest) = value.strip_prefix(legacy) {
             return format!("{MANUAL_LOCATION}{rest}");
         }
+    }
+    if let Some(rest) = value.strip_prefix(RELATIVE_MANUAL_LOCATION) {
+        return format!("{MANUAL_LOCATION}{rest}");
     }
     value.to_owned()
 }
@@ -337,17 +338,17 @@ fn new_epoch() -> String {
 mod tests {
     use super::{
         background_state_payload, normalise_manual, resolve_preset, BackgroundSelection,
-        BackgroundState,
+        BackgroundState, LEGACY_BACKGROUND_LOCATIONS,
     };
 
     #[test]
     fn moves_the_legacy_locations_to_the_frontend() {
         assert_eq!(
-            normalise_manual("https://repo.efbx.io/bgs/lufthansa.jpg"),
+            normalise_manual(&format!("{}lufthansa.jpg", LEGACY_BACKGROUND_LOCATIONS[0])),
             "/img/bgs/lufthansa.jpg"
         );
         assert_eq!(
-            normalise_manual("https://tiles.efbx.io/bgs/lufthansa.jpg"),
+            normalise_manual(&format!("{}lufthansa.jpg", LEGACY_BACKGROUND_LOCATIONS[1])),
             "/img/bgs/lufthansa.jpg"
         );
         assert_eq!(

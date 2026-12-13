@@ -1598,7 +1598,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // parking brake when it publishes the progress of the departure.
     gsx.set_sim_state(Arc::clone(&sim_state));
     let cloud = Arc::new(
-        cloud_api::CloudService::new().map_err(|error| std::io::Error::other(error.to_string()))?,
+        cloud_api::CloudService::new(config.origins.clone())
+            .map_err(|error| std::io::Error::other(error.to_string()))?,
     );
     let weather = Arc::new(
         weather::WeatherService::new().map_err(|error| std::io::Error::other(error.to_string()))?,

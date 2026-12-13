@@ -196,12 +196,16 @@ impl TestFrontend {
     }
 
     fn start(&self) -> openefb_server::ServerHandle {
+        self.start_with_origins(test_origins())
+    }
+
+    fn start_with_origins(&self, origins: OriginConfig) -> openefb_server::ServerHandle {
         spawn_server(ServerConfig {
             bind_addr: "127.0.0.1:0".parse().expect("valid test address"),
             app_name: "OpenEFB Test",
             app_version: "test-version",
             frontend_root: Some(self.root.clone()),
-            origins: test_origins(),
+            origins,
         })
         .expect("start test server")
     }
@@ -4632,14 +4636,6 @@ fn refuses_the_state_of_the_fenix_doors_with_another_method() {
 #[test]
 fn publishes_the_catalogue_of_the_application_store() {
     let frontend = TestFrontend::create();
-    let mut server = frontend.start();
-
-    server.bind_account("12345").expect("bind the test account");
-    server
-        .apply_session(&test_session(), &[])
-        .expect("apply the test session");
-    let index = http_get(server.local_addr, "/");
-    let token = bootstrap_token(&index);
 
     // The original resolves the stream of the account before it asks the
     // store for the catalogue.
@@ -4654,14 +4650,23 @@ fn publishes_the_catalogue_of_the_application_store() {
                 .to_owned(),
         ),
     ]);
+    let mut origins = OriginConfig::default();
+    origins
+        .set(
+            OriginGroup::AccountWeb,
+            Some(&format!("http://{}", backend.address)),
+        )
+        .expect("configure the mock account web origin");
+    let mut server = frontend.start_with_origins(origins);
+
+    server.bind_account("12345").expect("bind the test account");
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the test session");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
     server.set_session_service(Arc::new(mock_session_service(backend.address)));
-    server.set_cloud_endpoints(
-        Some(format!(
-            "http://{}/php/getAppStoreData.php",
-            backend.address
-        )),
-        None,
-    );
 
     let response = http_request(
         server.local_addr,
@@ -5555,6 +5560,53 @@ fn shuts_the_application_down() {
 }
 
 #[test]
+fn disables_the_catalogue_of_the_application_store_without_an_origin() {
+    let frontend = TestFrontend::create();
+    let backend = MockBackend::start(vec![(
+        "POST /version/checkVersion.php".to_owned(),
+        r#"{"success":true,"deviceKnown":true,"userGroup":0}"#.to_owned(),
+    )]);
+    let mut origins = OriginConfig::default();
+    origins
+        .set(
+            OriginGroup::AccountApi,
+            Some(&format!("http://{}", backend.address)),
+        )
+        .expect("configure the mock account API origin");
+    let mut server = frontend.start_with_origins(origins);
+
+    server.bind_account("12345").expect("bind the test account");
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the test session");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    server.set_session_service(Arc::new(mock_session_service(backend.address)));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/apps/catalogue",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 503);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("App catalogue unavailable")
+    );
+    assert_eq!(
+        backend.requests().len(),
+        1,
+        "the disabled application store must not receive a request"
+    );
+
+    server.shutdown();
+}
+
+#[test]
 fn refuses_the_catalogue_of_the_application_store_without_a_session() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
@@ -5580,7 +5632,18 @@ fn refuses_the_catalogue_of_the_application_store_without_a_session() {
 #[test]
 fn publishes_the_summary_of_the_billing_account() {
     let frontend = TestFrontend::create();
-    let mut server = frontend.start();
+    let backend = MockBackend::start(vec![(
+        "GET /billing/summary-paddle.php".to_owned(),
+        r#"{"success":true,"status":"active"}"#.to_owned(),
+    )]);
+    let mut origins = OriginConfig::default();
+    origins
+        .set(
+            OriginGroup::Billing,
+            Some(&format!("http://{}", backend.address)),
+        )
+        .expect("configure the mock billing origin");
+    let mut server = frontend.start_with_origins(origins);
     let app_data = test_app_data();
     fs::write(
         app_data.join("Settings.json"),
@@ -5592,18 +5655,6 @@ fn publishes_the_summary_of_the_billing_account() {
     server.bind_account("12345").expect("bind the test account");
     let index = http_get(server.local_addr, "/");
     let token = bootstrap_token(&index);
-
-    let backend = MockBackend::start(vec![(
-        "GET /billing/summary-paddle.php".to_owned(),
-        r#"{"success":true,"status":"active"}"#.to_owned(),
-    )]);
-    server.set_cloud_endpoints(
-        None,
-        Some(format!(
-            "http://{}/billing/summary-paddle.php",
-            backend.address
-        )),
-    );
 
     let response = http_request(
         server.local_addr,
@@ -5626,6 +5677,47 @@ fn publishes_the_summary_of_the_billing_account() {
     assert_eq!(
         settings["root"]["billing"]["status"],
         serde_json::json!("active")
+    );
+
+    let requests = backend.requests();
+    assert!(requests
+        .iter()
+        .any(|request| request.contains("GET /billing/summary-paddle.php")));
+    assert!(requests.iter().any(|request| request
+        .to_ascii_lowercase()
+        .contains("authorization: bearer stored-access-token")));
+
+    server.shutdown();
+}
+
+#[test]
+fn disables_the_summary_of_the_billing_account_without_an_origin() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/billing/summary",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 500);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Billing origin is not configured")
     );
 
     server.shutdown();

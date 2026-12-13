@@ -401,7 +401,10 @@ impl AccountSessionService {
             )
             .await
         {
-            Ok(response) => Ok(response.body),
+            Ok(response) => {
+                let _ = response.status;
+                Ok(response.body)
+            }
             Err(VersionClientError::Disabled(_)) => Err(VersionCheckFailure::transport(
                 "the account origin is not configured".to_owned(),
             )),

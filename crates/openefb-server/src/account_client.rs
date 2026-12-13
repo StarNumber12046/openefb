@@ -17,8 +17,7 @@ const VALIDATE_PATH: &str = "/auth/validate.php";
 const REFRESH_PATH: &str = "/auth/refreshTokens.php";
 const VERSION_PATH: &str = "/version/checkVersion.php";
 const USER_APPS_PATH: &str = "/php/getUserApps.php";
-#[allow(dead_code)]
-const APP_STORE_PATH: &str = "/php/getAppStoreData.php";
+pub(crate) const APP_STORE_PATH: &str = "/php/getAppStoreData.php";
 
 const USER_ID_KEYS: &[&str] = &["userId", "userID"];
 const USERNAME_KEYS: &[&str] = &["username", "userName"];
@@ -102,7 +101,6 @@ pub(crate) struct AppStoreData {
 }
 
 /// A version response that preserves the upstream status and body.
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct VersionResponse {
     pub(crate) status: StatusCode,
@@ -533,6 +531,7 @@ impl AccountClient {
         })?;
         let status = response.status();
         tracing::debug!(
+            group = %request.group,
             origin = %origin,
             path = request.path,
             status = status.as_u16(),
@@ -544,7 +543,7 @@ impl AccountClient {
     }
 }
 
-fn transport_failure(error: &reqwest::Error) -> &'static str {
+pub(crate) fn transport_failure(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "timeout"
     } else if error.is_connect() {
