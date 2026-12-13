@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Extension, Request, State};
@@ -23,7 +23,10 @@ mod app_catalogue;
 mod connector_api;
 mod connector_http;
 mod device_identity;
+mod door_api;
+mod door_core;
 mod endpoint_policy;
+mod fenix;
 mod frontend_api;
 mod fuel_api;
 mod fuel_core;
@@ -620,6 +623,11 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         installed_version: Arc::clone(&installed_version),
         session: Arc::clone(&session),
         session_service: Arc::clone(&session_service),
+        fenix: Some(Arc::new(fenix::FenixClient::new())),
+        busy_doors: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        pending_equipment: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        pmdg_cdu_busy: Arc::new(std::sync::Mutex::new(false)),
+        manual_door_commands: Arc::new(AtomicI64::new(0)),
     };
     let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -749,6 +757,14 @@ async fn dispatch(
             fuel_api::reset_aircraft(State(state), method, request).await
         }
         "/efbx/setpayload" => payload_api::payload_set(State(state), method, request).await,
+        "/efbx/doors/set" => door_api::manual_door_set(State(state), method, request).await,
+        "/efbx/doors/equipment/release" => {
+            door_api::pmdg_external_equipment_release(State(state), method, request).await
+        }
+        "/efbx/doors/fenix/state" => door_api::fenix_door_states(State(state), method).await,
+        "/efbx/ground-equipment/gpu" => {
+            door_api::profile_gpu_set(State(state), method, request).await
+        }
         "/aircraft/installed" => {
             installed_aircraft::installed(State(state), method, request.uri().query(), false).await
         }
@@ -795,6 +811,16 @@ struct AppState {
     installed_version: Arc<std::sync::RwLock<Option<String>>>,
     session: Arc<std::sync::RwLock<Option<AuthenticatedSession>>>,
     session_service: Arc<std::sync::RwLock<Option<Arc<AccountSessionService>>>>,
+    /// The client of the GraphQL service of the Fenix aircraft.
+    fenix: Option<Arc<fenix::FenixClient>>,
+    /// The doors that a command is still operating.
+    busy_doors: Arc<std::sync::Mutex<std::collections::HashSet<i64>>>,
+    /// The external equipment that a request is still releasing.
+    pending_equipment: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Whether the CDU of the PMDG 737 is busy.
+    pmdg_cdu_busy: Arc<std::sync::Mutex<bool>>,
+    /// The sequence of the commands of the doors.
+    manual_door_commands: Arc<AtomicI64>,
 }
 
 impl AppState {
@@ -911,6 +937,14 @@ impl AppState {
             .read()
             .ok()
             .and_then(|profiles| profiles.clone())
+    }
+
+    /// The number of the next command of a door.
+    ///
+    /// The original counts the commands of the doors with an atomic
+    /// counter that it never resets.
+    fn next_manual_door_command_id(&self) -> i64 {
+        self.manual_door_commands.fetch_add(1, Ordering::AcqRel) + 1
     }
 }
 

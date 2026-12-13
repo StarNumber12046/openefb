@@ -2576,6 +2576,33 @@ const TEST_AIRCRAFT_PROFILES: &str = r#"{
       "name": "Generic Test Aircraft",
       "fuel": { "route": "generic_msfs_tanks", "gsxRefuelRateKgPerMinute": 1200 },
       "payload": { "route": "generic_msfs_stations" },
+      "doors": {
+        "route": "msfs2024_native",
+        "doorControls": [
+          {
+            "pointIndex": 0,
+            "id": "point_0",
+            "showOnDoorsPage": true,
+            "doorNames": [ "LEFT FWD ENTRY" ]
+          },
+          {
+            "pointIndex": 1,
+            "id": "point_1",
+            "showOnDoorsPage": true,
+            "doorNames": [ "RIGHT FWD ENTRY" ]
+          }
+        ]
+      },
+      "groundEquipment": {
+        "route": "lvars",
+        "stateMonitors": {
+          "gpu": {
+            "lvar": "L:TEST_GPU",
+            "connectedValue": 1,
+            "disconnectedValue": 0
+          }
+        }
+      },
       "aircraftFolderContains": [ "test" ]
     }
   ]
@@ -2588,6 +2615,10 @@ struct FakeAircraft {
     stations: Vec<openefb_server::PayloadStation>,
     written_fuel: std::sync::Mutex<Vec<(String, f64)>>,
     written_payload: std::sync::Mutex<Vec<(i64, f64)>>,
+    written_variables: std::sync::Mutex<Vec<(String, f64)>>,
+    written_doors: std::sync::Mutex<Vec<(String, String, bool)>>,
+    written_equipment: std::sync::Mutex<Vec<String>>,
+    written_gpu: std::sync::Mutex<Vec<String>>,
 }
 
 impl FakeAircraft {
@@ -2620,7 +2651,27 @@ impl FakeAircraft {
             ],
             written_fuel: std::sync::Mutex::new(Vec::new()),
             written_payload: std::sync::Mutex::new(Vec::new()),
+            written_variables: std::sync::Mutex::new(Vec::new()),
+            written_doors: std::sync::Mutex::new(Vec::new()),
+            written_equipment: std::sync::Mutex::new(Vec::new()),
+            written_gpu: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    /// The doors that the routes wrote.
+    fn doors(&self) -> Vec<(String, String, bool)> {
+        self.written_doors
+            .lock()
+            .map(|doors| doors.clone())
+            .unwrap_or_default()
+    }
+
+    /// The local variables that the routes wrote.
+    fn variables(&self) -> Vec<(String, f64)> {
+        self.written_variables
+            .lock()
+            .map(|variables| variables.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -2681,20 +2732,93 @@ impl openefb_server::AircraftOps for FakeAircraft {
             Ok(())
         })
     }
+
+    fn set_local_variable<'a>(
+        &'a self,
+        name: &'a str,
+        value: f64,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if let Ok(mut written) = self.written_variables.lock() {
+                written.push((name.to_owned(), value));
+            }
+            Ok(())
+        })
+    }
+
+    fn set_door_state<'a>(
+        &'a self,
+        route: &'a str,
+        control: &'a openefb_server::aircraft_ops::DoorControl,
+        open: bool,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if let Ok(mut written) = self.written_doors.lock() {
+                written.push((route.to_owned(), control.id.clone(), open));
+            }
+            Ok(())
+        })
+    }
+
+    fn release_external_equipment<'a>(
+        &'a self,
+        equipment: &'a str,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if let Ok(mut written) = self.written_equipment.lock() {
+                written.push(equipment.to_owned());
+            }
+            Ok(())
+        })
+    }
+
+    fn set_pmdg_gpu<'a>(
+        &'a self,
+        connected: bool,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if let Ok(mut written) = self.written_gpu.lock() {
+                written.push(format!("pmdg:{connected}"));
+            }
+            Ok(())
+        })
+    }
+
+    fn set_ifly_gpu<'a>(
+        &'a self,
+        connected: bool,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if let Ok(mut written) = self.written_gpu.lock() {
+                written.push(format!("ifly:{connected}"));
+            }
+            Ok(())
+        })
+    }
 }
 
 /// Starts a server that believes that a supported aircraft is loaded.
 fn start_with_aircraft(frontend: &TestFrontend) -> openefb_server::ServerHandle {
+    start_with_fake_aircraft(frontend).0
+}
+
+/// Starts a server that believes that a supported aircraft is loaded and
+/// returns the fake aircraft with it.
+fn start_with_fake_aircraft(
+    frontend: &TestFrontend,
+) -> (openefb_server::ServerHandle, Arc<FakeAircraft>) {
     let server = frontend.start();
     server.bind_account("12345").expect("bind the test account");
     server.set_aircraft_profiles(Some(Arc::new(
         openefb_server::AircraftProfileCatalogue::parse(TEST_AIRCRAFT_PROFILES)
             .expect("the test aircraft profiles"),
     )));
-    server.set_aircraft_ops(Arc::new(FakeAircraft::new()));
+    let aircraft = Arc::new(FakeAircraft::new());
+    server.set_aircraft_ops(Arc::clone(&aircraft) as Arc<dyn openefb_server::AircraftOps>);
 
     let mut state = SimState {
         connected: true,
+        running: true,
         title: Some("Test Aircraft".to_owned()),
         aircraft_folder: Some("test-aircraft".to_owned()),
         ..SimState::default()
@@ -2703,7 +2827,7 @@ fn start_with_aircraft(frontend: &TestFrontend) -> openefb_server::ServerHandle 
     state.location.engines_running = vec![false, false];
     state.updated_at = Some(SystemTime::now());
     server.publish_sim_state(state);
-    server
+    (server, aircraft)
 }
 
 #[test]
@@ -2890,6 +3014,341 @@ fn writes_the_payload_of_the_aircraft() {
     assert_eq!(body["requestedPayloadKg"], serde_json::json!(1000.0));
     assert_eq!(body["appliedPayloadKg"], serde_json::json!(1000.0));
     assert_eq!(body["appliedZfwKg"], serde_json::json!(41000.0));
+
+    server.shutdown();
+}
+
+/// The body of a door command of the test aircraft.
+fn door_body(section: &str, open: bool) -> String {
+    serde_json::json!({
+        "section": section,
+        "open": open,
+        "aircraftTitle": "Test Aircraft",
+        "aircraftFolder": "test-aircraft",
+    })
+    .to_string()
+}
+
+#[test]
+fn refuses_a_door_command_without_a_section() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original requires a boolean open value and a section.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/doors/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"open": true}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("A door section and boolean open value are required.")
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/doors/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"section": "point_0", "open": "yes"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("A door section and boolean open value are required.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn reads_a_door_command_with_a_byte_order_mark() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original reads the body with a reader that detects the byte
+    // order mark of the document.
+    let mut body = vec![0xEF, 0xBB, 0xBF];
+    body.extend_from_slice(br#"{"open": true}"#);
+    let response = http_post(
+        server.local_addr,
+        "/efbx/doors/set",
+        &[("X-EFBX-Access", &token)],
+        &body,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("A door section and boolean open value are required.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_door_command_for_another_aircraft() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let body = serde_json::json!({
+        "section": "point_0",
+        "open": true,
+        "aircraftTitle": "Another Aircraft",
+        "aircraftFolder": "test-aircraft",
+    })
+    .to_string();
+    let response = http_post(
+        server.local_addr,
+        "/efbx/doors/set",
+        &[("X-EFBX-Access", &token)],
+        body.as_bytes(),
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Aircraft changed or is not ready on the ground. Refresh and try again.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_door_without_a_control_mapping() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/doors/set",
+        &[("X-EFBX-Access", &token)],
+        door_body("point_9", true).as_bytes(),
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("This door has no supported control mapping.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn accepts_a_door_command() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_fake_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/doors/set",
+        &[("X-EFBX-Access", &token)],
+        door_body("point_0", true).as_bytes(),
+    );
+    assert_eq!(response.status, 202);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid door JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["accepted"], serde_json::json!(true));
+    assert_eq!(body["completed"], serde_json::json!(false));
+    assert_eq!(body["section"], serde_json::json!("point_0"));
+    assert_eq!(body["open"], serde_json::json!(true));
+    assert!(body["commandId"].as_i64().expect("a command number") >= 1);
+
+    // The original sends the command to the simulator in the background.
+    let mut doors = Vec::new();
+    for _ in 0..100 {
+        doors = aircraft.doors();
+        if !doors.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        doors,
+        vec![("msfs2024_native".to_owned(), "point_0".to_owned(), true)]
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_an_unknown_external_equipment_item() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/doors/equipment/release",
+        &[("X-EFBX-Access", &token)],
+        br#"{"equipment": "stairs_middle"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Unknown external equipment item.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_release_of_the_equipment_of_another_aircraft() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let body = serde_json::json!({
+        "equipment": "stairs_forward",
+        "aircraftTitle": "Test Aircraft",
+        "aircraftFolder": "test-aircraft",
+    })
+    .to_string();
+    let response = http_post(
+        server.local_addr,
+        "/efbx/doors/equipment/release",
+        &[("X-EFBX-Access", &token)],
+        body.as_bytes(),
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("The PMDG 737 is not ready or has changed. Refresh and try again.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_ground_power_command_without_a_boolean() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/ground-equipment/gpu",
+        &[("X-EFBX-Access", &token)],
+        br#"{"connected": "yes"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("connected must be true or false.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn switches_the_ground_power_unit_through_a_local_variable() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_fake_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let body = serde_json::json!({
+        "connected": true,
+        "aircraftTitle": "Test Aircraft",
+        "aircraftFolder": "test-aircraft",
+    })
+    .to_string();
+    let response = http_post(
+        server.local_addr,
+        "/efbx/ground-equipment/gpu",
+        &[("X-EFBX-Access", &token)],
+        body.as_bytes(),
+    );
+    assert_eq!(response.status, 202);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid ground power JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["accepted"], serde_json::json!(true));
+    assert_eq!(body["connected"], serde_json::json!(true));
+    assert_eq!(body["monitor"], serde_json::json!("L:TEST_GPU"));
+    assert_eq!(body["value"], serde_json::json!(1.0));
+    assert_eq!(aircraft.variables(), vec![("L:TEST_GPU".to_owned(), 1.0)]);
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_that_the_doors_of_the_fenix_aircraft_are_not_ready() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/doors/fenix/state",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 409);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("fenix_not_ready"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_state_of_the_fenix_doors_with_another_method() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original registers the route for GET only, so the access policy
+    // of the connector refuses a POST before the handler of the route sees
+    // it. The handler of the original answers 405 when the policy lets the
+    // request through in the audit mode.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/doors/fenix/state",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(
+        response.header("x-efbx-access-error"),
+        Some("page_not_allowed")
+    );
 
     server.shutdown();
 }

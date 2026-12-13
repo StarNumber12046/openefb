@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 
 use crate::sim_state::SimStateStore;
 
+pub use crate::aircraft_profiles::DoorControl;
 pub use crate::fuel_core::FuelTankStatus;
 
 /// The number of pounds in one kilogram.
@@ -58,6 +59,47 @@ pub enum AircraftCommand {
         index: i64,
         /// The weight of the station in kilograms.
         weight_kg: f64,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Writes a local variable of the simulator.
+    SetLocalVariable {
+        /// The name of the variable.
+        name: String,
+        /// The value of the variable.
+        value: f64,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Operates a door of the aircraft.
+    SetDoor {
+        /// The route of the door adapter of the aircraft.
+        route: String,
+        /// The door to operate.
+        control: DoorControl,
+        /// Whether the door should be open.
+        open: bool,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Releases the stairs or the loader of the PMDG 737.
+    ReleaseExternalEquipment {
+        /// The item that the request names.
+        equipment: String,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Switches the ground power unit through the CDU of the PMDG 737.
+    SetPmdgGpu {
+        /// Whether the unit should be connected.
+        connected: bool,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Switches the ground power unit through the flight bag of the iFly.
+    SetIflyGpu {
+        /// Whether the unit should be connected.
+        connected: bool,
         /// The answer of the simulator thread.
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -155,6 +197,43 @@ pub trait AircraftOps: Send + Sync {
         index: i64,
         weight_kg: f64,
     ) -> AircraftFuture<'a, Result<(), String>>;
+
+    /// Writes a local variable of the simulator.
+    ///
+    /// The original writes the variables of the ground equipment with the
+    /// name of the variable itself.
+    fn set_local_variable<'a>(
+        &'a self,
+        name: &'a str,
+        value: f64,
+    ) -> AircraftFuture<'a, Result<(), String>>;
+
+    /// Operates a door of the aircraft.
+    ///
+    /// The original sends the door command to the thread that owns the
+    /// SimConnect session, because the adapter of the aircraft needs the
+    /// session to write the door.
+    fn set_door_state<'a>(
+        &'a self,
+        route: &'a str,
+        control: &'a DoorControl,
+        open: bool,
+    ) -> AircraftFuture<'a, Result<(), String>>;
+
+    /// Releases the stairs or the loader of the PMDG 737.
+    ///
+    /// The original drives the CDU of the aircraft to release the item and
+    /// waits for the confirmation of the simulator.
+    fn release_external_equipment<'a>(
+        &'a self,
+        equipment: &'a str,
+    ) -> AircraftFuture<'a, Result<(), String>>;
+
+    /// Switches the ground power unit through the CDU of the PMDG 737.
+    fn set_pmdg_gpu<'a>(&'a self, connected: bool) -> AircraftFuture<'a, Result<(), String>>;
+
+    /// Switches the ground power unit through the flight bag of the iFly.
+    fn set_ifly_gpu<'a>(&'a self, connected: bool) -> AircraftFuture<'a, Result<(), String>>;
 }
 
 /// The operations that read the state of the simulator and write to it.
@@ -283,6 +362,90 @@ impl AircraftOps for SimulatorAircraftOps {
                 weight_kg,
                 reply,
             })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn set_local_variable<'a>(
+        &'a self,
+        name: &'a str,
+        value: f64,
+    ) -> AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::SetLocalVariable {
+                name: name.to_owned(),
+                value,
+                reply,
+            })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn set_door_state<'a>(
+        &'a self,
+        route: &'a str,
+        control: &'a DoorControl,
+        open: bool,
+    ) -> AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::SetDoor {
+                route: route.to_owned(),
+                control: control.clone(),
+                open,
+                reply,
+            })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn release_external_equipment<'a>(
+        &'a self,
+        equipment: &'a str,
+    ) -> AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::ReleaseExternalEquipment {
+                equipment: equipment.to_owned(),
+                reply,
+            })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn set_pmdg_gpu<'a>(&'a self, connected: bool) -> AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::SetPmdgGpu { connected, reply })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn set_ifly_gpu<'a>(&'a self, connected: bool) -> AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::SetIflyGpu { connected, reply })?;
             wait.await
                 .map_err(|_| "The simulator connection is closed.".to_owned())?
         })

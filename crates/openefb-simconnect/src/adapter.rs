@@ -5,6 +5,7 @@
 //! same state machine, but behind the transport trait, so that it can be
 //! tested with a fake transport.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -89,6 +90,10 @@ pub struct Adapter<T: SimConnectTransport> {
     telemetry: Mutex<Telemetry>,
     state: Mutex<AdapterState>,
     definitions_ready: AtomicBool,
+    /// The events of the aircraft profiles that the port mapped.
+    profile_events: HashMap<u32, u32>,
+    /// The next free event of the connector.
+    next_profile_event: u32,
 }
 
 impl<T: SimConnectTransport> Adapter<T> {
@@ -114,6 +119,8 @@ impl<T: SimConnectTransport> Adapter<T> {
                 consecutive_failures: 0,
             }),
             definitions_ready: AtomicBool::new(false),
+            profile_events: HashMap::new(),
+            next_profile_event: FIRST_PROFILE_EVENT,
         }
     }
 
@@ -393,7 +400,115 @@ impl<T: SimConnectTransport> Adapter<T> {
             weight_kg,
         )
     }
+
+    /// Writes a local variable of the simulator.
+    ///
+    /// The original writes the variables of the ground equipment with the
+    /// name of the variable itself and the unit `number`.
+    pub fn set_local_variable(&mut self, name: &str, value: f64) -> Result<(), TransportError> {
+        self.transport.clear_data_definition(LOCAL_VARIABLE_SET)?;
+        self.transport.add_to_data_definition(
+            LOCAL_VARIABLE_SET,
+            &crate::definition::Field::new(
+                name,
+                Some("number"),
+                crate::definition::DataType::Float64,
+            ),
+        )?;
+        self.transport.set_data_on_sim_object(
+            LOCAL_VARIABLE_SET,
+            OBJECT_ID_USER,
+            DATA_SET_FLAG_DEFAULT,
+            value,
+        )
+    }
+
+    /// Writes the goal of an interactive point of the aircraft.
+    ///
+    /// The original writes the variable `INTERACTIVE POINT GOAL:<index>` to
+    /// move the doors of the native aircraft of Microsoft Flight
+    /// Simulator.
+    pub fn set_interactive_point_goal(
+        &mut self,
+        point_index: i64,
+        open: bool,
+    ) -> Result<(), TransportError> {
+        let variable = format!("INTERACTIVE POINT GOAL:{point_index}");
+        self.transport
+            .clear_data_definition(INTERACTIVE_POINT_GOAL_SET)?;
+        self.transport.add_to_data_definition(
+            INTERACTIVE_POINT_GOAL_SET,
+            &crate::definition::Field::new(
+                &variable,
+                Some("number"),
+                crate::definition::DataType::Float64,
+            ),
+        )?;
+        self.transport.set_data_on_sim_object(
+            INTERACTIVE_POINT_GOAL_SET,
+            OBJECT_ID_USER,
+            DATA_SET_FLAG_DEFAULT,
+            if open { 1.0 } else { 0.0 },
+        )
+    }
+
+    /// Maps an event of the connector to an event of the simulator.
+    ///
+    /// The original maps the event of the profile of an aircraft to the
+    /// name `#<number>` and keeps the mapping for the session.
+    pub fn map_client_event_to_sim_event(
+        &mut self,
+        event_id: u32,
+        name: &str,
+    ) -> Result<(), TransportError> {
+        self.transport.map_client_event_to_sim_event(event_id, name)
+    }
+
+    /// Maps the event of a profile of an aircraft to an event of the
+    /// simulator.
+    ///
+    /// The original keeps the mapping of every event of the profile for
+    /// the session and hands out the next free event of the connector.
+    pub fn map_profile_event(&mut self, event_id: u32) -> Result<u32, TransportError> {
+        if let Some(mapped) = self.profile_events.get(&event_id) {
+            return Ok(*mapped);
+        }
+        let mapped = self.next_profile_event;
+        self.transport
+            .map_client_event_to_sim_event(mapped, &format!("#{event_id}"))?;
+        self.next_profile_event = self.next_profile_event.wrapping_add(1);
+        self.profile_events.insert(event_id, mapped);
+        Ok(mapped)
+    }
+
+    /// Sends an event of the connector to the simulator.
+    pub fn transmit_client_event(
+        &mut self,
+        object_id: u32,
+        event_id: u32,
+        event_data: u32,
+        group_id: u32,
+        flags: u32,
+    ) -> Result<(), TransportError> {
+        self.transport
+            .transmit_client_event(object_id, event_id, event_data, group_id, flags)
+    }
 }
+
+/// The first event that the port maps for an aircraft profile.
+///
+/// The original starts its own events at this number.
+pub const FIRST_PROFILE_EVENT: u32 = 1_912_602_624;
+
+/// The id of the data definition that writes one local variable.
+///
+/// The original replaces this definition before every write, so that it
+/// always holds exactly one datum.
+pub const LOCAL_VARIABLE_SET: u32 = 5;
+
+/// The id of the data definition that writes the goal of an interactive
+/// point.
+pub const INTERACTIVE_POINT_GOAL_SET: u32 = 6;
 
 /// The id of the data definition that writes the weight of one payload
 /// station.
@@ -490,6 +605,25 @@ mod tests {
             _object_id: u32,
             _flags: u32,
             _value: f64,
+        ) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn map_client_event_to_sim_event(
+            &mut self,
+            _event_id: u32,
+            _name: &str,
+        ) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn transmit_client_event(
+            &mut self,
+            _object_id: u32,
+            _event_id: u32,
+            _event_data: u32,
+            _group_id: u32,
+            _flags: u32,
         ) -> Result<(), TransportError> {
             Ok(())
         }

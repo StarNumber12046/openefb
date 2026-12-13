@@ -52,7 +52,7 @@ behind it.
 ## Phase 4 — aircraft and GSX integration
 
 - [x] Fuel and payload routes.
-- [ ] Door and ground-equipment routes.
+- [x] Door and ground-equipment routes.
 - [ ] GSX command orchestration.
 - [ ] Aircraft-specific adapters: PMDG, Fenix, FlyByWire, IniBuilds, iFly,
       TFDi, BlueBird, FS Labs.

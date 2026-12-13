@@ -233,8 +233,123 @@ fn apply_command<T: SimConnectTransport>(adapter: &mut Adapter<T>, command: Airc
                 .map_err(|error| error.to_string());
             let _ = reply.send(result);
         }
+        AircraftCommand::SetLocalVariable { name, value, reply } => {
+            let result = adapter
+                .set_local_variable(&name, value)
+                .map_err(|error| error.to_string());
+            let _ = reply.send(result);
+        }
+        AircraftCommand::SetDoor {
+            route,
+            control,
+            open,
+            reply,
+        } => {
+            let result = apply_door_command(adapter, &route, &control, open);
+            let _ = reply.send(result);
+        }
+        AircraftCommand::ReleaseExternalEquipment { equipment, reply } => {
+            let _ = reply.send(Err(pmdg_cdu_unavailable(&equipment)));
+        }
+        AircraftCommand::SetPmdgGpu { connected, reply } => {
+            let _ = reply.send(Err(pmdg_cdu_unavailable(requested_state(connected))));
+        }
+        AircraftCommand::SetIflyGpu { connected, reply } => {
+            let _ = reply.send(Err(format!(
+                "The electronic flight bag of the iFly 737 MAX is not available to {} the ground power unit.",
+                requested_state(connected)
+            )));
+        }
     }
 }
+
+/// The state that a request asks for.
+///
+/// The original names the state of the ground power unit in the message of
+/// its errors.
+fn requested_state(connected: bool) -> &'static str {
+    if connected {
+        "connect"
+    } else {
+        "disconnect"
+    }
+}
+
+/// The answer of the connector when the CDU of the PMDG 737 cannot be read.
+///
+/// The original refuses every command of the CDU when the screen of the
+/// aircraft does not broadcast its state.
+fn pmdg_cdu_unavailable(item: &str) -> String {
+    format!(
+        "PMDG 737 FO CDU readback is required to {item}. Enable EnableCDUBroadcast.1=1 under [SDK] in the active PMDG options INI file, then reload/restart the aircraft."
+    )
+}
+
+/// Operates a door of the aircraft.
+///
+/// The original sends the door command to the adapter of the route of the
+/// aircraft. The port writes the doors that the simulator accepts as a
+/// local variable or as an interactive point.
+fn apply_door_command<T: SimConnectTransport>(
+    adapter: &mut Adapter<T>,
+    route: &str,
+    control: &crate::aircraft_ops::DoorControl,
+    open: bool,
+) -> Result<(), String> {
+    match route {
+        "msfs2024_native" => {
+            let Some(point) = control.point_index else {
+                return Err("The door has no interactive point.".to_owned());
+            };
+            adapter
+                .set_interactive_point_goal(point, open)
+                .map_err(|error| error.to_string())
+        }
+        "pmdg_737_lvar" => {
+            let Some(event) = control.event else {
+                return Err("The door has no event.".to_owned());
+            };
+            // The original maps the event of the profile to the name
+            // `#<number>` and sends it with the group of the PMDG events.
+            let client_event = adapter
+                .map_profile_event(event)
+                .map_err(|error| error.to_string())?;
+            adapter
+                .transmit_client_event(
+                    openefb_simconnect::adapter::OBJECT_ID_USER,
+                    client_event,
+                    0,
+                    PMDG_NG3_EVENT_GROUP,
+                    EVENT_FLAG_GROUPID_IS_PRIORITY,
+                )
+                .map_err(|error| error.to_string())
+        }
+        "bbs_757_toggle" => adapter
+            .set_local_variable(BBS_757_DOOR_VARIABLE, control.door_id as f64)
+            .map_err(|error| error.to_string()),
+        "tfdi_md11_lvars" => {
+            let Some(name) = control.lvar.strip_prefix("L:MD11_EXT_DOOR_") else {
+                return Err("Unrecognised TFDi MD-11 door LVAR.".to_owned());
+            };
+            let variable = format!("L:MD11_EXT_DOOR_CMD_{name}");
+            adapter
+                .set_local_variable(&variable, if open { 100.0 } else { 0.0 })
+                .map_err(|error| error.to_string())
+        }
+        other => Err(format!(
+            "Manual control is unavailable for this door route: {other}."
+        )),
+    }
+}
+
+/// The variable that toggles a door of the BlueBird 757.
+const BBS_757_DOOR_VARIABLE: &str = "L:BBS_EFBX_SET_DOOR";
+
+/// The group of the events of the PMDG aircraft.
+const PMDG_NG3_EVENT_GROUP: u32 = 1;
+
+/// The flag that makes the group of an event a priority.
+const EVENT_FLAG_GROUPID_IS_PRIORITY: u32 = 1;
 
 /// Receives the messages of the simulator and publishes the telemetry.
 fn poll_once<T: SimConnectTransport>(

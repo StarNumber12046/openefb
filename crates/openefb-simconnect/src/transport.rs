@@ -251,6 +251,29 @@ pub trait SimConnectTransport: Send {
         flags: u32,
         value: f64,
     ) -> Result<(), TransportError>;
+
+    /// Maps an event of the connector to an event of the simulator.
+    ///
+    /// The original maps the event of the profile of an aircraft to the
+    /// name `#<number>` before it sends the event.
+    fn map_client_event_to_sim_event(
+        &mut self,
+        event_id: u32,
+        name: &str,
+    ) -> Result<(), TransportError>;
+
+    /// Sends an event of the connector to the simulator.
+    ///
+    /// The original sends the events of the PMDG aircraft with the group of
+    /// the PMDG events and the flag that makes the group a priority.
+    fn transmit_client_event(
+        &mut self,
+        object_id: u32,
+        event_id: u32,
+        event_data: u32,
+        group_id: u32,
+        flags: u32,
+    ) -> Result<(), TransportError>;
 }
 
 /// The value of the native `SIMCONNECT_DATATYPE` enumeration.
@@ -348,6 +371,25 @@ impl SimConnectTransport for UnavailableTransport {
         _object_id: u32,
         _flags: u32,
         _value: f64,
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn map_client_event_to_sim_event(
+        &mut self,
+        _event_id: u32,
+        _name: &str,
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn transmit_client_event(
+        &mut self,
+        _object_id: u32,
+        _event_id: u32,
+        _event_data: u32,
+        _group_id: u32,
+        _flags: u32,
     ) -> Result<(), TransportError> {
         Ok(())
     }

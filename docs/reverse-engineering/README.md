@@ -13,6 +13,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [Phase 2 frontend integration](phase-2-frontend-integration.md)
 - [The SimConnect architecture](simconnect.md)
 - [The fuel and payload routes](fuel-and-payload-routes.md)
+- [The door and ground-equipment routes](door-and-ground-equipment-routes.md)
 - [Account session and VATSIM OAuth](account-session-and-oauth.md)
 - [The account bootstrap routes](account-bootstrap-routes.md)
 - [Application package (`app.bin`) format](app-bin-format.md)

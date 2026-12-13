@@ -21,6 +21,74 @@ pub const GENERIC_PAYLOAD_ROUTE: &str = "generic_msfs_stations";
 /// The name of the file that holds the profiles.
 pub const PROFILES_FILE_NAME: &str = "AircraftProfiles.json";
 
+/// One door of the door page of the frontend.
+///
+/// The original reads the doors of a profile into a `GsxDoorControl` and
+/// uses the fields of that structure to operate the door.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DoorControl {
+    /// The identifier of the door on the door page.
+    pub id: String,
+    /// Whether the frontend shows the door on its door page.
+    pub show_on_doors_page: bool,
+    /// Whether GSX addresses the door by its interactive point.
+    pub gsx_by_point: bool,
+    /// The section of GSX that the door belongs to.
+    pub gsx_section: Option<String>,
+    /// The interactive point of the door.
+    pub point_index: Option<i64>,
+    /// The event that the PMDG aircraft uses for the door.
+    pub event: Option<u32>,
+    /// The data reference of the Fenix aircraft.
+    pub data_ref: String,
+    /// The local variable of the door.
+    pub lvar: String,
+    /// The number of the door of the BlueBird 757.
+    pub door_id: i64,
+    /// The names of the door.
+    pub door_names: Vec<String>,
+}
+
+impl DoorControl {
+    /// The name that the frontend shows for the door.
+    ///
+    /// The original uses the first name of the control and falls back to an
+    /// empty string.
+    pub fn name(&self) -> &str {
+        self.door_names
+            .first()
+            .map(String::as_str)
+            .unwrap_or_default()
+    }
+}
+
+/// The monitor of the ground power unit of an aircraft.
+///
+/// The original reads the monitor from the `stateMonitors.gpu` object of the
+/// ground equipment settings of the profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroundEquipmentMonitor {
+    /// The local variable that holds the state of the unit.
+    pub lvar: String,
+    /// The second local variable that holds the state of the unit.
+    pub second_lvar: Option<String>,
+    /// The value that means that the unit is connected.
+    pub connected_value: f64,
+    /// The value that means that the unit is disconnected.
+    pub disconnected_value: f64,
+}
+
+impl GroundEquipmentMonitor {
+    /// The value that the monitor uses for the requested state.
+    pub fn value_for(&self, connected: bool) -> f64 {
+        if connected {
+            self.connected_value
+        } else {
+            self.disconnected_value
+        }
+    }
+}
+
 /// One profile of the document.
 #[derive(Debug, Clone)]
 pub struct AircraftProfile {
@@ -105,6 +173,141 @@ impl AircraftProfile {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default()
+    }
+
+    /// The route of the door adapter of the profile.
+    ///
+    /// The original returns the route of the door settings without
+    /// normalising it and reports an empty string when the profile has no
+    /// door settings.
+    pub fn door_route(&self) -> &str {
+        self.doors
+            .as_ref()
+            .and_then(|doors| doors.get("route"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
+    /// The doors of the profile.
+    ///
+    /// The original reads the `doorControls` array of the door settings.
+    /// Every control keeps the fields that the route of the aircraft uses.
+    pub fn door_controls(&self) -> Vec<DoorControl> {
+        let Some(doors) = self.doors.as_ref() else {
+            return Vec::new();
+        };
+        let Some(controls) = doors.get("doorControls").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        controls.iter().map(parse_door_control).collect()
+    }
+
+    /// The route of the ground equipment adapter of the profile.
+    ///
+    /// The original trims the route and writes it in lower case.
+    pub fn ground_equipment_route(&self) -> String {
+        self.ground_equipment
+            .as_ref()
+            .and_then(|equipment| equipment.get("route"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase()
+    }
+
+    /// The monitor of the ground power unit of the profile.
+    ///
+    /// The original refuses a monitor whose variable is not a local
+    /// variable, whose values are not finite or whose connected and
+    /// disconnected values are the same.
+    pub fn ground_equipment_gpu_monitor(&self) -> Option<GroundEquipmentMonitor> {
+        let gpu = self
+            .ground_equipment
+            .as_ref()?
+            .get("stateMonitors")?
+            .get("gpu")?
+            .as_object()?;
+        let connected_value = read_number(gpu.get("connectedValue")?)?;
+        let disconnected_value = read_number(gpu.get("disconnectedValue")?)?;
+        let lvar = gpu
+            .get("lvar")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if !is_local_variable(&lvar)
+            || !connected_value.is_finite()
+            || !disconnected_value.is_finite()
+            || connected_value == disconnected_value
+        {
+            return None;
+        }
+        Some(GroundEquipmentMonitor {
+            lvar,
+            second_lvar: gpu
+                .get("secondLvar")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            connected_value,
+            disconnected_value,
+        })
+    }
+}
+
+/// Reads one door control of the document.
+///
+/// The original deserializes the control into a `GsxDoorControl`, so a
+/// value that is not an object is refused and the fields that are missing
+/// keep their default.
+fn parse_door_control(entry: &Value) -> DoorControl {
+    DoorControl {
+        id: entry
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        show_on_doors_page: entry
+            .get("showOnDoorsPage")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        gsx_by_point: entry
+            .get("gsxByPoint")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        gsx_section: entry
+            .get("gsxSection")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        point_index: entry.get("pointIndex").and_then(Value::as_i64),
+        event: entry
+            .get("event")
+            .and_then(Value::as_u64)
+            .map(|event| event as u32),
+        data_ref: entry
+            .get("dataRef")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        lvar: entry
+            .get("lvar")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        door_id: entry.get("doorId").and_then(Value::as_i64).unwrap_or(0),
+        door_names: entry
+            .get("doorNames")
+            .and_then(Value::as_array)
+            .map(|names| {
+                names
+                    .iter()
+                    .map(|name| match name {
+                        Value::String(text) => text.clone(),
+                        Value::Null => String::new(),
+                        other => other.to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 

@@ -86,6 +86,8 @@ type CallDispatchFn = unsafe extern "system" fn(
     *mut c_void,
 ) -> i32;
 type ClearDataDefinitionFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+type MapClientEventToSimEventFn = unsafe extern "system" fn(*mut c_void, u32, *const c_char) -> i32;
+type TransmitClientEventFn = unsafe extern "system" fn(*mut c_void, u32, u32, u32, u32, u32) -> i32;
 
 // The native call of `SimConnect_SetDataOnSimObject` is a C variadic
 // function. The original registers a structure with a single double and
@@ -104,6 +106,8 @@ struct NativeLibrary {
     call_dispatch: CallDispatchFn,
     clear_data_definition: ClearDataDefinitionFn,
     set_data_on_sim_object: SetDataOnSimObjectFn,
+    map_client_event_to_sim_event: MapClientEventToSimEventFn,
+    transmit_client_event: TransmitClientEventFn,
 }
 
 // The library handle is only used to resolve the exports. The library itself
@@ -141,6 +145,12 @@ impl NativeLibrary {
                 resolve::<ClearDataDefinitionFn>(module, "SimConnect_ClearDataDefinition")?;
             let set_data_on_sim_object =
                 resolve::<SetDataOnSimObjectFn>(module, "SimConnect_SetDataOnSimObject")?;
+            let map_client_event_to_sim_event = resolve::<MapClientEventToSimEventFn>(
+                module,
+                "SimConnect_MapClientEventToSimEvent",
+            )?;
+            let transmit_client_event =
+                resolve::<TransmitClientEventFn>(module, "SimConnect_TransmitClientEvent")?;
             Ok(Self {
                 module,
                 open,
@@ -151,6 +161,8 @@ impl NativeLibrary {
                 call_dispatch,
                 clear_data_definition,
                 set_data_on_sim_object,
+                map_client_event_to_sim_event,
+                transmit_client_event,
             })
         }
     }
@@ -426,6 +438,60 @@ impl SimConnectTransport for NativeTransport {
         if result < 0 {
             return Err(TransportError::Native {
                 operation: "SimConnect_SetDataOnSimObject",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn map_client_event_to_sim_event(
+        &mut self,
+        event_id: u32,
+        name: &str,
+    ) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let name = CString::new(name).map_err(|_| TransportError::Native {
+            operation: "SimConnect_MapClientEventToSimEvent",
+            hresult: -1,
+        })?;
+        let result = unsafe {
+            (self.library.map_client_event_to_sim_event)(self.session, event_id, name.as_ptr())
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_MapClientEventToSimEvent",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn transmit_client_event(
+        &mut self,
+        object_id: u32,
+        event_id: u32,
+        event_data: u32,
+        group_id: u32,
+        flags: u32,
+    ) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let result = unsafe {
+            (self.library.transmit_client_event)(
+                self.session,
+                object_id,
+                event_id,
+                event_data,
+                group_id,
+                flags,
+            )
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_TransmitClientEvent",
                 hresult: result,
             });
         }
