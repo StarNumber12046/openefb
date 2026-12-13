@@ -739,7 +739,23 @@ impl AppState {
         };
         let catalogue = service.load_catalogue(&session).await?;
         self.app_catalogue.replace(&catalogue);
+        self.refresh_local_app_catalogue().await;
         Ok(())
+    }
+
+    /// Refreshes the catalogue of locally installed applications.
+    ///
+    /// Local applications are stored separately from the account catalogue so
+    /// an account refresh cannot remove them. The archive key is required to
+    /// read their opt-in metadata.
+    async fn refresh_local_app_catalogue(&self) {
+        let excluded_folders = self.app_catalogue.account_folders();
+        match self.archives.discover_local_apps(&excluded_folders).await {
+            Ok(entries) => self.app_catalogue.set_local(&entries),
+            Err(error) => {
+                tracing::warn!(%error, "the local application catalogue could not be refreshed");
+            }
+        }
     }
 
     /// The account facts that the simulator status reports.

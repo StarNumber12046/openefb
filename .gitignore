@@ -4,6 +4,11 @@
 # Rust build artifacts
 /target/
 
+# Application content extracted from an installation and the local packages
+# that are built from it. Neither belongs in the repository.
+/apps/cs2/
+/dist/
+
 # Editor and OS files
 .DS_Store
 Thumbs.db

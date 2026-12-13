@@ -241,6 +241,7 @@ pub(crate) async fn app_catalogue(State(state): State<AppState>, method: Method)
         return unknown_post_endpoint("/efbx/settings/apps");
     }
 
+    state.refresh_local_app_catalogue().await;
     json_response(state.app_catalogue.to_json())
 }
 
@@ -253,6 +254,7 @@ pub(crate) async fn app_ids(State(state): State<AppState>, method: Method) -> Re
         return unknown_post_endpoint("/efbx/settings/appids");
     }
 
+    state.refresh_local_app_catalogue().await;
     json_response(state.app_catalogue.ids())
 }
 
@@ -698,7 +700,7 @@ fn sha256_hex_uppercase(value: &[u8]) -> String {
 }
 
 /// Reads a request body with a size limit.
-async fn read_body(request: Request, limit: usize) -> Result<Vec<u8>, StatusCode> {
+pub(crate) async fn read_body(request: Request, limit: usize) -> Result<Vec<u8>, StatusCode> {
     if let Some(length) = request
         .headers()
         .get(header::CONTENT_LENGTH)

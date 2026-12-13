@@ -8,9 +8,12 @@ use std::time::{Duration, Instant};
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{info, warn};
 use zip::ZipArchive;
+
+use super::app_catalogue::AppCatalogueEntry;
 
 const ARCHIVE_CACHE_IDLE_LIMIT: Duration = Duration::from_secs(60);
 
@@ -260,6 +263,48 @@ impl AppArchiveStore {
         }
     }
 
+    /// Discovers locally installed applications from their archive metadata.
+    ///
+    /// A local application opts in with `"local": true` in
+    /// `json/config.json`. The archive key must already be configured, and
+    /// account-catalogue folders are excluded so an account application is
+    /// never published a second time as a local application.
+    pub(crate) async fn discover_local_apps(
+        &self,
+        excluded_folders: &[String],
+    ) -> Result<Vec<AppCatalogueEntry>, ArchiveError> {
+        let Some(frontend_root) = self.frontend_root.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if !self.has_key() {
+            return Ok(Vec::new());
+        }
+
+        let mut entries = Vec::new();
+        for folder in local_archive_folders(frontend_root).await? {
+            if excluded_folders
+                .iter()
+                .any(|excluded| excluded.eq_ignore_ascii_case(&folder))
+            {
+                continue;
+            }
+
+            match self.lookup(&folder, "json/config.json").await {
+                Ok(ArchiveLookup::Found(bytes)) => {
+                    if let Some(entry) = parse_local_app_entry(&folder, bytes.as_slice()) {
+                        info!(app = %folder, "Discovered a locally installed application");
+                        entries.push(entry);
+                    }
+                }
+                Ok(ArchiveLookup::Missing) => {}
+                Err(error) => {
+                    warn!(%error, app = %folder, "failed to inspect a local application archive");
+                }
+            }
+        }
+        Ok(entries)
+    }
+
     fn cached_archive(&self, cache_key: &str) -> Option<Arc<DecodedArchive>> {
         let caches = self.caches.lock().ok()?;
         let cache = caches.get(cache_key).cloned()?;
@@ -291,6 +336,125 @@ impl AppArchiveStore {
             caches.clear();
         }
     }
+}
+
+/// Lists the immediate application folders that contain an encrypted archive.
+async fn local_archive_folders(root: &Path) -> Result<Vec<String>, ArchiveError> {
+    let mut reader = tokio::fs::read_dir(root).await?;
+    let mut folders = Vec::new();
+
+    while let Some(entry) = reader.next_entry().await? {
+        if !entry.file_type().await?.is_dir() {
+            continue;
+        }
+        let archive_path = entry.path().join("app.bin");
+        match tokio::fs::metadata(&archive_path).await {
+            Ok(metadata) if metadata.is_file() => {
+                if let Some(folder) = entry.file_name().to_str() {
+                    folders.push(folder.to_owned());
+                }
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    folders.sort_by_key(|folder| folder.to_ascii_lowercase());
+    Ok(folders)
+}
+
+/// Reads the catalogue metadata of an opted-in local application.
+fn parse_local_app_entry(folder: &str, bytes: &[u8]) -> Option<AppCatalogueEntry> {
+    let document: Value = serde_json::from_slice(bytes).ok()?;
+    if !json_truthy(document.get("local")) {
+        return None;
+    }
+
+    let configured_folder = config_string(&document, &["appFolder", "appfolder"])?;
+    if !configured_folder.eq_ignore_ascii_case(folder) {
+        warn!(
+            app = %folder,
+            configured_folder = %configured_folder,
+            "ignored local application metadata for a different folder"
+        );
+        return None;
+    }
+
+    let id = config_string(&document, &["appID", "appId"]).unwrap_or_else(|| folder.to_owned());
+    if id.trim().is_empty() {
+        return None;
+    }
+    let app_name =
+        config_string(&document, &["appName", "AppName"]).unwrap_or_else(|| folder.to_owned());
+    let app_img = config_string(&document, &["appImg", "AppImg"])
+        .and_then(|value| local_app_image(folder, &value));
+    let app_description = config_string(&document, &["appDescription", "AppDescription"]);
+    let auto_open = config_string(&document, &["autoOpen", "AutoOpen"]);
+
+    Some(AppCatalogueEntry {
+        id,
+        folder_name: folder.to_owned(),
+        app_name: Some(app_name),
+        app_img,
+        app_hash: None,
+        app_description,
+        auto_open,
+    })
+}
+
+/// Reads the first non-empty string property from a configuration document.
+fn config_string(document: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        document
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+/// Whether a configuration flag explicitly enables a behavior.
+fn json_truthy(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Number(value)) => value.as_i64() == Some(1),
+        Some(Value::String(value)) => {
+            value.trim().eq_ignore_ascii_case("true") || value.trim() == "1"
+        }
+        _ => false,
+    }
+}
+
+/// Resolves a local application's icon to a safe shell-relative URL.
+fn local_app_image(folder: &str, value: &str) -> Option<String> {
+    let clean = value.trim().replace('\\', "/");
+    if clean.is_empty() {
+        return None;
+    }
+    if clean.starts_with("https://") || clean.starts_with("data:image/") {
+        return Some(clean);
+    }
+
+    if let Some(root_relative) = clean.strip_prefix('/') {
+        if is_safe_relative_path(root_relative) {
+            return Some(format!("/{root_relative}"));
+        }
+        return None;
+    }
+    if !is_safe_relative_path(&clean) {
+        return None;
+    }
+    Some(format!("{folder}/{clean}"))
+}
+
+/// Whether a relative application asset path stays inside its archive.
+fn is_safe_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
 fn normalize_entry_path(path: &str) -> String {

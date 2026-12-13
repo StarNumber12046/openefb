@@ -206,6 +206,31 @@ DevEnv is available, and it does not authorize simulator writes. `apps/hello-efb
 in this repository is a minimal, original native-local app that follows this
 structure.
 
+### Locally installed catalogue entries
+
+The account catalogue comes from `getUserApps.php`, so an application that is
+not present in that response does not appear on the efbX home screen by
+itself. OpenEFB supports an explicit local opt-in in the archived
+`json/config.json`:
+
+```json
+{
+  "appfolder": "CS2",
+  "appID": "CS2",
+  "appName": "CS2",
+  "appImg": "img/cs2.svg",
+  "initSrc": "main.html",
+  "local": true
+}
+```
+
+When the session archive key is available, OpenEFB reads this metadata from
+`<frontend-root>/<appfolder>/app.bin` and publishes the application through
+`/efbx/settings/apps`. Local entries are stored separately from the account
+catalogue, so refreshing the account catalogue does not remove them. The
+`appImg` value is resolved relative to the application folder unless it is an
+HTTPS or image data URL.
+
 ## Building a package
 
 `crates/openefb-appbin` implements the container format independently of the

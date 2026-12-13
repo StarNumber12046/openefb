@@ -66,58 +66,82 @@ fn optional(value: &Option<String>) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Thread-safe snapshot of the authenticated installed-app catalogue.
+/// Thread-safe snapshot of the installed-app catalogue.
+///
+/// Account entries and locally installed entries are stored separately so an
+/// account-catalogue refresh cannot remove a local application. Account
+/// entries take precedence when both catalogues name the same identifier or
+/// folder.
 #[derive(Default)]
 pub(crate) struct AppCatalogue {
-    entries: RwLock<Vec<AppCatalogueEntry>>,
+    account_entries: RwLock<Vec<AppCatalogueEntry>>,
+    local_entries: RwLock<Vec<AppCatalogueEntry>>,
 }
 
 impl AppCatalogue {
-    /// Replaces the catalogue.
+    /// Replaces the account catalogue.
     ///
     /// The original stores the catalogue in a dictionary that is keyed by the
     /// identifier of the application, so a later entry with the same
     /// identifier replaces the earlier one in place.
     pub(crate) fn replace(&self, entries: &[AppCatalogueEntry]) {
-        let mut normalized: Vec<AppCatalogueEntry> = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let folder_name = entry.folder_name.trim();
-            if folder_name.is_empty() {
-                continue;
-            }
-            let candidate = AppCatalogueEntry {
-                id: entry.id.trim().to_owned(),
-                folder_name: folder_name.to_owned(),
-                app_name: entry.app_name.clone(),
-                app_img: entry.app_img.clone(),
-                app_hash: entry.app_hash.clone(),
-                app_description: entry.app_description.clone(),
-                auto_open: entry.auto_open.clone(),
-            };
-            match normalized
-                .iter_mut()
-                .find(|existing| existing.id.eq_ignore_ascii_case(&candidate.id))
-            {
-                Some(existing) => *existing = candidate,
-                None => normalized.push(candidate),
-            }
+        if let Ok(mut account_entries) = self.account_entries.write() {
+            *account_entries = normalize_entries(entries);
         }
-        if let Ok(mut entries) = self.entries.write() {
-            *entries = normalized;
+    }
+
+    /// Replaces the catalogue of locally installed applications.
+    pub(crate) fn set_local(&self, entries: &[AppCatalogueEntry]) {
+        if let Ok(mut local_entries) = self.local_entries.write() {
+            *local_entries = normalize_entries(entries);
         }
     }
 
     pub(crate) fn clear(&self) {
-        if let Ok(mut entries) = self.entries.write() {
-            entries.clear();
+        if let Ok(mut account_entries) = self.account_entries.write() {
+            account_entries.clear();
+        }
+        if let Ok(mut local_entries) = self.local_entries.write() {
+            local_entries.clear();
         }
     }
 
-    /// The catalogue in the order of the original.
+    /// The catalogue in the order of the original, followed by local apps.
     pub(crate) fn entries(&self) -> Vec<AppCatalogueEntry> {
-        self.entries
+        let account_entries = self
+            .account_entries
             .read()
             .map(|entries| entries.clone())
+            .unwrap_or_default();
+        let local_entries = self
+            .local_entries
+            .read()
+            .map(|entries| entries.clone())
+            .unwrap_or_default();
+
+        let mut combined = account_entries;
+        for local in local_entries {
+            let conflicts_with_account = combined.iter().any(|account| {
+                account.id.eq_ignore_ascii_case(&local.id)
+                    || account.folder_name.eq_ignore_ascii_case(&local.folder_name)
+            });
+            if !conflicts_with_account {
+                combined.push(local);
+            }
+        }
+        combined
+    }
+
+    /// The folders named by the authenticated account catalogue.
+    pub(crate) fn account_folders(&self) -> Vec<String> {
+        self.account_entries
+            .read()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| entry.folder_name.clone())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -141,11 +165,9 @@ impl AppCatalogue {
     }
 
     pub(crate) fn contains_folder(&self, folder_name: &str) -> bool {
-        self.entries.read().is_ok_and(|entries| {
-            entries
-                .iter()
-                .any(|entry| entry.folder_name.eq_ignore_ascii_case(folder_name))
-        })
+        self.entries()
+            .iter()
+            .any(|entry| entry.folder_name.eq_ignore_ascii_case(folder_name))
     }
 
     /// The application identifier of an installed folder.
@@ -154,13 +176,39 @@ impl AppCatalogue {
     /// the folder name of the catalogue with an ordinal comparison, so the
     /// match is case-sensitive.
     pub(crate) fn id_for_folder(&self, folder_name: &str) -> Option<String> {
-        self.entries.read().ok().and_then(|entries| {
-            entries
-                .iter()
-                .find(|entry| entry.folder_name == folder_name)
-                .map(|entry| entry.id.clone())
-        })
+        self.entries()
+            .into_iter()
+            .find(|entry| entry.folder_name == folder_name)
+            .map(|entry| entry.id)
     }
+}
+
+/// Normalizes and de-duplicates catalogue entries by application identifier.
+fn normalize_entries(entries: &[AppCatalogueEntry]) -> Vec<AppCatalogueEntry> {
+    let mut normalized: Vec<AppCatalogueEntry> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let folder_name = entry.folder_name.trim();
+        if folder_name.is_empty() {
+            continue;
+        }
+        let candidate = AppCatalogueEntry {
+            id: entry.id.trim().to_owned(),
+            folder_name: folder_name.to_owned(),
+            app_name: entry.app_name.clone(),
+            app_img: entry.app_img.clone(),
+            app_hash: entry.app_hash.clone(),
+            app_description: entry.app_description.clone(),
+            auto_open: entry.auto_open.clone(),
+        };
+        match normalized
+            .iter_mut()
+            .find(|existing| existing.id.eq_ignore_ascii_case(&candidate.id))
+        {
+            Some(existing) => *existing = candidate,
+            None => normalized.push(candidate),
+        }
+    }
+    normalized
 }
 
 #[cfg(test)]
@@ -216,6 +264,19 @@ mod tests {
         assert!(document["7"]["AppName"].is_null());
 
         assert_eq!(catalogue.ids(), serde_json::json!(["42", "7"]));
+    }
+
+    #[test]
+    fn keeps_local_applications_across_account_refreshes() {
+        let catalogue = AppCatalogue::default();
+        catalogue.replace(&[AppCatalogueEntry::new("42", "eBrief")]);
+        catalogue.set_local(&[AppCatalogueEntry::new("CS2", "CS2")]);
+
+        catalogue.replace(&[AppCatalogueEntry::new("7", "routeManual")]);
+
+        assert_eq!(catalogue.ids(), serde_json::json!(["7", "CS2"]));
+        assert_eq!(catalogue.id_for_folder("CS2").as_deref(), Some("CS2"));
+        assert!(catalogue.contains_folder("cs2"));
     }
 
     #[test]
