@@ -20,6 +20,8 @@ mod airports;
 mod airports_api;
 mod app_archive;
 mod app_catalogue;
+mod backgrounds;
+mod cloud_api;
 mod connector_api;
 mod connector_http;
 mod device_identity;
@@ -38,6 +40,7 @@ mod nav_pack;
 mod oauth;
 mod payload_api;
 mod session_api;
+mod settings_events;
 mod settings_file;
 mod sim_api;
 mod sim_bridge;
@@ -114,6 +117,10 @@ pub struct ServerHandle {
     session: Arc<std::sync::RwLock<Option<AuthenticatedSession>>>,
     session_service: Arc<std::sync::RwLock<Option<Arc<AccountSessionService>>>>,
     gsx: Arc<gsx::GsxService>,
+    /// The client and the endpoints of the efbX backend.
+    cloud: Arc<cloud_api::CloudService>,
+    /// The callsign of the flight plan of the operator.
+    simbrief_callsign: Arc<std::sync::RwLock<String>>,
 }
 
 impl ServerHandle {
@@ -529,6 +536,30 @@ impl ServerHandle {
         self.archives.clear_key();
     }
 
+    /// Selects the endpoints of the efbX backend.
+    ///
+    /// The original asks the backend for the catalogue of the application
+    /// store and for the summary of the billing account. The endpoints
+    /// default to the servers of efbX.
+    pub fn set_cloud_endpoints(
+        &self,
+        app_store_url: Option<String>,
+        billing_summary_url: Option<String>,
+    ) {
+        self.cloud.set_app_store_url(app_store_url);
+        self.cloud.set_billing_summary_url(billing_summary_url);
+    }
+
+    /// Publishes the callsign of the flight plan of the operator.
+    ///
+    /// The original names the background of the airline of the callsign when
+    /// the account follows the airline.
+    pub fn set_simbrief_callsign(&self, callsign: &str) {
+        if let Ok(mut configured) = self.simbrief_callsign.write() {
+            *configured = callsign.trim().to_ascii_uppercase();
+        }
+    }
+
     /// Signals the Axum server to stop accepting new connections and waits for
     /// the server thread to finish its graceful shutdown.
     pub fn shutdown(&mut self) {
@@ -623,6 +654,10 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // The original reads the speed of the aircraft and the state of the
     // parking brake when it publishes the progress of the departure.
     gsx.set_sim_state(Arc::clone(&sim_state));
+    let cloud = Arc::new(
+        cloud_api::CloudService::new().map_err(|error| std::io::Error::other(error.to_string()))?,
+    );
+    let simbrief_callsign = Arc::new(std::sync::RwLock::new(String::new()));
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -655,6 +690,10 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         gsx_timeout_health: Arc::new(gsx::TimeoutHealth::new()),
         gsx_restart_gate: Arc::new(tokio::sync::Mutex::new(())),
         gsx_turnaround: Arc::new(gsx::Turnaround::new()),
+        cloud: Arc::clone(&cloud),
+        backgrounds: Arc::new(backgrounds::BackgroundSync::default()),
+        settings_events: settings_events::SettingsEvents::default(),
+        simbrief_callsign: Arc::clone(&simbrief_callsign),
         fueling_active: Arc::new(AtomicBool::new(false)),
         busy_doors: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         pending_equipment: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -712,6 +751,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         session,
         session_service,
         gsx,
+        cloud,
+        simbrief_callsign,
     })
 }
 
@@ -766,6 +807,10 @@ async fn dispatch(
         "/efbx/settings/apps" => frontend_api::app_catalogue(State(state), method).await,
         "/efbx/settings/appids" => frontend_api::app_ids(State(state), method).await,
         "/efbx/settings/user" => frontend_api::sync_user_apps(State(state), method, request).await,
+        "/efbx/settings/events" => settings_events::settings_events(State(state), method).await,
+        "/efbx/apps/catalogue" => cloud_api::app_catalogue(State(state), method).await,
+        "/efbx/billing/summary" => cloud_api::billing_summary(State(state), method).await,
+        "/efbx/backgrounds/state" => background_state(State(state), method).await,
         "/efbx/version" => version_api::version(State(state), method).await,
         "/efbx/simdata/getdata" => frontend_api::sim_data_get(State(state), method).await,
         "/efbx/simdata/storedata" => {
@@ -894,6 +939,14 @@ struct AppState {
     gsx_restart_gate: Arc<tokio::sync::Mutex<()>>,
     /// The state of the turnaround of the aircraft.
     gsx_turnaround: Arc<gsx::Turnaround>,
+    /// The client and the endpoints of the efbX backend.
+    cloud: Arc<cloud_api::CloudService>,
+    /// The coordinator of the background of the home screen.
+    backgrounds: Arc<backgrounds::BackgroundSync>,
+    /// The broadcast of the settings events.
+    settings_events: settings_events::SettingsEvents,
+    /// The callsign of the flight plan of the operator.
+    simbrief_callsign: Arc<std::sync::RwLock<String>>,
     /// Whether the fuel of the aircraft runs in the background.
     fueling_active: Arc<AtomicBool>,
     /// The doors that a command is still operating.
@@ -1092,6 +1145,258 @@ impl AppState {
     fn next_manual_door_command_id(&self) -> i64 {
         self.manual_door_commands.fetch_add(1, Ordering::AcqRel) + 1
     }
+
+    /// The access code of the account, as the original reads it.
+    ///
+    /// The original reads the access code from the root of the settings
+    /// document of the account.
+    fn root_access_code(&self) -> Option<String> {
+        let path = self.app_data.settings_path()?;
+        let document = settings_file::SettingsFile::read(&path).ok()?;
+        let root = document.get("root")?.as_object()?;
+        let code = cloud_api::json_text(root.get("accessCode"));
+        let code = code.trim();
+        if code.is_empty() {
+            None
+        } else {
+            Some(code.to_owned())
+        }
+    }
+
+    /// The access token of the social routes of the original.
+    ///
+    /// The original prefers the access code of the running session and falls
+    /// back to the access code of the settings document.
+    fn social_access_token(&self) -> Option<String> {
+        self.verified_account_session()
+            .map(|session| session.access_token)
+            .filter(|token| !token.trim().is_empty())
+            .or_else(|| self.root_access_code())
+    }
+
+    /// The stream of the application repository of the account.
+    ///
+    /// The original resolves the stream once and keeps it until the device
+    /// identity of the installation changes.
+    async fn app_stream(&self) -> Option<String> {
+        let service = self.account_session_service()?;
+        if let Some(stream) = service.app_stream() {
+            return Some(stream);
+        }
+        let session = self.verified_account_session()?;
+        service.resolve_app_stream(&session).await.ok()
+    }
+
+    /// The settings of the account that the frontend may read.
+    fn client_safe_settings(&self) -> Option<serde_json::Value> {
+        let account = self.api_access.signed_in_account();
+        let vatsim = account
+            .as_deref()
+            .and_then(|account| self.oauth.connection_for(account));
+        frontend_api::client_safe_settings(&self.app_data, vatsim.as_ref()).ok()
+    }
+
+    /// Caches the summary of the billing account in the settings.
+    ///
+    /// The original writes the answer of the backend into the root of the
+    /// settings document of the account.
+    fn cache_billing(&self, billing: &serde_json::Value) {
+        let Some(path) = self.app_data.settings_path() else {
+            return;
+        };
+        let Ok(mut document) = settings_file::SettingsFile::read(&path) else {
+            return;
+        };
+        let root = document
+            .entry("root".to_owned())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if !root.is_object() {
+            *root = serde_json::Value::Object(serde_json::Map::new());
+        }
+        root.as_object_mut()
+            .expect("an object")
+            .insert("billing".to_owned(), billing.clone());
+        if let Err(error) =
+            settings_file::SettingsFile::write(&path, &serde_json::Value::Object(document))
+        {
+            tracing::warn!(error = ?error, "failed to save the billing cache");
+        }
+        self.broadcast_settings_changed();
+    }
+
+    /// Publishes the settings of the account to the connected clients.
+    ///
+    /// The original watches the settings file, refreshes the selection of the
+    /// background and then publishes the changed settings.
+    fn broadcast_settings_changed(&self) {
+        self.refresh_background_selection();
+        if let Some(settings) = self.client_safe_settings() {
+            self.settings_events
+                .publish(&settings_events::settings_changed_payload(settings));
+        }
+    }
+
+    /// The selection of the background of the home screen.
+    ///
+    /// The original reads the background of the account from the settings
+    /// document and names the preset of the airline of the operator.
+    fn background_selection(&self) -> Option<backgrounds::BackgroundSelection> {
+        let path = self.app_data.settings_path()?;
+        let document = settings_file::SettingsFile::read(&path).ok()?;
+        let root = document.get("root")?.as_object()?;
+        let user = cloud_api::json_text(root.get("loggedInUserID"));
+        let user = user.trim().to_owned();
+        if user.is_empty() {
+            return None;
+        }
+        // The original keeps the default background when the account has no
+        // index of its own.
+        let index = document.get(&user).and_then(|section| section.get("index"));
+        let manual = index
+            .and_then(|index| index.get("backgroundImg"))
+            .map(|value| cloud_api::json_text(Some(value)))
+            .unwrap_or_else(|| "/img/bgpatt.jpg".to_owned());
+        let manual = backgrounds::normalise_manual(&manual);
+        let enabled = index
+            .and_then(|index| index.get("backgroundSyncAirline"))
+            .map(|value| cloud_api::json_text(Some(value)))
+            .unwrap_or_default();
+        let sync = enabled == "1" || enabled.eq_ignore_ascii_case("true");
+        let premium = self
+            .verified_account_session()
+            .map(|session| session.premium)
+            .unwrap_or(false);
+        let callsign = self
+            .simbrief_callsign
+            .read()
+            .map(|callsign| callsign.clone())
+            .unwrap_or_default();
+        let preset = backgrounds::resolve_preset(&callsign, sync, premium, &manual);
+        Some(backgrounds::BackgroundSelection {
+            user_id: user,
+            manual,
+            sync_airline: sync,
+            premium,
+            preset,
+        })
+    }
+
+    /// The state of the background of the home screen.
+    fn background_state_payload(&self) -> serde_json::Value {
+        backgrounds::background_state_payload(self.backgrounds.current().as_ref())
+    }
+
+    /// Refreshes the background of the home screen.
+    ///
+    /// The original prepares the preset of the airline in the background and
+    /// publishes the state of the selection when it is ready.
+    pub(crate) fn refresh_background_selection(&self) {
+        let Some(selection) = self.background_selection() else {
+            return;
+        };
+        // The original prepares the preset of the pending selection, even
+        // when a newer selection replaces it while the preparation runs.
+        let preset = selection.preset.clone();
+        let Some(revision) = self.backgrounds.begin(selection) else {
+            return;
+        };
+        // The original publishes the pending selection before it prepares the
+        // preset, so the clients see the new revision at once.
+        let payload = self.background_state_payload();
+        self.settings_events.publish(&payload);
+        // The original does not wait for the preparation of the preset, so
+        // the first answer reports that the background is not ready yet.
+        let state = self.clone();
+        tokio::spawn(async move {
+            let prepared = state
+                .prepare_background_preset(preset.as_deref())
+                .await
+                .is_ok();
+            if !state.backgrounds.finish(revision, prepared) || !prepared {
+                // The original only publishes the ready state. A failed
+                // preparation keeps the pending state of the selection.
+                return;
+            }
+            let payload = state.background_state_payload();
+            state.settings_events.publish(&payload);
+        });
+    }
+
+    /// Prepares the preset of the background of the airline.
+    ///
+    /// The original reads the image from the package of the images or from
+    /// the frontend and checks that it is a valid JPEG.
+    async fn prepare_background_preset(&self, preset: Option<&str>) -> Result<(), String> {
+        let Some(preset) = preset else {
+            return Ok(());
+        };
+        if !backgrounds::is_preset(preset) {
+            return Err("Unknown background preset.".to_owned());
+        }
+        let entry = format!("bgs/{preset}.jpg");
+        match self.archives.lookup("img", &entry).await {
+            Ok(app_archive::ArchiveLookup::Found(bytes)) => {
+                if bytes.len() > 1024 * 1024 {
+                    return Err("Background image is too large.".to_owned());
+                }
+                validate_jpeg(&bytes)
+            }
+            Ok(app_archive::ArchiveLookup::Missing) => {
+                let Some(frontend_root) = self.frontend_root.as_ref() else {
+                    return Err(
+                        "Publish the updated img app package containing the background presets."
+                            .to_owned(),
+                    );
+                };
+                let path = frontend_root
+                    .join("img")
+                    .join("bgs")
+                    .join(format!("{preset}.jpg"));
+                let Ok(metadata) = std::fs::metadata(&path) else {
+                    return Err(
+                        "Publish the updated img app package containing the background presets."
+                            .to_owned(),
+                    );
+                };
+                if metadata.len() > 1024 * 1024 {
+                    return Err("Background image is too large.".to_owned());
+                }
+                let bytes = std::fs::read(&path)
+                    .map_err(|error| format!("Background image is not readable: {error}"))?;
+                validate_jpeg(&bytes)
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+/// Checks that the bytes are a JPEG image.
+///
+/// The original only accepts the three bytes that start every JPEG file.
+fn validate_jpeg(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 3 || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF {
+        return Err("Local airline background is not a valid JPEG preset.".to_owned());
+    }
+    Ok(())
+}
+
+/// The response of `GET /efbx/backgrounds/state`.
+///
+/// The original refreshes the selection of the background and publishes the
+/// state of the coordinator.
+async fn background_state(State(state): State<AppState>, method: Method) -> Response {
+    if method != Method::GET {
+        return frontend_api::unknown_post_endpoint("/efbx/backgrounds/state");
+    }
+    state.refresh_background_selection();
+    let mut response = Response::new(axum::body::Body::from(
+        serde_json::to_vec(&state.background_state_payload()).unwrap_or_else(|_| b"{}".to_vec()),
+    ));
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 async fn health() -> Json<serde_json::Value> {

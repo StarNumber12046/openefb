@@ -3352,3 +3352,362 @@ fn refuses_the_state_of_the_fenix_doors_with_another_method() {
 
     server.shutdown();
 }
+
+#[test]
+fn publishes_the_catalogue_of_the_application_store() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    server.bind_account("12345").expect("bind the test account");
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the test session");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original resolves the stream of the account before it asks the
+    // store for the catalogue.
+    let backend = MockBackend::start(vec![
+        (
+            "POST /version/checkVersion.php".to_owned(),
+            r#"{"success":true,"deviceKnown":true,"userGroup":0}"#.to_owned(),
+        ),
+        (
+            "GET /php/getAppStoreData.php".to_owned(),
+            r#"{"apps":[{"id":"RMLITE","folderName":"routemanuallite"},{"id":"EBRIEF","folderName":"ebrief"}]}"#
+                .to_owned(),
+        ),
+    ]);
+    server.set_session_service(Arc::new(mock_session_service(backend.address)));
+    server.set_cloud_endpoints(
+        Some(format!(
+            "http://{}/php/getAppStoreData.php",
+            backend.address
+        )),
+        None,
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/apps/catalogue",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid catalogue JSON");
+    let apps = body["apps"].as_array().expect("the applications");
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0]["id"], serde_json::json!("EBRIEF"));
+
+    let requests = backend.requests();
+    assert!(requests
+        .iter()
+        .any(|request| request.contains("GET /php/getAppStoreData.php?stream=public")));
+    // The client of the original writes the name of the header in lower case.
+    assert!(requests.iter().any(|request| request
+        .to_ascii_lowercase()
+        .contains("authorization: bearer stored-access-token")));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_catalogue_of_the_application_store_without_a_session() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/apps/catalogue",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 401);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("Not signed in"));
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_summary_of_the_billing_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let backend = MockBackend::start(vec![(
+        "GET /billing/summary-paddle.php".to_owned(),
+        r#"{"success":true,"status":"active"}"#.to_owned(),
+    )]);
+    server.set_cloud_endpoints(
+        None,
+        Some(format!(
+            "http://{}/billing/summary-paddle.php",
+            backend.address
+        )),
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/billing/summary",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid summary JSON");
+    assert_eq!(body["status"], serde_json::json!("active"));
+
+    // The original caches the answer of the backend in the settings of the
+    // account.
+    let settings: serde_json::Value = serde_json::from_slice(
+        &fs::read(app_data.join("Settings.json")).expect("read the settings"),
+    )
+    .expect("valid settings JSON");
+    assert_eq!(
+        settings["root"]["billing"]["status"],
+        serde_json::json!("active")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_summary_of_the_billing_account_without_a_session() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(app_data.join("Settings.json"), br#"{"root":{}}"#).expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/billing/summary",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 401);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("Not signed in"));
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_state_of_the_background() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"loggedInUserID":"12345"},"12345":{"index":{"backgroundImg":"/img/bgs/wizz.jpg","backgroundSyncAirline":"true"}}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/backgrounds/state",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid state JSON");
+    assert_eq!(body["type"], serde_json::json!("background_state"));
+    assert_eq!(body["userId"], serde_json::json!("12345"));
+    assert_eq!(body["manual"], serde_json::json!("/img/bgs/wizz.jpg"));
+    assert_eq!(body["preset"], serde_json::json!("wizz"));
+    assert_eq!(body["revision"], serde_json::json!(1));
+    assert!(body["epoch"].as_str().is_some());
+
+    server.shutdown();
+}
+
+#[test]
+fn opens_the_stream_of_the_settings() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let mut stream = open_stream(
+        server.local_addr,
+        "/efbx/settings/events",
+        &[("X-EFBX-Access", &token)],
+    );
+    let mut events = String::new();
+    read_stream_until(&mut stream, &mut events, "background_state");
+    assert!(events.contains("200 OK"), "{events}");
+    assert!(events.contains("text/event-stream"), "{events}");
+    assert!(events.contains("settings_stream_connected"), "{events}");
+    assert!(events.contains("settings_json_changed"), "{events}");
+    assert!(events.contains("background_state"), "{events}");
+
+    // The connector keeps the stream open, so the client closes it before the
+    // server shuts down.
+    drop(stream);
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_changed_settings_to_the_stream() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let mut stream = open_stream(
+        server.local_addr,
+        "/efbx/settings/events",
+        &[("X-EFBX-Access", &token)],
+    );
+    let mut events = String::new();
+    read_stream_until(&mut stream, &mut events, "background_state");
+
+    // The original watches the settings file and publishes the changed
+    // settings to the connected clients.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/settings/store",
+        &[("X-EFBX-Access", &token)],
+        br#"{"root":{"loggedInUserID":"12345"},"marker":"changed-settings"}"#,
+    );
+    assert_eq!(response.status, 200);
+
+    read_stream_until(&mut stream, &mut events, "changed-settings");
+    assert!(events.contains("settings_json_changed"), "{events}");
+    assert!(events.contains("changed-settings"), "{events}");
+
+    drop(stream);
+    server.shutdown();
+}
+
+#[test]
+fn prepares_the_background_preset_of_the_account() {
+    let frontend = TestFrontend::create();
+    fs::create_dir_all(frontend.root.join("img").join("bgs"))
+        .expect("create the background preset directory");
+    fs::write(
+        frontend.root.join("img").join("bgs").join("wizz.jpg"),
+        [0xFF, 0xD8, 0xFF, 0x00],
+    )
+    .expect("write the background preset");
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"loggedInUserID":"12345"},"12345":{"index":{"backgroundImg":"/img/bgs/wizz.jpg"}}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/backgrounds/state",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid state JSON");
+    assert_eq!(body["preset"], serde_json::json!("wizz"));
+    assert_eq!(body["revision"], serde_json::json!(1));
+    assert_eq!(body["ready"], serde_json::json!(false));
+
+    // The original prepares the preset in the background.
+    let mut ready = false;
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(20));
+        let response = http_request(
+            server.local_addr,
+            "GET",
+            "/efbx/backgrounds/state",
+            &[("X-EFBX-Access", &token)],
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid state JSON");
+        if body["ready"] == serde_json::json!(true) {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "the background preset was not prepared");
+
+    server.shutdown();
+}
+
+/// Opens a response that the connector keeps open.
+fn open_stream(address: SocketAddr, path: &str, headers: &[(&str, &str)]) -> TcpStream {
+    let mut stream = TcpStream::connect(address).expect("connect to OpenEFB server");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set read timeout");
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: {address}\r\n").expect("write request");
+    write!(stream, "Connection: close\r\n").expect("write request headers");
+    for (name, value) in headers {
+        write!(stream, "{name}: {value}\r\n").expect("write request header");
+    }
+    write!(stream, "\r\n").expect("finish request headers");
+    stream
+}
+
+/// Reads a stream until it carries the marker.
+fn read_stream_until(stream: &mut TcpStream, events: &mut String, marker: &str) {
+    let mut buffer = [0_u8; 4096];
+    while !events.contains(marker) {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => events.push_str(&String::from_utf8_lossy(&buffer[..read])),
+            Err(_) => break,
+        }
+    }
+}

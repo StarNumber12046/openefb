@@ -17,6 +17,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The GSX Remote API v2](gsx-remote-api.md)
 - [Account session and VATSIM OAuth](account-session-and-oauth.md)
 - [The account bootstrap routes](account-bootstrap-routes.md)
+- [The boot-adjacent route contracts](boot-adjacent-routes.md)
 - [Application package (`app.bin`) format](app-bin-format.md)
 - [Installed frontend application payloads](frontend-app-payloads.md)
 

@@ -43,6 +43,9 @@ are defined in the [backend specification](backend-spec.md).
 - [x] Port the boot-critical account routes (`/efbx/auth/session`,
       `/efbx/airports`, `/efbx/settings/apps`, `/efbx/settings/appids`,
       `/efbx/settings/user`).
+- [x] Port the boot-adjacent route contracts (`/efbx/apps/catalogue`,
+      `/efbx/billing/summary`, `/efbx/backgrounds/state`,
+      `/efbx/settings/events`).
 
 ## Phase 3 — simulator connection
 

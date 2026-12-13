@@ -87,7 +87,7 @@ impl SimDataStore {
 /// The original removes the refresh credentials at every depth, drops the
 /// account connection values from `root` and then applies the account-owned
 /// VATSIM and Navigraph connections again.
-fn client_safe_settings(
+pub(crate) fn client_safe_settings(
     paths: &AppDataPaths,
     vatsim: Option<&Map<String, Value>>,
 ) -> Result<Value, SettingsError> {
@@ -217,7 +217,12 @@ pub(crate) async fn settings_store(
     };
 
     match SettingsFile::store_body(&settings_path, &String::from_utf8_lossy(&body)) {
-        Ok(()) => text_response("Settings data received and stored successfully."),
+        Ok(()) => {
+            // The original watches the settings file and publishes the
+            // changed settings to the connected clients.
+            state.broadcast_settings_changed();
+            text_response("Settings data received and stored successfully.")
+        }
         Err(SettingsError::InvalidRequest) | Err(SettingsError::InvalidStored) => {
             let mut response = json_response(json!({
                 "error": "Settings JSON was invalid and was not saved."

@@ -45,7 +45,8 @@ shell otherwise checks its sibling `efbFiles` directory and then the installed
 `%ProgramFiles%\efbX\efbFiles` tree. The implemented endpoint families cover
 health/status, frontend delivery, account and settings persistence, airports
 and navigation, simulator status, installed aircraft, fuel, payload, doors,
-ground equipment, and the in-progress GSX routes. The compatibility baseline
+ground equipment, the boot-adjacent store/billing/background/settings-stream
+routes, and the in-progress GSX routes. The compatibility baseline
 and backend target are documented in the
 [backend specification](docs/porting/backend-spec.md).
 
@@ -62,6 +63,7 @@ and backend target are documented in the
 - [Frontend session bootstrap](docs/reverse-engineering/frontend-session-bootstrap.md)
 - [Account session and VATSIM OAuth](docs/reverse-engineering/account-session-and-oauth.md)
 - [The account bootstrap routes](docs/reverse-engineering/account-bootstrap-routes.md)
+- [The boot-adjacent route contracts](docs/reverse-engineering/boot-adjacent-routes.md)
 - [The fuel and payload routes](docs/reverse-engineering/fuel-and-payload-routes.md)
 - [The door and ground-equipment routes](docs/reverse-engineering/door-and-ground-equipment-routes.md)
 - [The GSX Remote API v2](docs/reverse-engineering/gsx-remote-api.md)
