@@ -46,8 +46,8 @@ shell otherwise checks its sibling `efbFiles` directory and then the installed
 health/status, frontend delivery, account and settings persistence, airports
 and navigation, simulator status, installed aircraft, fuel, payload, doors,
 ground equipment, the boot-adjacent store/billing/background/settings-stream
-routes, the vPilot bridge, the logbook of the account, the manuals of the
-account, and the in-progress GSX routes. The compatibility baseline
+routes, the vPilot bridge, the logbook of the account and its repair, the
+manuals of the account, and the in-progress GSX routes. The compatibility baseline
 and backend target are documented in the
 [backend specification](docs/porting/backend-spec.md).
 
@@ -67,6 +67,7 @@ and backend target are documented in the
 - [The boot-adjacent route contracts](docs/reverse-engineering/boot-adjacent-routes.md)
 - [The vPilot bridge](docs/reverse-engineering/vpilot-bridge.md)
 - [The logbook routes](docs/reverse-engineering/logbook-routes.md)
+- [The repair of the logbook](docs/reverse-engineering/logbook-repair.md)
 - [The manual routes](docs/reverse-engineering/manuals.md)
 - [The launcher, the Launchpad and the local installer routes](docs/reverse-engineering/launcher-and-installer.md)
 - [The fuel and payload routes](docs/reverse-engineering/fuel-and-payload-routes.md)

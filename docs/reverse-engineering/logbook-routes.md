@@ -168,6 +168,8 @@ The routes that the port does not implement yet are the visited countries
 which need the country boundaries of the original assembly, the import of the
 logbook of another application
 (`/efbx/flights/logbook/import/volanta` and
-`/efbx/flights/logbook/import/volanta/analyze`), the repair of the logbook
-(`/efbx/flights/logbook/repair`) and the tracked flights
+`/efbx/flights/logbook/import/volanta/analyze`) and the tracked flights
 (`/efbx/flights/current` and `/efbx/flights/current/track`).
+
+The repair of the logbook (`/efbx/flights/logbook/repair`) is described in
+[The repair of the logbook](logbook-repair.md).

@@ -4976,3 +4976,334 @@ fn serves_the_archive_of_an_application() {
 
     server.shutdown();
 }
+
+/// Encodes the points of a route the way the original encodes them.
+fn encode_route(points: &[(f64, f64)]) -> String {
+    let mut encoded = String::new();
+    let mut previous_latitude = 0_i64;
+    let mut previous_longitude = 0_i64;
+    for (lat, lon) in points {
+        let latitude = (lat * 100_000.0).round() as i64;
+        let longitude = (lon * 100_000.0).round() as i64;
+        encode_signed_number(latitude - previous_latitude, &mut encoded);
+        encode_signed_number(longitude - previous_longitude, &mut encoded);
+        previous_latitude = latitude;
+        previous_longitude = longitude;
+    }
+    encoded
+}
+
+/// Encodes one value of the route of a flight.
+fn encode_signed_number(value: i64, encoded: &mut String) {
+    let mut number = value << 1;
+    if value < 0 {
+        number = !number;
+    }
+    while number >= 32 {
+        encoded.push((((0x20 | (number & 0x1f)) + 63) as u8) as char);
+        number >>= 5;
+    }
+    encoded.push(((number + 63) as u8) as char);
+}
+
+/// The two flights that the repair merges.
+fn repairable_logbook() -> serde_json::Value {
+    serde_json::json!([
+        {
+            "id": "1",
+            "date": "2024-05-04",
+            "flightNo": "DLH400",
+            "aircraftType": "A320",
+            "registration": "D-AIZA",
+            "departure": "EGLL",
+            "arrival": "EDDM",
+            "outLatLon": [51.47, -0.4543],
+            "inLatLon": [51.48, -0.4553],
+            "outZ": "32000",
+            "inZ": "32000",
+            "totalTime": 1.5,
+            "night": 0.25,
+            "role": "Captain",
+            "engine": "CFM56",
+            "captain": "Tester",
+            "otherCrew": "Other",
+            "remarks": "",
+            "notes": "",
+            "landingEvents": [],
+            "routePolyline": encode_route(&[(51.47, -0.4543), (51.48, -0.4553)]),
+            "routeAltFt": [0, 1000],
+            "repairGapIndices": []
+        },
+        {
+            "id": "2",
+            "date": "2024-05-04",
+            "flightNo": "DLH400",
+            "aircraftType": "A320",
+            "registration": "D-AIZA",
+            "departure": "EDDM",
+            "arrival": "EDDF",
+            "outLatLon": [51.49, -0.4563],
+            "inLatLon": [51.5, -0.4573],
+            "outZ": "32000",
+            "inZ": "32000",
+            "totalTime": 1.25,
+            "night": 0.5,
+            "role": "Captain",
+            "engine": "CFM56",
+            "captain": "Tester",
+            "otherCrew": "Other",
+            "remarks": "",
+            "notes": "",
+            "landingEvents": [],
+            "routePolyline": encode_route(&[(51.49, -0.4563), (51.5, -0.4573)]),
+            "routeAltFt": [1000, 2000],
+            "repairGapIndices": []
+        }
+    ])
+}
+
+#[test]
+fn previews_and_writes_the_repair_of_the_logbook() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    let flights = app_data.join("Flights");
+    fs::create_dir_all(&flights).expect("create the flights directory");
+    fs::write(
+        flights.join("logbook.json"),
+        serde_json::to_vec_pretty(&repairable_logbook()).expect("the logbook JSON"),
+    )
+    .expect("write the logbook file");
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_account_status(openefb_server::AccountStatus {
+        user_group: 2,
+        is_premium: true,
+        is_founder: false,
+    });
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+    let repair = ("X-EFBX-Logbook-Repair", "1");
+
+    // The preview names the flights of the repair and the joined route.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/repair",
+        &[("X-EFBX-Access", &token), repair],
+        br#"{"ids":["1","2"]}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid preview JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["flightIds"], serde_json::json!(["1", "2"]));
+    assert_eq!(body["uncertain"], serde_json::json!(false));
+    assert_eq!(body["excludedPoints"], serde_json::json!(0));
+    assert_eq!(body["gapIndices"], serde_json::json!([]));
+    assert_eq!(body["flightNo"], serde_json::json!("DLH400"));
+    assert_eq!(body["registration"], serde_json::json!("D-AIZA"));
+    assert_eq!(body["aircraftType"], serde_json::json!("A320"));
+    assert_eq!(body["route"].as_array().map(Vec::len), Some(4));
+    assert_eq!(body["original"].as_array().map(Vec::len), Some(2));
+    assert_eq!(body["joins"].as_array().map(Vec::len), Some(1));
+    assert_eq!(body["joins"][0]["confidence"], serde_json::json!("high"));
+    assert_eq!(
+        body["joins"][0]["droppedRecoveryPoints"],
+        serde_json::json!(0)
+    );
+    let revision = body["revision"]
+        .as_str()
+        .expect("the revision of the preview")
+        .to_owned();
+    assert_eq!(revision.len(), 64);
+    assert!(revision
+        .chars()
+        .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_lowercase()));
+
+    // The preview does not change the logbook.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook",
+        &[("X-EFBX-Access", &token)],
+    );
+    let entries: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid logbook JSON");
+    assert_eq!(entries.as_array().map(Vec::len), Some(2));
+
+    // The repair replaces the flights with the merged flight.
+    let commit = format!(r#"{{"ids":["1","2"],"commit":true,"revision":"{revision}"}}"#);
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/repair",
+        &[("X-EFBX-Access", &token), repair],
+        commit.as_bytes(),
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["repairedId"], serde_json::json!("00000000003"));
+    let backup = body["backup"]
+        .as_str()
+        .expect("the backup of the repair")
+        .to_owned();
+    assert!(backup.starts_with("logbook-before-repair-"));
+    assert!(backup.ends_with(".json"));
+    assert!(flights.join("Backups").join(&backup).is_file());
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook",
+        &[("X-EFBX-Access", &token)],
+    );
+    let entries: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid logbook JSON");
+    let entries = entries.as_array().expect("the entries of the logbook");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["id"], serde_json::json!("00000000003"));
+    assert_eq!(entries[0]["flightNo"], serde_json::json!("DLH400"));
+    assert_eq!(
+        entries[0]["remarks"],
+        serde_json::json!("Repair<sup>X</sup>")
+    );
+    assert_eq!(
+        entries[0]["notes"],
+        serde_json::json!("repairSourceIds:1,2")
+    );
+    assert_eq!(entries[0]["totalTime"], serde_json::json!(2.75));
+    assert_eq!(entries[0]["night"], serde_json::json!(0.75));
+    assert_eq!(
+        entries[0]["routePolyline"],
+        serde_json::json!(encode_route(&[
+            (51.47, -0.4543),
+            (51.48, -0.4553),
+            (51.49, -0.4563),
+            (51.5, -0.4573)
+        ]))
+    );
+    assert_eq!(
+        entries[0]["routeAltFt"],
+        serde_json::json!([0, 1000, 1000, 2000])
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_invalid_requests_of_the_repair() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    let flights = app_data.join("Flights");
+    fs::create_dir_all(&flights).expect("create the flights directory");
+    fs::write(
+        flights.join("logbook.json"),
+        serde_json::to_vec_pretty(&repairable_logbook()).expect("the logbook JSON"),
+    )
+    .expect("write the logbook file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+    let repair = ("X-EFBX-Logbook-Repair", "1");
+
+    // The repair needs the subscription of the account.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/repair",
+        &[("X-EFBX-Access", &token), repair],
+        br#"{"ids":["1","2"]}"#,
+    );
+    assert_eq!(response.status, 403);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("premium_apps_required"));
+
+    server.set_account_status(openefb_server::AccountStatus {
+        user_group: 2,
+        is_premium: true,
+        is_founder: false,
+    });
+
+    // The original only accepts the request of the frontend.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/repair",
+        &[("X-EFBX-Access", &token)],
+        br#"{"ids":["1","2"]}"#,
+    );
+    assert_eq!(response.status, 403);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("Invalid repair request"));
+
+    // The original merges at least two and at most twelve flights.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/repair",
+        &[("X-EFBX-Access", &token), repair],
+        br#"{"ids":["1"]}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Choose between 2 and 12 distinct flights.")
+    );
+
+    // The original names the flight that it does not know.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/repair",
+        &[("X-EFBX-Access", &token), repair],
+        br#"{"ids":["1","9"]}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("Flight not found: 9"));
+
+    // The original refuses the repair when the flights changed since the
+    // preview.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/repair",
+        &[("X-EFBX-Access", &token), repair],
+        br#"{"ids":["1","2"],"commit":true,"revision":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("The flights changed since preview. Analyse again.")
+    );
+
+    // The original answers a body that it cannot read with the failure of the
+    // repair.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/repair",
+        &[("X-EFBX-Access", &token), repair],
+        b"not json",
+    );
+    assert_eq!(response.status, 500);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Repair failed without modifying the logbook.")
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}

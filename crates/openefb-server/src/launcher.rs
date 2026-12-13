@@ -313,7 +313,7 @@ pub(crate) async fn launch(
         .map(str::trim)
         .filter(|path| !path.is_empty());
     let settings_exe_name = settings_launch
-        .and_then(|launch| Some(launch.exe_name.as_str()))
+        .map(|launch| launch.exe_name.as_str())
         .map(str::trim)
         .filter(|name| !name.is_empty());
 
@@ -749,13 +749,13 @@ fn sim_payload(
             .map(|parent| parent.to_string_lossy().into_owned()),
     };
     let exe_name = settings
-        .and_then(|launch| Some(launch.exe_name.as_str()))
+        .map(|launch| launch.exe_name.as_str())
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .unwrap_or(default_exe_name)
         .to_owned();
     let sim = settings
-        .and_then(|launch| Some(launch.sim.as_str()))
+        .map(|launch| launch.sim.as_str())
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(default_sim)
@@ -1793,9 +1793,9 @@ fn clean_executable_path(raw: &str) -> String {
     if value.is_empty() {
         return String::new();
     }
-    if value.starts_with('"') {
-        if let Some(closing) = value[1..].find('"') {
-            let quoted = &value[1..1 + closing];
+    if let Some(rest) = value.strip_prefix('"') {
+        if let Some(closing) = rest.find('"') {
+            let quoted = &rest[..closing];
             if quoted.to_ascii_lowercase().ends_with(".exe") {
                 return quoted.to_owned();
             }

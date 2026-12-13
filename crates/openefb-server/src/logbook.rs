@@ -83,62 +83,96 @@ impl std::fmt::Display for LogbookError {
 }
 
 /// A landing of a logbook entry.
+///
+/// The original keeps the properties of the landing in `LandingEvent.cs` with
+/// their PascalCase names, and it omits only the two methods that carry no
+/// value. The port writes the same names and accepts the camelCase names of
+/// an earlier version of the port when it reads a logbook.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct LandingEvent {
     /// The moment of the landing.
-    #[serde(default)]
+    #[serde(rename = "Utc", alias = "utc", default)]
     pub utc: String,
     /// The rate of the descent in feet per minute.
-    #[serde(default)]
+    #[serde(rename = "RateFpm", alias = "rateFpm", default)]
     pub rate_fpm: f64,
     /// The way the connector detected the landing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "DetectionMethod",
+        alias = "detectionMethod",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub detection_method: Option<String>,
     /// The way the connector measured the rate.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "RateMethod",
+        alias = "rateMethod",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rate_method: Option<String>,
     /// The position of the aircraft.
-    #[serde(default)]
+    #[serde(rename = "LatLon", alias = "latLon", default)]
     pub lat_lon: Vec<f64>,
     /// The track of the aircraft.
-    #[serde(default)]
+    #[serde(rename = "TrackTrueDeg", alias = "trackTrueDeg", default)]
     pub track_true_deg: Option<f64>,
     /// The direction of the wind.
-    #[serde(default)]
+    #[serde(
+        rename = "WindDirectionDegTrue",
+        alias = "windDirectionDegTrue",
+        default
+    )]
     pub wind_direction_deg_true: Option<f64>,
     /// The speed of the wind.
-    #[serde(default)]
+    #[serde(rename = "WindSpeedKt", alias = "windSpeedKt", default)]
     pub wind_speed_kt: Option<f64>,
     /// The visibility.
-    #[serde(default)]
+    #[serde(rename = "VisibilityM", alias = "visibilityM", default)]
     pub visibility_m: Option<f64>,
     /// The airport of the landing.
-    #[serde(default)]
+    #[serde(rename = "AirportIdent", alias = "airportIdent", default)]
     pub airport_ident: String,
     /// The runway of the landing.
-    #[serde(default)]
+    #[serde(rename = "RunwayIdent", alias = "runwayIdent", default)]
     pub runway_ident: String,
     /// The heading of the runway.
-    #[serde(default)]
+    #[serde(
+        rename = "RunwayHeadingDegTrue",
+        alias = "runwayHeadingDegTrue",
+        default
+    )]
     pub runway_heading_deg_true: Option<f64>,
     /// The crosswind of the landing.
-    #[serde(default)]
+    #[serde(rename = "CrosswindKt", alias = "crosswindKt", default)]
     pub crosswind_kt: Option<f64>,
     /// The headwind of the landing.
-    #[serde(default)]
+    #[serde(rename = "HeadwindKt", alias = "headwindKt", default)]
     pub headwind_kt: Option<f64>,
     /// The distance of the touchdown from the threshold.
-    #[serde(default)]
+    #[serde(
+        rename = "TouchdownDistanceFromThresholdM",
+        alias = "touchdownDistanceFromThresholdM",
+        default
+    )]
     pub touchdown_distance_from_threshold_m: Option<f64>,
     /// The lateral offset of the touchdown.
-    #[serde(default)]
+    #[serde(
+        rename = "TouchdownLateralOffsetM",
+        alias = "touchdownLateralOffsetM",
+        default
+    )]
     pub touchdown_lateral_offset_m: Option<f64>,
     /// The length of the touchdown zone.
-    #[serde(default)]
+    #[serde(
+        rename = "TouchdownZoneLengthM",
+        alias = "touchdownZoneLengthM",
+        default
+    )]
     pub touchdown_zone_length_m: Option<f64>,
     /// Whether the aircraft touched down in the zone.
-    #[serde(default)]
+    #[serde(rename = "InTouchdownZone", alias = "inTouchdownZone", default)]
     pub in_touchdown_zone: Option<bool>,
 }
 
@@ -281,6 +315,32 @@ impl LogbookStore {
         Ok(cache.revision.clone())
     }
 
+    /// The entries of the logbook.
+    ///
+    /// The original reads the file of the account and recovers an unreadable
+    /// file from the rolling backup.
+    pub(crate) fn entries(&self, path: &Path) -> Result<Vec<LogbookEntry>, LogbookError> {
+        let mut cache = self.cache.lock().map_err(|_| LogbookError::Unreadable)?;
+        refresh_cache(&mut cache, path)?;
+        read_entries(path)
+    }
+
+    /// Replaces the entries of the logbook.
+    ///
+    /// The original keeps the previous content of the file in the rolling
+    /// backup and replaces the file atomically.
+    pub(crate) fn replace(
+        &self,
+        path: &Path,
+        entries: &[LogbookEntry],
+    ) -> Result<(), LogbookError> {
+        let mut cache = self.cache.lock().map_err(|_| LogbookError::Unreadable)?;
+        refresh_cache(&mut cache, path)?;
+        write_entries(path, entries)?;
+        invalidate(&mut cache, path);
+        Ok(())
+    }
+
     /// Removes a flight from the logbook.
     ///
     /// The original compares the identifiers without regard to case and
@@ -376,7 +436,7 @@ fn invalidate(cache: &mut Cache, path: &Path) {
 ///
 /// The original recovers the file from the rolling backup and writes an empty
 /// logbook when no backup is available.
-fn ensure_logbook_exists(path: &Path) -> Result<(), LogbookError> {
+pub(crate) fn ensure_logbook_exists(path: &Path) -> Result<(), LogbookError> {
     if path.is_file() {
         return Ok(());
     }
@@ -798,7 +858,8 @@ fn json_response(value: Value) -> Response {
 #[cfg(test)]
 mod tests {
     use super::{
-        new_revision, read_entries, text_of, LogbookEntry, LogbookStore, UPDATABLE_FIELDS,
+        new_revision, read_entries, text_of, LandingEvent, LogbookEntry, LogbookStore,
+        UPDATABLE_FIELDS,
     };
     use serde_json::json;
 
@@ -890,5 +951,38 @@ mod tests {
         entry.landing_events = vec![Default::default(), Default::default()];
         entry.normalise();
         assert_eq!(entry.landings, 2);
+    }
+
+    #[test]
+    fn writes_the_landings_with_the_names_of_the_original() {
+        let landing = LandingEvent {
+            utc: "2024-05-04T12:00:00.0000000Z".to_owned(),
+            rate_fpm: 512.5,
+            detection_method: Some("vertical_speed".to_owned()),
+            lat_lon: vec![51.47, -0.4543],
+            airport_ident: "EGLL".to_owned(),
+            ..LandingEvent::default()
+        };
+        let json = serde_json::to_string(&landing).expect("the landing JSON");
+        assert!(json.contains(r#""Utc":"2024-05-04T12:00:00.0000000Z""#));
+        assert!(json.contains(r#""RateFpm":512.5"#));
+        assert!(json.contains(r#""DetectionMethod":"vertical_speed""#));
+        assert!(json.contains(r#""LatLon":[51.47,-0.4543]"#));
+        assert!(json.contains(r#""AirportIdent":"EGLL""#));
+        // The original only omits the two methods that carry no value.
+        assert!(!json.contains("RateMethod"));
+        assert!(json.contains(r#""TrackTrueDeg":null"#));
+        assert!(!json.contains("trackTrueDeg"));
+    }
+
+    #[test]
+    fn reads_the_landings_of_an_earlier_version_of_the_port() {
+        let landing: LandingEvent = serde_json::from_str(
+            r#"{"utc":"2024-05-04T12:00:00.0000000Z","rateFpm":512.5,"latLon":[51.47,-0.4543]}"#,
+        )
+        .expect("the landing of the logbook");
+        assert_eq!(landing.utc, "2024-05-04T12:00:00.0000000Z");
+        assert_eq!(landing.rate_fpm, 512.5);
+        assert_eq!(landing.lat_lon, vec![51.47, -0.4543]);
     }
 }

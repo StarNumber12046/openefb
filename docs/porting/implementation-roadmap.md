@@ -92,9 +92,10 @@ are defined in the [backend specification](backend-spec.md).
       `/efbx/flights/logbook/revision`, `/efbx/flights/logbook/delete`,
       `/efbx/flights/updatelogbook`,
       `/efbx/flights/logbook/import/status`).
+  - [x] The landing events carry the PascalCase names of the original.
 - [ ] The visited countries of the logbook.
 - [ ] The import of the logbook of another application.
-- [ ] The repair of the logbook.
+- [x] The repair of the logbook (`POST /efbx/flights/logbook/repair`).
 - [ ] The tracked flights of the logbook.
 - [ ] Charts.
 - [x] The manuals of the account (`/efbx/manuals/get`,

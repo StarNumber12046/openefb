@@ -39,6 +39,7 @@ mod installer;
 mod launcher;
 mod local_time;
 mod logbook;
+mod logbook_repair;
 mod manuals;
 mod nav_api;
 mod nav_pack;
@@ -838,6 +839,9 @@ async fn dispatch(
         "/efbx/flights/logbook/revision" => logbook::revision(State(state), method).await,
         "/efbx/flights/logbook/import/status" => logbook::import_status(State(state), method).await,
         "/efbx/flights/logbook/delete" => logbook::delete(State(state), method, request).await,
+        "/efbx/flights/logbook/repair" => {
+            logbook_repair::repair(State(state), method, headers, request).await
+        }
         "/efbx/flights/updatelogbook" => logbook::update(State(state), method, request).await,
         "/efbx/manuals/get" => manuals::tree(State(state), method).await,
         "/efbx/manuals/render" => {
