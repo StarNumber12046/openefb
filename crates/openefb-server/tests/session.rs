@@ -6,9 +6,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use openefb_server::{AccountSessionConfig, AccountSessionService, SessionError};
+use openefb_server::{
+    AccountSessionConfig, AccountSessionService, OriginConfig, OriginGroup, SessionError,
+};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -69,6 +72,7 @@ impl Drop for TestDirectory {
 struct MockBackend {
     address: std::net::SocketAddr,
     handle: tokio::task::JoinHandle<()>,
+    requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl MockBackend {
@@ -77,6 +81,8 @@ impl MockBackend {
             .await
             .expect("bind the mock backend");
         let address = listener.local_addr().expect("mock backend address");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded_requests = Arc::clone(&requests);
         let handle = tokio::spawn(async move {
             for (expected_path, content_type, body) in responses {
                 let (mut stream, _) = listener.accept().await.expect("mock request");
@@ -85,10 +91,25 @@ impl MockBackend {
                     request.starts_with(expected_path),
                     "unexpected request: {request}"
                 );
+                recorded_requests
+                    .lock()
+                    .expect("lock the recorded requests")
+                    .push(request);
                 write_response(&mut stream, content_type, &body).await;
             }
         });
-        Self { address, handle }
+        Self {
+            address,
+            handle,
+            requests,
+        }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .expect("lock the recorded requests")
+            .clone()
     }
 
     async fn finish(self) {
@@ -102,16 +123,44 @@ where
 {
     let mut request = Vec::new();
     let mut buffer = [0_u8; 1024];
+    let mut header_end = None;
+    let mut content_length = 0_usize;
+
     loop {
-        let read = stream.read(&mut buffer).await.expect("read request");
+        if header_end.is_none() {
+            let read = stream.read(&mut buffer).await.expect("read request");
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+            if let Some(position) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                let end = position + 4;
+                let headers = String::from_utf8_lossy(&request[..position]);
+                content_length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or_default();
+                header_end = Some(end);
+            }
+            continue;
+        }
+
+        let end = header_end.expect("the request header end");
+        if request.len() >= end + content_length {
+            break;
+        }
+        let read = stream.read(&mut buffer).await.expect("read request body");
         if read == 0 {
             break;
         }
         request.extend_from_slice(&buffer[..read]);
-        if request.windows(4).any(|window| window == b"\r\n\r\n") {
-            break;
-        }
     }
+
     String::from_utf8_lossy(&request).into_owned()
 }
 
@@ -131,16 +180,64 @@ where
 }
 
 fn config(directory: &TestDirectory, address: std::net::SocketAddr) -> AccountSessionConfig {
+    let mut origins = OriginConfig::default();
+    let base = format!("http://{address}");
+    origins
+        .set(OriginGroup::AccountApi, Some(&base))
+        .expect("configure the mock account API");
+    origins
+        .set(OriginGroup::AccountWeb, Some(&base))
+        .expect("configure the mock account web origin");
     AccountSessionConfig {
         settings_path: directory.settings_path(),
         device_identity_path: directory.identity_path(),
-        validate_url: format!("http://{address}/auth/validate.php"),
-        refresh_url: format!("http://{address}/auth/refreshTokens.php"),
-        app_stream_url: format!("http://{address}/version/checkVersion.php"),
-        app_catalogue_url: format!("http://{address}/php/getUserApps.php"),
+        origins,
         time_zone: "UTC".to_owned(),
         device_identity: Some(INSTALLATION.to_owned()),
     }
+}
+
+#[tokio::test]
+async fn disables_the_account_session_when_its_origin_is_missing() {
+    let directory = TestDirectory::create();
+    directory.write_settings(&json!({
+        "root": { "accessCode": "stored-access-token" }
+    }));
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the origin probe");
+    let address = listener.local_addr().expect("origin probe address");
+    let probe = tokio::spawn(async move {
+        matches!(
+            tokio::time::timeout(Duration::from_millis(200), listener.accept()).await,
+            Ok(Ok(_))
+        )
+    });
+
+    let mut origins = OriginConfig::default();
+    origins
+        .set(OriginGroup::AccountWeb, Some(&format!("http://{address}")))
+        .expect("configure the unrelated account web origin");
+    let service = AccountSessionService::new(AccountSessionConfig {
+        settings_path: directory.settings_path(),
+        device_identity_path: directory.identity_path(),
+        origins,
+        time_zone: "UTC".to_owned(),
+        device_identity: Some(INSTALLATION.to_owned()),
+    })
+    .expect("service");
+
+    let error = service
+        .restore()
+        .await
+        .expect_err("the account session must be disabled");
+    assert!(matches!(error, SessionError::AuthenticationUnavailable));
+    let accepted = probe.await.expect("origin probe task");
+    assert!(
+        !accepted,
+        "the missing account API origin must not fall back to another origin"
+    );
 }
 
 #[tokio::test]
@@ -218,6 +315,22 @@ async fn restores_a_valid_session_and_persists_the_local_state() {
     assert_eq!(catalogue.len(), 1);
     assert_eq!(catalogue[0].id, "42");
     assert_eq!(catalogue[0].folder_name, "eBrief");
+
+    let requests = backend.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].starts_with("GET /auth/validate.php?"));
+    assert!(requests[0].contains("code=stored-access-token"));
+    assert!(requests[0].contains("timeZone=UTC"));
+    assert!(requests[1].starts_with("POST /version/checkVersion.php?"));
+    assert!(requests[1]
+        .contains("macEnt=1111111111111111111111111111111111111111111111111111111111111111"));
+    assert!(requests[1].contains("authorization: Bearer stored-access-token"));
+    assert!(requests[1].ends_with("\r\n\r\n{}"));
+    assert!(requests[2].starts_with("GET /php/getUserApps.php?"));
+    assert!(requests[2].contains("dataUserID=5374"));
+    assert!(requests[2].contains("stream=beta"));
+    assert!(requests[2].contains("includeOrder=1"));
+    assert!(requests[2].contains("authorization: Bearer stored-access-token"));
     backend.finish().await;
 
     let settings = directory.read_settings();
@@ -279,6 +392,13 @@ async fn refreshes_a_rejected_access_token_and_stores_the_rotation() {
     let service = AccountSessionService::new(config(&directory, backend.address)).expect("service");
     let session = service.restore().await.expect("restore the session");
     assert_eq!(session.access_token, "fresh-access-token");
+
+    let requests = backend.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1].starts_with("POST /auth/refreshTokens.php"));
+    assert!(requests[1].contains("content-type: application/x-www-form-urlencoded"));
+    assert!(requests[1]
+        .ends_with("\r\n\r\nrefresh_token=stored-refresh-token&access_token=expired-access-token"));
     backend.finish().await;
 
     let settings = directory.read_settings();
@@ -398,47 +518,6 @@ async fn does_not_use_a_temporary_refresh_token_for_a_persistent_rotation() {
     assert!(settings["root"].get("refreshToken").is_none());
 }
 
-/// Live check against the installed efbX backend.
-///
-/// The test is ignored by default because it needs the installed efbX
-/// account and network access. It works on a copy of the installed settings
-/// file and never prints credentials.
-#[tokio::test]
-#[ignore = "requires the installed efbX account and network access"]
-async fn restores_the_installed_efbx_session() {
-    let directory = TestDirectory::create();
-    let installed = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .expect("APPDATA")
-        .join("efbX")
-        .join("Settings.json");
-    std::fs::copy(&installed, directory.settings_path()).expect("copy the installed efbX settings");
-
-    let configuration = AccountSessionConfig {
-        settings_path: directory.settings_path(),
-        ..AccountSessionConfig::default()
-    };
-
-    let service = AccountSessionService::new(configuration).expect("session service");
-    let session = service
-        .restore()
-        .await
-        .expect("restore the installed efbX session");
-    assert!(!session.user_id.is_empty());
-    assert!(session.aes_key_base64.is_some());
-    assert_eq!(
-        session.device_identity.len(),
-        64,
-        "the device identity must be a SHA-256 value"
-    );
-
-    let catalogue = service
-        .load_catalogue(&session)
-        .await
-        .expect("load the installed application catalogue");
-    assert!(!catalogue.is_empty());
-}
-
 #[tokio::test]
 async fn waits_for_the_backend_without_hanging_the_shell() {
     let directory = TestDirectory::create();
@@ -461,7 +540,7 @@ async fn waits_for_the_backend_without_hanging_the_shell() {
     assert!(result.is_ok(), "the session request did not complete");
     assert!(matches!(
         result.expect("session result"),
-        Err(SessionError::Http(_)) | Err(SessionError::AuthenticationUnavailable)
+        Err(SessionError::AuthenticationUnavailable)
     ));
     handle.await.expect("mock backend task");
 }

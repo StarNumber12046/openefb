@@ -25,30 +25,6 @@ const ACCESS_ERROR: HeaderName = HeaderName::from_static("x-efbx-access-error");
 /// The header that names the reason of the page of the subscription.
 const PREMIUM_REQUIRED: HeaderName = HeaderName::from_static("x-efbx-premium-required");
 
-/// The only origin that may read the device identity from the connector.
-///
-/// The original names the portal of the account, and the port keeps the
-/// address of the original. The environment may replace it, so that the port
-/// may work against another portal later.
-const ACCOUNT_PORTAL_ORIGIN: &str = super::vendor::ACCOUNT_PORTAL;
-
-/// The address of the portal of the account.
-///
-/// The original names the portal of the account in the headers of the answer
-/// of the identity of the device. The environment may replace it.
-fn account_portal_origin() -> &'static str {
-    // The address of the environment lives as long as the process, so the
-    // port keeps it in a value that never changes.
-    static ORIGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ORIGIN.get_or_init(|| {
-        super::vendor::address(
-            super::vendor::ACCOUNT_PORTAL_VARIABLE,
-            ACCOUNT_PORTAL_ORIGIN,
-        )
-        .unwrap_or_else(|| ACCOUNT_PORTAL_ORIGIN.to_owned())
-    })
-}
-
 /// The route that serves the device identity to the account portal.
 const DEVICE_IDENTITY_ROUTE: &str = "/efbx/admin/macent";
 
@@ -59,29 +35,52 @@ const PRIVATE_STORE_ROUTE: &str = "/efbx/private-store";
 /// public flight-plan documents.
 const PUBLIC_SIMBRIEF_ROUTES: &[&str] = &["/efbx/simbrief/json", "/efbx/simbrief/xml"];
 
+/// The cross-origin policy of the running connector.
+pub(crate) struct CorsPolicy {
+    access: Arc<ConnectorApiAccess>,
+    account_portal_origin: Option<HeaderValue>,
+}
+
+impl CorsPolicy {
+    /// Creates the policy. An account portal that is not configured cannot
+    /// read the device identity route.
+    pub(crate) fn new(
+        access: Arc<ConnectorApiAccess>,
+        account_portal_origin: Option<String>,
+    ) -> Self {
+        let account_portal_origin = account_portal_origin.and_then(|origin| origin.parse().ok());
+        Self {
+            access,
+            account_portal_origin,
+        }
+    }
+}
+
 /// Writes the cross-origin headers of the original connector onto every
 /// response.
 pub(crate) async fn cors(
-    State(access): State<Arc<ConnectorApiAccess>>,
+    State(policy): State<Arc<CorsPolicy>>,
     request: Request,
     next: Next,
 ) -> Response {
     let path = request.uri().path().to_ascii_lowercase();
     let mut response = next.run(request).await;
-    apply_cors(response.headers_mut(), &path, access.enforcing());
+    apply_cors(
+        response.headers_mut(),
+        &path,
+        policy.access.enforcing(),
+        policy.account_portal_origin.as_ref(),
+    );
     response
 }
 
 /// Adds the cross-origin headers for one route.
-fn apply_cors(headers: &mut HeaderMap, path: &str, enforcing: bool) {
-    if headers.contains_key(PREMIUM_REQUIRED) {
-        // The original serves the page of the subscription before it checks
-        // the access of the API, so the page keeps the permissive origin even
-        // when the path of it is a route of the API.
-        headers.insert(ALLOW_ORIGIN, HeaderValue::from_static("*"));
-        return;
-    }
-
+fn apply_cors(
+    headers: &mut HeaderMap,
+    path: &str,
+    enforcing: bool,
+    account_portal_origin: Option<&HeaderValue>,
+) {
     if path == PRIVATE_STORE_ROUTE {
         // The private store drops the cross-origin headers again because it
         // only serves same-origin requests.
@@ -103,10 +102,15 @@ fn apply_cors(headers: &mut HeaderMap, path: &str, enforcing: bool) {
     );
 
     if path == DEVICE_IDENTITY_ROUTE {
-        if let Ok(origin) = HeaderValue::from_str(account_portal_origin()) {
-            headers.insert(ALLOW_ORIGIN, origin);
+        if let Some(origin) = account_portal_origin {
+            headers.insert(ALLOW_ORIGIN, origin.clone());
+            headers.insert(ALLOW_PRIVATE_NETWORK, HeaderValue::from_static("true"));
+        } else {
+            // The portal is disabled when its origin is not configured. The
+            // route must not fall back to a permissive browser policy.
+            headers.remove(ALLOW_ORIGIN);
+            headers.remove(ALLOW_PRIVATE_NETWORK);
         }
-        headers.insert(ALLOW_PRIVATE_NETWORK, HeaderValue::from_static("true"));
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return;
     }
@@ -146,10 +150,16 @@ mod tests {
     use super::{apply_cors, ALLOW_HEADERS, ALLOW_METHODS, ALLOW_ORIGIN, ALLOW_PRIVATE_NETWORK};
     use axum::http::{HeaderMap, HeaderValue};
 
+    fn account_portal_origin() -> HeaderValue {
+        "https://portal.example.test"
+            .parse()
+            .expect("portal origin")
+    }
+
     #[test]
     fn writes_the_original_cross_origin_headers() {
         let mut headers = HeaderMap::new();
-        apply_cors(&mut headers, "/js/common.js", true);
+        apply_cors(&mut headers, "/js/common.js", true, None);
 
         assert_eq!(
             headers.get(ALLOW_ORIGIN),
@@ -171,7 +181,7 @@ mod tests {
     #[test]
     fn removes_the_permissive_origin_for_api_routes() {
         let mut headers = HeaderMap::new();
-        apply_cors(&mut headers, "/efbx/settings/get", true);
+        apply_cors(&mut headers, "/efbx/settings/get", true, None);
 
         assert!(headers.get(ALLOW_ORIGIN).is_none());
         assert!(headers.get(ALLOW_METHODS).is_some());
@@ -181,7 +191,7 @@ mod tests {
     #[test]
     fn keeps_the_permissive_origin_in_the_audit_mode() {
         let mut headers = HeaderMap::new();
-        apply_cors(&mut headers, "/efbx/settings/get", false);
+        apply_cors(&mut headers, "/efbx/settings/get", false, None);
 
         assert_eq!(
             headers.get(ALLOW_ORIGIN),
@@ -190,14 +200,16 @@ mod tests {
     }
 
     #[test]
-    fn limits_the_device_identity_route_to_the_account_portal() {
+    fn limits_the_device_identity_route_to_the_configured_account_portal() {
         let mut headers = HeaderMap::new();
-        apply_cors(&mut headers, "/efbx/admin/macent", true);
-
-        assert_eq!(
-            headers.get(ALLOW_ORIGIN),
-            Some(&HeaderValue::from_static("https://account.efbx.io"))
+        apply_cors(
+            &mut headers,
+            "/efbx/admin/macent",
+            true,
+            Some(&account_portal_origin()),
         );
+
+        assert_eq!(headers.get(ALLOW_ORIGIN), Some(&account_portal_origin()));
         assert_eq!(
             headers.get(ALLOW_PRIVATE_NETWORK),
             Some(&HeaderValue::from_static("true"))
@@ -209,9 +221,22 @@ mod tests {
     }
 
     #[test]
+    fn disables_cross_origin_access_when_the_account_portal_is_unset() {
+        let mut headers = HeaderMap::new();
+        apply_cors(&mut headers, "/efbx/admin/macent", true, None);
+
+        assert!(headers.get(ALLOW_ORIGIN).is_none());
+        assert!(headers.get(ALLOW_PRIVATE_NETWORK).is_none());
+        assert_eq!(
+            headers.get("cache-control"),
+            Some(&HeaderValue::from_static("no-store"))
+        );
+    }
+
+    #[test]
     fn removes_the_cross_origin_headers_for_the_private_store() {
         let mut headers = HeaderMap::new();
-        apply_cors(&mut headers, "/efbx/private-store", true);
+        apply_cors(&mut headers, "/efbx/private-store", true, None);
 
         assert!(headers.get(ALLOW_ORIGIN).is_none());
         assert!(headers.get(ALLOW_METHODS).is_none());

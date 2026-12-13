@@ -12,6 +12,7 @@ use serde_json::json;
 use tokio::sync::oneshot;
 use tracing::{error, info};
 
+mod account_client;
 mod account_session;
 mod admin_api;
 mod aircraft_adapters;
@@ -73,6 +74,7 @@ mod installed_version;
 mod installer;
 mod jetway;
 mod launcher;
+mod legacy_migration;
 mod lido;
 mod live_activity;
 mod local_ipv4;
@@ -88,6 +90,7 @@ mod nav_pack;
 mod navigraph;
 mod oauth;
 mod origin_proxy;
+pub mod origin;
 mod payload_api;
 mod pmdg_broadcast;
 pub mod pmdg_cdu;
@@ -149,6 +152,9 @@ pub use jetway::{JetwayContext, NativeJetway, NativeParking};
 pub use live_activity::LiveActivityRegistration;
 pub use local_preferences::{PathPicker, PathPickerAnswer, WindowsStartup};
 pub use oauth::OAuthConfig;
+pub use origin::{
+    validate_returned_url, OriginBase, OriginConfig, OriginError, OriginGroup, OriginProfile,
+};
 pub use pmdg_cdu::{PmdgCduKey, PmdgCduScreen};
 pub use runways::{Runway, RunwayCache, RunwayDataset};
 pub use sim_state::{AccountStatus, Location, PayloadStation, SimState};
@@ -173,6 +179,9 @@ pub struct ServerConfig {
     /// Root of the installed `efbFiles` tree. It remains external to this
     /// repository because the frontend payload is proprietary.
     pub frontend_root: Option<std::path::PathBuf>,
+    /// The configured outbound service origins. The default is empty, so a
+    /// missing service disables its dependent feature.
+    pub origins: OriginConfig,
 }
 
 pub struct ServerHandle {
@@ -1510,6 +1519,10 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         config.frontend_root.clone(),
     ));
     let api_access = Arc::new(connector_api::ConnectorApiAccess::new()?);
+    let cors_policy = Arc::new(connector_http::CorsPolicy::new(
+        Arc::clone(&api_access),
+        config.origins.account_portal_origin(),
+    ));
     let app_catalogue = Arc::new(app_catalogue::AppCatalogue::default());
     let oauth = Arc::new(
         oauth::OAuthService::new(OAuthConfig::default())
@@ -1770,7 +1783,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         let snapshot_state = state.clone();
         presence.set_provider(Arc::new(move || snapshot_state.presence_snapshot()));
     }
-    let app = router(state, Arc::clone(&api_access));
+    let app = router(state, Arc::clone(&cors_policy), Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
     // The original starts the monitor of the capture of vPilot when the
@@ -1973,7 +1986,11 @@ fn generate_session_id() -> String {
     format!("{millis}-{random}")
 }
 
-fn router(state: AppState, api_access: Arc<connector_api::ConnectorApiAccess>) -> Router {
+fn router(
+    state: AppState,
+    cors_policy: Arc<connector_http::CorsPolicy>,
+    api_access: Arc<connector_api::ConnectorApiAccess>,
+) -> Router {
     Router::new()
         .route("/openefb/health", get(health))
         .route("/openefb/status", get(status))
@@ -1991,7 +2008,7 @@ fn router(state: AppState, api_access: Arc<connector_api::ConnectorApiAccess>) -
             premium_required::guard,
         ))
         .layer(middleware::from_fn_with_state(
-            Arc::clone(&api_access),
+            Arc::clone(&cors_policy),
             connector_http::cors,
         ))
         .with_state(state)

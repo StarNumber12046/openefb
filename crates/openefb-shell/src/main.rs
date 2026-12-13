@@ -10,7 +10,7 @@ use tracing::{info, warn};
 use openefb_core::{SingleInstanceGuard, APP_NAME, APP_VERSION, SINGLE_INSTANCE_NAME};
 use openefb_server::{
     spawn_server, AccountSessionConfig, AccountSessionService, AppCatalogueEntry,
-    AuthenticatedSession, ServerConfig, UpdateReport,
+    AuthenticatedSession, OriginConfig, ServerConfig, UpdateReport,
 };
 
 #[cfg(windows)]
@@ -202,8 +202,14 @@ struct RestoredSession {
     installer: Option<std::path::PathBuf>,
 }
 
-fn restore_session(installed_version: Option<&str>) -> Option<RestoredSession> {
-    let service = match AccountSessionService::new(AccountSessionConfig::default()) {
+fn restore_session(
+    origins: OriginConfig,
+    installed_version: Option<&str>,
+) -> Option<RestoredSession> {
+    let service = match AccountSessionService::new(AccountSessionConfig {
+        origins,
+        ..AccountSessionConfig::default()
+    }) {
         Ok(service) => Arc::new(service),
         Err(error) => {
             tracing::warn!(%error, "The efbX session service could not be created");
@@ -420,6 +426,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         error
     })?;
 
+    let origins = OriginConfig::from_env()?;
+    for (group, origin) in origins.configured_origins() {
+        info!(group = %group, origin = %origin, "OpenEFB outbound origin configured");
+    }
+
     let bind_addr = std::net::SocketAddr::from(([0, 0, 0, 0], openefb_server::CONNECTOR_PORT));
     let frontend_root = frontend_root();
     if let Some(frontend_root) = frontend_root.as_ref() {
@@ -436,6 +447,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         app_name: APP_NAME,
         app_version: APP_VERSION,
         frontend_root: frontend_root.clone(),
+        origins: origins.clone(),
     })?;
     server.set_oauth_user_data_root(user_data_root());
     if let Some(version) = installed_version.as_deref() {
@@ -469,7 +481,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // port keeps the report and shows it in the window of the shell.
     let mut update_report: Option<UpdateReport> = None;
     let mut update_installer: Option<PathBuf> = None;
-    match restore_session(installed_version.as_deref()) {
+    match restore_session(origins.clone(), installed_version.as_deref()) {
         Some(restored) => {
             // The frontend asks the connector to refresh the catalogue of the
             // installed applications.

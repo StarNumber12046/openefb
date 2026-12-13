@@ -90,6 +90,7 @@ impl TestArchive {
             app_name: "OpenEFB App Bin Test",
             app_version: "test-version",
             frontend_root: Some(self.root.clone()),
+            origins: openefb_server::OriginConfig::default(),
         })
         .expect("start the test server");
         server

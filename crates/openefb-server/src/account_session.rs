@@ -2,30 +2,19 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
-use reqwest::Client;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
+use super::account_client::{
+    AccountClient, AccountClientError, RefreshedTokens, ValidatedAccount, VersionClientError,
+};
 use super::app_catalogue::AppCatalogueEntry;
 use super::device_identity::DeviceIdentityStore;
+use super::origin::OriginConfig;
 use super::settings_file::{SettingsError, SettingsFile};
 
 /// The user group that the original reports before the version check ran.
 const UNKNOWN_USER_GROUP: i64 = -1;
-
-/// The original connector accepts these aliases for the validated user id.
-const USER_ID_KEYS: &[&str] = &["userId", "userID"];
-const USERNAME_KEYS: &[&str] = &["username", "userName"];
-const EMAIL_KEYS: &[&str] = &["useremail", "email"];
-const PREMIUM_KEYS: &[&str] = &[
-    "isPremium",
-    "premium",
-    "premiumActive",
-    "hasPremium",
-    "isPrem",
-];
-const FOUNDER_KEYS: &[&str] = &["isFounder", "founder", "founderUser"];
 
 /// Locations and endpoints used by the efbX account session.
 #[derive(Debug, Clone)]
@@ -34,10 +23,11 @@ pub struct AccountSessionConfig {
     pub settings_path: PathBuf,
     /// `%LOCALAPPDATA%\efbX\DeviceIdentity.json`.
     pub device_identity_path: PathBuf,
-    pub validate_url: String,
-    pub refresh_url: String,
-    pub app_stream_url: String,
-    pub app_catalogue_url: String,
+    /// The independently configured account API and account web origins.
+    ///
+    /// The default configuration is empty. A missing origin disables the
+    /// dependent account operation instead of falling back to a legacy host.
+    pub origins: OriginConfig,
     /// The IANA time zone identifier sent with the validation request.
     pub time_zone: String,
     /// Replaces the installation-bound device identity. This exists for
@@ -57,37 +47,11 @@ impl Default for AccountSessionConfig {
         Self {
             settings_path: app_data.join("efbX").join("Settings.json"),
             device_identity_path: local_app_data.join("efbX").join("DeviceIdentity.json"),
-            validate_url: configured_address(
-                super::vendor::VALIDATE_VARIABLE,
-                super::vendor::VALIDATE,
-            ),
-            refresh_url: configured_address(
-                super::vendor::REFRESH_VARIABLE,
-                super::vendor::REFRESH,
-            ),
-            app_stream_url: configured_address(
-                super::vendor::APP_STREAM_VARIABLE,
-                super::vendor::APP_STREAM,
-            ),
-            app_catalogue_url: configured_address(
-                super::vendor::APP_CATALOGUE_VARIABLE,
-                super::vendor::APP_CATALOGUE,
-            ),
+            origins: OriginConfig::default(),
             time_zone: local_time_zone(),
             device_identity: None,
         }
     }
-}
-
-/// The address of a service of efbX, as the environment names it.
-///
-/// The original names the addresses of the services of efbX in its own code,
-/// and the port keeps them, so that the port works against the services of
-/// efbX. The environment may replace every address, so that the port may work
-/// against another backend later. An empty value in the environment disables
-/// the service that the address serves.
-fn configured_address(variable: &str, default: &str) -> String {
-    super::vendor::address(variable, default).unwrap_or_default()
 }
 
 /// The original `%APPDATA%\efbX` directory.
@@ -257,7 +221,7 @@ pub struct AuthenticatedSession {
 
 /// Restores and refreshes the efbX account session.
 pub struct AccountSessionService {
-    client: Client,
+    client: AccountClient,
     config: AccountSessionConfig,
     /// The user group that the version check reported.
     ///
@@ -268,10 +232,8 @@ pub struct AccountSessionService {
 
 impl AccountSessionService {
     pub fn new(config: AccountSessionConfig) -> Result<Self, SessionError> {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|error| SessionError::Http(error.to_string()))?;
+        let client =
+            AccountClient::new(config.origins.clone()).map_err(map_account_client_error)?;
         Ok(Self {
             client,
             config,
@@ -369,36 +331,14 @@ impl AccountSessionService {
         session: &AuthenticatedSession,
     ) -> Result<(Vec<AppCatalogueEntry>, Option<String>), SessionError> {
         let stream = self.resolve_app_stream(session).await?;
-        let response = self
-            .client
-            .get(&self.config.app_catalogue_url)
-            .query(&[
-                ("dataUserID", session.user_id.as_str()),
-                ("stream", stream.as_str()),
-                ("includeOrder", "1"),
-            ])
-            .bearer_auth(session.access_token.as_str())
-            .send()
+        self.client
+            .catalogue(
+                session.user_id.as_str(),
+                stream.as_str(),
+                session.access_token.as_str(),
+            )
             .await
-            .map_err(|error| SessionError::Http(error.to_string()))?;
-
-        let status = response.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-            return Err(SessionError::SignInRequired);
-        }
-        if !status.is_success() {
-            return Err(SessionError::AuthenticationUnavailable);
-        }
-
-        // The original keeps the revision of the order of the backend when the
-        // header names a digest of 64 hexadecimal characters.
-        let revision = read_app_revision(response.headers(), "x-efbx-app-order-revision");
-
-        let body = response
-            .text()
-            .await
-            .map_err(|error| SessionError::Http(error.to_string()))?;
-        parse_catalogue(&body).map(|entries| (entries, revision))
+            .map_err(map_account_client_error)
     }
 
     /// Resolves the efbX application repository stream for this account.
@@ -452,48 +392,28 @@ impl AccountSessionService {
         session: &AuthenticatedSession,
         current_version: Option<&str>,
     ) -> Result<String, VersionCheckFailure> {
-        let mut body = serde_json::Map::new();
-        if let Some(version) = current_version {
-            body.insert(
-                "currentVersion".to_owned(),
-                Value::String(version.to_owned()),
-            );
-            body.insert(
-                "macEnt".to_owned(),
-                Value::String(session.device_identity.clone()),
-            );
-        }
-        let body = if body.is_empty() {
-            "{}".to_owned()
-        } else {
-            serde_json::to_string(&Value::Object(body)).unwrap_or_else(|_| "{}".to_owned())
-        };
-
-        let response = self
+        match self
             .client
-            .post(&self.config.app_stream_url)
-            .query(&[("macEnt", session.device_identity.as_str())])
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .bearer_auth(session.access_token.as_str())
-            .send()
+            .version_check(
+                session.device_identity.as_str(),
+                current_version,
+                session.access_token.as_str(),
+            )
             .await
-            .map_err(|error| VersionCheckFailure::transport(error.to_string()))?;
-
-        let status = response.status();
-        let body = response
-            .text()
-            .await
-            .map_err(|error| VersionCheckFailure::transport(error.to_string()))?;
-        if !status.is_success() {
-            return Err(VersionCheckFailure {
+        {
+            Ok(response) => Ok(response.body),
+            Err(VersionClientError::Disabled(_)) => Err(VersionCheckFailure::transport(
+                "the account origin is not configured".to_owned(),
+            )),
+            Err(VersionClientError::Transport) => Err(VersionCheckFailure::transport(
+                "the account origin could not be reached".to_owned(),
+            )),
+            Err(VersionClientError::Status { status, body }) => Err(VersionCheckFailure {
                 status: Some(status),
                 body,
                 message: None,
-            });
+            }),
         }
-
-        Ok(body)
     }
 
     async fn validate(
@@ -501,73 +421,35 @@ impl AccountSessionService {
         code: &str,
         identity: &mut super::device_identity::DeviceIdentity,
     ) -> Result<AuthenticatedSession, SessionError> {
-        let response = self
+        let validated = self
             .client
-            .get(&self.config.validate_url)
-            .query(&[("code", code), ("timeZone", self.config.time_zone.as_str())])
-            .send()
+            .validate(code, self.config.time_zone.as_str())
             .await
-            .map_err(|error| SessionError::Http(error.to_string()))?;
+            .map_err(map_validation_error)?;
 
-        let status = response.status();
-        let body = response
-            .text()
-            .await
-            .map_err(|error| SessionError::Http(error.to_string()))?;
-
-        if !status.is_success() {
-            return Err(SessionError::AuthenticationUnavailable);
-        }
-
-        let Some(values) = parse_response_map(&body) else {
-            return Err(SessionError::AuthenticationUnavailable);
-        };
-
-        let Some(response_status) = values.get("status").and_then(value_as_string) else {
-            return Err(SessionError::AuthenticationUnavailable);
-        };
-
-        if !response_status.trim().eq_ignore_ascii_case("valid") {
-            return Err(SessionError::SignInRequired);
-        }
-
-        let registered_identity = values
-            .get("macRet")
-            .and_then(value_as_string)
-            .unwrap_or_default();
         let store = self.device_identity_store();
-        if !store.accept(identity, registered_identity.trim())? {
+        if !store.accept(identity, validated.registered_identity.trim())? {
             return Err(SessionError::DeviceMismatch);
         }
-
-        let user_id = validated_value(&values, USER_ID_KEYS);
-        if user_id.is_empty() {
+        if validated.user_id.is_empty() {
             return Err(SessionError::LocalStorageUnavailable);
         }
 
-        let founder = founder_status(&values);
-        self.persist_validated_user(&values, &user_id, founder)?;
+        self.persist_validated_user(&validated)?;
 
         Ok(AuthenticatedSession {
             access_token: code.to_owned(),
             refresh_token: None,
-            user_id,
-            aes_key_base64: values
-                .get("aesCode")
-                .and_then(value_as_string)
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty()),
-            username: validated_value(&values, USERNAME_KEYS),
-            email: validated_value(&values, EMAIL_KEYS),
-            first_name: validated_value(&values, &["userFirst"]),
-            last_name: validated_value(&values, &["userLast"]),
-            image: validated_value(&values, &["userImg"]),
-            premium: premium_status(&values),
-            founder,
-            developer: values
-                .get("hasDevEnv")
-                .and_then(value_as_string)
-                .is_some_and(|value| is_truthy(&value)),
+            user_id: validated.user_id,
+            aes_key_base64: validated.aes_key_base64,
+            username: validated.username,
+            email: validated.email,
+            first_name: validated.first_name,
+            last_name: validated.last_name,
+            image: validated.image,
+            premium: validated.premium,
+            founder: validated.founder,
+            developer: validated.developer,
             device_identity: identity.identity().to_owned(),
         })
     }
@@ -585,59 +467,17 @@ impl AccountSessionService {
             return Err(SessionError::SignInRequired);
         };
 
-        let mut form = vec![("refresh_token", refresh_token.to_owned())];
-        if !current_access_code.trim().is_empty() {
-            form.push(("access_token", current_access_code.to_owned()));
-        }
-
-        let response = self
+        let tokens: RefreshedTokens = self
             .client
-            .post(&self.config.refresh_url)
-            .form(&form)
-            .send()
+            .refresh(
+                refresh_token,
+                Some(current_access_code).filter(|value| !value.trim().is_empty()),
+            )
             .await
-            .map_err(|error| SessionError::Http(error.to_string()))?;
+            .map_err(map_account_client_error)?;
 
-        let status = response.status();
-        if status.is_server_error()
-            || status == reqwest::StatusCode::REQUEST_TIMEOUT
-            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        {
-            return Err(SessionError::AuthenticationUnavailable);
-        }
-
-        let body = response
-            .text()
-            .await
-            .map_err(|error| SessionError::Http(error.to_string()))?;
-        if body.trim().eq_ignore_ascii_case("invalid") {
-            return Err(SessionError::SignInRequired);
-        }
-
-        let Some(values) = parse_response_map(&body) else {
-            return Err(SessionError::AuthenticationUnavailable);
-        };
-
-        let Some(new_token) = values
-            .get("token")
-            .and_then(value_as_string)
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-        else {
-            return Err(if values.contains_key("error") {
-                SessionError::SignInRequired
-            } else {
-                SessionError::AuthenticationUnavailable
-            });
-        };
-
-        let mut updates = vec![("accessCode".to_owned(), new_token.clone())];
-        if let Some(new_refresh_token) = values
-            .get("refresh_token")
-            .and_then(value_as_string)
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-        {
+        let mut updates = vec![("accessCode".to_owned(), tokens.access_token.clone())];
+        if let Some(new_refresh_token) = tokens.refresh_token {
             if persist_refresh_token {
                 updates.push(("refreshToken".to_owned(), new_refresh_token));
             }
@@ -646,67 +486,59 @@ impl AccountSessionService {
 
         self.update_root_settings(&updates)?;
 
-        Ok(new_token)
+        Ok(tokens.access_token)
     }
 
-    fn persist_validated_user(
-        &self,
-        values: &Map<String, Value>,
-        user_id: &str,
-        founder: bool,
-    ) -> Result<(), SessionError> {
+    fn persist_validated_user(&self, validated: &ValidatedAccount) -> Result<(), SessionError> {
         let mut settings = read_settings(&self.config.settings_path)?;
         let root = settings
             .as_object_mut()
             .ok_or(SessionError::LocalStorageUnavailable)?
             .entry("root")
-            .or_insert_with(|| Value::Object(Map::new()));
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
         let root = root
             .as_object_mut()
             .ok_or(SessionError::LocalStorageUnavailable)?;
         root.insert(
             "loggedInUserID".to_owned(),
-            Value::String(user_id.to_owned()),
+            Value::String(validated.user_id.clone()),
         );
 
         let document = settings
             .as_object_mut()
             .ok_or(SessionError::LocalStorageUnavailable)?;
         let user = document
-            .entry(user_id.to_owned())
-            .or_insert_with(|| Value::Object(Map::new()));
+            .entry(validated.user_id.clone())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
         let user = user
             .as_object_mut()
             .ok_or(SessionError::LocalStorageUnavailable)?;
         let index = user
             .entry("index")
-            .or_insert_with(|| Value::Object(Map::new()));
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
         let index = index
             .as_object_mut()
             .ok_or(SessionError::LocalStorageUnavailable)?;
 
-        index.insert("userID".to_owned(), Value::String(user_id.to_owned()));
+        index.insert(
+            "userID".to_owned(),
+            Value::String(validated.user_id.clone()),
+        );
         index.insert(
             "username".to_owned(),
-            Value::String(validated_value(values, USERNAME_KEYS)),
+            Value::String(validated.username.clone()),
         );
-        index.insert(
-            "email".to_owned(),
-            Value::String(validated_value(values, EMAIL_KEYS)),
-        );
+        index.insert("email".to_owned(), Value::String(validated.email.clone()));
         index.insert(
             "userFirst".to_owned(),
-            Value::String(validated_value(values, &["userFirst"])),
+            Value::String(validated.first_name.clone()),
         );
         index.insert(
             "userLast".to_owned(),
-            Value::String(validated_value(values, &["userLast"])),
+            Value::String(validated.last_name.clone()),
         );
-        index.insert(
-            "userImg".to_owned(),
-            Value::String(validated_value(values, &["userImg"])),
-        );
-        index.insert("isFounder".to_owned(), Value::Bool(founder));
+        index.insert("userImg".to_owned(), Value::String(validated.image.clone()));
+        index.insert("isFounder".to_owned(), Value::Bool(validated.founder));
 
         self.write_settings(&settings)
     }
@@ -718,7 +550,7 @@ impl AccountSessionService {
             .ok_or(SessionError::LocalStorageUnavailable)?;
         let root = document
             .entry("root")
-            .or_insert_with(|| Value::Object(Map::new()));
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
         let root = root
             .as_object_mut()
             .ok_or(SessionError::LocalStorageUnavailable)?;
@@ -784,147 +616,24 @@ impl SettingsRoot {
     }
 }
 
-fn parse_response_map(body: &str) -> Option<Map<String, Value>> {
-    let value: Value = serde_json::from_str(body).ok()?;
-    match value {
-        Value::Object(map) => Some(map),
-        Value::Null => None,
-        _ => None,
+fn map_validation_error(error: AccountClientError) -> SessionError {
+    match error {
+        AccountClientError::Unauthorized => SessionError::SignInRequired,
+        AccountClientError::InvalidResponse(_) => SessionError::AuthenticationUnavailable,
+        AccountClientError::Disabled(_)
+        | AccountClientError::Unavailable
+        | AccountClientError::Configuration(_) => SessionError::AuthenticationUnavailable,
     }
 }
 
-fn value_as_string(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Bool(flag) => Some(if *flag { "True" } else { "False" }.to_owned()),
-        Value::Number(number) => Some(number.to_string()),
-        _ => None,
+fn map_account_client_error(error: AccountClientError) -> SessionError {
+    match error {
+        AccountClientError::Unauthorized => SessionError::SignInRequired,
+        AccountClientError::InvalidResponse(reason) => SessionError::InvalidResponse(reason),
+        AccountClientError::Disabled(_)
+        | AccountClientError::Unavailable
+        | AccountClientError::Configuration(_) => SessionError::AuthenticationUnavailable,
     }
-}
-
-fn validated_value(values: &Map<String, Value>, keys: &[&str]) -> String {
-    for key in keys {
-        let Some(value) = values.get(*key).and_then(value_as_string) else {
-            continue;
-        };
-        let trimmed = value.trim();
-        if trimmed.is_empty()
-            || trimmed.eq_ignore_ascii_case("null")
-            || trimmed.eq_ignore_ascii_case("undefined")
-        {
-            continue;
-        }
-        return trimmed.to_owned();
-    }
-    String::new()
-}
-
-fn is_truthy(value: &str) -> bool {
-    let trimmed = value.trim();
-    trimmed.eq_ignore_ascii_case("1")
-        || trimmed.eq_ignore_ascii_case("true")
-        || trimmed.eq_ignore_ascii_case("yes")
-        || trimmed.eq_ignore_ascii_case("active")
-        || trimmed.eq_ignore_ascii_case("premium")
-}
-
-fn premium_status(values: &Map<String, Value>) -> bool {
-    for key in PREMIUM_KEYS {
-        if let Some(value) = values.get(*key).and_then(value_as_string) {
-            if is_truthy(&value) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn founder_status(values: &Map<String, Value>) -> bool {
-    for key in FOUNDER_KEYS {
-        if let Some(value) = values.get(*key).and_then(value_as_string) {
-            return is_truthy(&value);
-        }
-    }
-    false
-}
-
-/// Reads the revision of the order of the applications from an answer.
-///
-/// The original keeps the value of the header only when it names a digest of
-/// 64 hexadecimal characters.
-fn read_app_revision(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String> {
-    let value = headers.get(name)?.to_str().ok()?;
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(value.to_owned())
-}
-
-fn parse_catalogue(body: &str) -> Result<Vec<AppCatalogueEntry>, SessionError> {
-    let body = body
-        .trim_start_matches(|character: char| character == '\u{feff}' || character.is_whitespace());
-    let payload: Value = serde_json::from_str(body)
-        .map_err(|_| SessionError::InvalidResponse("invalid_app_catalogue_json"))?;
-
-    let apps = match &payload {
-        Value::Object(map)
-            if map.get("apps").is_some_and(Value::is_object)
-                && map.get("appOrder").is_some_and(Value::is_array) =>
-        {
-            map.get("apps")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default()
-        }
-        Value::Object(map) => map.clone(),
-        _ => return Err(SessionError::InvalidResponse("invalid_app_catalogue_json")),
-    };
-
-    if apps.is_empty() {
-        return Err(SessionError::InvalidResponse("empty_app_catalogue"));
-    }
-
-    let mut entries = Vec::with_capacity(apps.len());
-    for (id, app) in &apps {
-        let Some(app) = app.as_object() else {
-            return Err(SessionError::InvalidResponse("invalid_app_catalogue_entry"));
-        };
-        let Some(folder_name) = app.get("folderName").and_then(Value::as_str) else {
-            return Err(SessionError::InvalidResponse(
-                "invalid_app_catalogue_folder",
-            ));
-        };
-        if folder_name.trim().is_empty() {
-            return Err(SessionError::InvalidResponse(
-                "invalid_app_catalogue_folder",
-            ));
-        }
-        entries.push(AppCatalogueEntry {
-            id: id.clone(),
-            folder_name: folder_name.to_owned(),
-            app_name: app_property(app, "AppName"),
-            app_img: app_property(app, "AppImg"),
-            app_hash: app_property(app, "AppHash"),
-            app_description: app_property(app, "AppDescription"),
-            auto_open: app_property(app, "AutoOpen"),
-        });
-    }
-
-    Ok(entries)
-}
-
-/// Reads one property of an application of the catalogue.
-///
-/// The original stores the catalogue in a dictionary of `AppItem`, so the
-/// backend names the properties of the applications without regard to case.
-fn app_property(app: &Map<String, Value>, name: &str) -> Option<String> {
-    app.iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .and_then(|(_, value)| match value {
-            Value::String(text) => Some(text.clone()),
-            Value::Number(number) => Some(number.to_string()),
-            _ => None,
-        })
 }
 
 fn local_time_zone() -> String {
@@ -933,10 +642,7 @@ fn local_time_zone() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        founder_status, parse_catalogue, parse_response_map, premium_status, read_app_revision,
-        validated_value, SettingsRoot,
-    };
+    use super::SettingsRoot;
     use serde_json::json;
 
     #[test]
@@ -999,68 +705,5 @@ mod tests {
         });
         let root = SettingsRoot::from_settings(&settings);
         assert_eq!(root.refresh_token(), (Some("temporary".to_owned()), false));
-    }
-
-    #[test]
-    fn resolves_the_original_validated_user_aliases() {
-        let values = parse_response_map(
-            &json!({
-                "status": "valid",
-                "userId": " 5374 ",
-                "useremail": "pilot@example.com",
-                "username": "Pilot"
-            })
-            .to_string(),
-        )
-        .expect("response map");
-        assert_eq!(validated_value(&values, &["userId", "userID"]), "5374");
-        assert_eq!(
-            validated_value(&values, &["useremail", "email"]),
-            "pilot@example.com"
-        );
-        assert_eq!(validated_value(&values, &["username", "userName"]), "Pilot");
-        assert_eq!(validated_value(&values, &["userFirst"]), "");
-    }
-
-    #[test]
-    fn reads_premium_and_founder_flags_like_the_original() {
-        let values =
-            parse_response_map(&json!({ "isPremium": "1" }).to_string()).expect("response map");
-        assert!(premium_status(&values));
-
-        let values =
-            parse_response_map(&json!({ "isFounder": true }).to_string()).expect("response map");
-        assert!(founder_status(&values));
-
-        let values = parse_response_map(&json!({}).to_string()).expect("response map");
-        assert!(!premium_status(&values));
-        assert!(!founder_status(&values));
-    }
-
-    #[test]
-    fn parses_the_wrapped_application_catalogue() {
-        let entries = parse_catalogue(
-            &json!({
-                "apps": {
-                    "42": { "folderName": "eBrief" }
-                },
-                "appOrder": ["42"]
-            })
-            .to_string(),
-        )
-        .expect("catalogue");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].id, "42");
-        assert_eq!(entries[0].folder_name, "eBrief");
-    }
-
-    #[test]
-    fn rejects_catalogue_entries_without_a_folder_name() {
-        let error = parse_catalogue(&json!({ "apps": { "42": {} }, "appOrder": [] }).to_string())
-            .expect_err("invalid catalogue");
-        assert!(matches!(
-            error,
-            super::SessionError::InvalidResponse("invalid_app_catalogue_folder")
-        ));
     }
 }

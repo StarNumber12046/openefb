@@ -52,6 +52,38 @@ the in-progress GSX routes. The compatibility baseline
 and backend target are documented in the
 [backend specification](docs/porting/backend-spec.md).
 
+## Outbound origins
+
+OpenEFB has no built-in remote service origins. Configure the service groups
+that the deployment owns with environment variables before starting the shell:
+
+| Service group | Environment variable |
+| --- | --- |
+| Account API | `OPENEFB_ORIGIN_ACCOUNT_API` |
+| Account web | `OPENEFB_ORIGIN_ACCOUNT_WEB` |
+| Account portal | `OPENEFB_ORIGIN_ACCOUNT_PORTAL` |
+| Artifacts | `OPENEFB_ORIGIN_ARTIFACTS` |
+| Static data | `OPENEFB_ORIGIN_STATIC_DATA` |
+| Weather | `OPENEFB_ORIGIN_WEATHER` |
+| Social | `OPENEFB_ORIGIN_SOCIAL` |
+| Presence | `OPENEFB_ORIGIN_PRESENCE` |
+| Discord | `OPENEFB_ORIGIN_DISCORD` |
+| Billing | `OPENEFB_ORIGIN_BILLING` |
+| Maps | `OPENEFB_ORIGIN_MAPS` |
+| History | `OPENEFB_ORIGIN_HISTORY` |
+| Third party | `OPENEFB_ORIGIN_THIRD_PARTY` |
+
+Each value is an absolute base URL. Remote services require HTTPS; the
+presence service may also use WSS. HTTP and WS are accepted only for loopback
+test servers. An unset group disables the feature that depends on it, and an
+unset account portal also removes cross-origin access to the device-identity
+route. Invalid configuration fails startup rather than falling back to another
+service.
+
+`OPENEFB_ORIGIN_PROFILE=migration-test` is the only profile that permits a
+legacy efbX-controlled host. It exists for controlled compatibility testing;
+normal deployments must use replacement services.
+
 ## Documentation
 
 - [Reverse-engineering architecture](docs/reverse-engineering/architecture.md)

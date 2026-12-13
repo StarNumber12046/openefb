@@ -10,8 +10,8 @@ use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use openefb_server::{
-    spawn_server, AppCatalogueEntry, AuthenticatedSession, Location, PayloadStation, ServerConfig,
-    SimState,
+    spawn_server, AppCatalogueEntry, AuthenticatedSession, Location, OriginConfig, OriginGroup,
+    PayloadStation, ServerConfig, SimState,
 };
 use sha2::{Digest, Sha256};
 use zip::{write::SimpleFileOptions, ZipWriter};
@@ -43,6 +43,17 @@ struct TestFrontend {
 
 fn test_archive_key() -> [u8; 32] {
     [0x42; 32]
+}
+
+fn test_origins() -> OriginConfig {
+    let mut origins = OriginConfig::default();
+    origins
+        .set(
+            OriginGroup::AccountPortal,
+            Some("https://portal.example.test"),
+        )
+        .expect("configure the test account portal");
+    origins
 }
 
 /// The key the original connector uses for the navigation pack.
@@ -190,6 +201,7 @@ impl TestFrontend {
             app_name: "OpenEFB Test",
             app_version: "test-version",
             frontend_root: Some(self.root.clone()),
+            origins: test_origins(),
         })
         .expect("start test server")
     }
@@ -350,6 +362,7 @@ fn serves_health_and_status_endpoints() {
         app_name: "OpenEFB Test",
         app_version: "test-version",
         frontend_root: None,
+        origins: OriginConfig::default(),
     })
     .expect("start test server");
 
@@ -1273,12 +1286,34 @@ fn applies_the_original_cross_origin_headers() {
     assert_eq!(identity.status, 200);
     assert_eq!(
         identity.header("access-control-allow-origin"),
-        Some("https://account.efbx.io")
+        Some("https://portal.example.test")
     );
     assert_eq!(
         identity.header("access-control-allow-private-network"),
         Some("true")
     );
+    assert_eq!(identity.header("cache-control"), Some("no-store"));
+
+    server.shutdown();
+}
+
+#[test]
+fn does_not_allow_the_device_identity_route_without_an_account_portal() {
+    let mut server = spawn_server(ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().expect("valid test address"),
+        app_name: "OpenEFB Test",
+        app_version: "test-version",
+        frontend_root: None,
+        origins: OriginConfig::default(),
+    })
+    .expect("start test server");
+
+    let identity = http_get(server.local_addr, "/efbx/admin/macent");
+    assert_eq!(identity.status, 200);
+    assert!(identity.header("access-control-allow-origin").is_none());
+    assert!(identity
+        .header("access-control-allow-private-network")
+        .is_none());
     assert_eq!(identity.header("cache-control"), Some("no-store"));
 
     server.shutdown();
@@ -2193,13 +2228,18 @@ impl MockBackend {
 
 /// The session service of a test that points at a mock backend.
 fn mock_session_service(address: SocketAddr) -> openefb_server::AccountSessionService {
+    let mut origins = OriginConfig::default();
+    let base = format!("http://{address}");
+    origins
+        .set(OriginGroup::AccountApi, Some(&base))
+        .expect("configure the mock account API");
+    origins
+        .set(OriginGroup::AccountWeb, Some(&base))
+        .expect("configure the mock account web origin");
     openefb_server::AccountSessionService::new(openefb_server::AccountSessionConfig {
         settings_path: test_app_data().join("Settings.json"),
         device_identity_path: test_app_data().join("DeviceIdentity.json"),
-        validate_url: format!("http://{address}/auth/validate.php"),
-        refresh_url: format!("http://{address}/auth/refreshTokens.php"),
-        app_stream_url: format!("http://{address}/version/checkVersion.php"),
-        app_catalogue_url: format!("http://{address}/php/getUserApps.php"),
+        origins,
         time_zone: "UTC".to_owned(),
         device_identity: Some("a".repeat(64)),
     })

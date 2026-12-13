@@ -57,6 +57,16 @@ The frontend root is injected through `ServerConfig`, so the server does not
 depend on a particular installation location. The desktop shell discovers the
 installed `efbFiles` directory and passes it to the server.
 
+Outbound services use a separate origin seam. `OriginConfig` validates one
+base URL per independently replaceable service group and has no built-in
+remote defaults. The shell reads the configuration from the environment at
+startup and passes the same validated values to the account client and server
+composition. A missing group disables its dependent operation. The account
+client keeps legacy paths, aliases, authentication forms, and status mapping
+inside its adapter boundary; callers receive typed account facts. The
+account-portal CORS exception is derived from the configured portal origin and
+is absent when that origin is unset.
+
 The compatibility target is the 251-route `/efbx/...` contract documented in
 the reverse-engineering route inventory. The route and caller policy is
 already enforced. Feature route families are implemented in dependency order,
