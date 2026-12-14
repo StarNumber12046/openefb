@@ -602,7 +602,7 @@ async fn read_json_object(request: Request) -> Result<Value, String> {
 ///
 /// The original reads the values of the body with `ToString()`, so a
 /// number becomes its text and a missing value becomes an empty string.
-fn json_text(value: &Value) -> String {
+pub(crate) fn json_text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Null => String::new(),

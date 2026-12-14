@@ -271,6 +271,29 @@ fn apply_command<T: SimConnectTransport>(adapter: &mut Adapter<T>, command: Airc
                 .map_err(|error| error.to_string());
             let _ = reply.send(result);
         }
+        AircraftCommand::SendSimEvent {
+            event_id,
+            name,
+            data,
+            group_id,
+            reply,
+        } => {
+            // The original maps the event of the connector to the name of
+            // the event of the simulator before it sends it.
+            let result = match adapter.map_client_event_to_sim_event(event_id, &name) {
+                Ok(()) => adapter
+                    .transmit_client_event(
+                        openefb_simconnect::adapter::OBJECT_ID_USER,
+                        event_id,
+                        data,
+                        group_id,
+                        EVENT_FLAG_GROUPID_IS_PRIORITY,
+                    )
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = reply.send(result);
+        }
         AircraftCommand::SetDoor {
             route,
             control,

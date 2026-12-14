@@ -204,9 +204,17 @@ pub(crate) async fn apply_fuel_order(
     match routes.fuel_route {
         "generic_msfs_tanks" | "ifly_737max" => {}
         other => {
-            return Err(fuel_failure(&format!(
-                "The fuel adapter of the route '{other}' is not available yet."
-            )));
+            // The original chooses the adapter of the fuel with the route of
+            // the fuel of the loaded aircraft.
+            return super::aircraft_fuel::apply_fuel_adapter(
+                state,
+                &ops,
+                other,
+                requested_total_kg,
+                current_fuel_kg,
+                &delivery,
+            )
+            .await;
         }
     }
 
@@ -716,7 +724,7 @@ fn fuel_failure(detail: &str) -> FuelFailure {
 }
 
 /// The failure of an order with another answer of the connector.
-fn failure_value(status: StatusCode, body: Value) -> FuelFailure {
+pub(crate) fn failure_value(status: StatusCode, body: Value) -> FuelFailure {
     FuelFailure { status, body }
 }
 

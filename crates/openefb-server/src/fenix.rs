@@ -43,6 +43,81 @@ const GROUND_POWER_MUTATION: &str = "mutation EfbxSetGroundPower($connected: Boo
   }
 }";
 
+/// The query that reads the settings of the Fenix aircraft.
+///
+/// The original reads the settings of the aircraft to know its type and the
+/// number of its auxiliary tanks.
+const FUEL_CONFIGURATION_QUERY: &str =
+    "query EfbxFenixFuelConfiguration { settings { state { settings { key value } } } }";
+
+/// The mutation that writes the planned fuel of the Fenix aircraft.
+const PLANNED_FUEL_MUTATION: &str = "mutation EfbxFenixPlannedFuel($value: Int!) {
+  dataRef {
+    writeInt(name: \"fenix.efb.ui.plannedFuel\", value: $value)
+  }
+}";
+
+/// The mutation that writes the fuel target of the Fenix aircraft.
+const FUEL_TARGET_MUTATION: &str = "mutation EfbxFenixFuelTarget($value: Float!) {
+  dataRef {
+    writeFloat(name: \"aircraft.refuel.fuelTarget.kg\", value: $value)
+  }
+}";
+
+/// The mutation that writes the target of the fuel of the Fenix aircraft.
+///
+/// The original writes the target of the fuel with this mutation when it
+/// starts the refuelling of the aircraft.
+const FUEL_TARGET_SET_MUTATION: &str = "mutation EfbxSetFuelTarget($targetFuelKg: Float!) {
+  dataRef {
+    fuelTarget: writeFloat(name: \"aircraft.refuel.fuelTarget.kg\", value: $targetFuelKg)
+  }
+}";
+
+/// The query that reads the planned fuel and the fuel target back.
+const PLANNED_FUEL_READBACK_QUERY: &str = "query {
+  dataRef {
+    planned: dataRef(name: \"fenix.efb.ui.plannedFuel\") { value }
+    target: dataRef(name: \"aircraft.refuel.fuelTarget.kg\") { value }
+  }
+}";
+
+/// The mutation that switches the refuelling power of the Fenix aircraft.
+const REFUELING_POWER_MUTATION: &str = "mutation EfbxSetRefuelingPower($enabled: Boolean!) {
+  dataRef {
+    refuelingPower: writeBool(name: \"aircraft.refuel.refuelingPower\", value: $enabled)
+  }
+}";
+
+/// The mutation that writes the total fuel of the Fenix aircraft.
+const TOTAL_FUEL_MUTATION: &str = "mutation EfbxSetTotalFuel($totalFuelKg: Float!) {
+  dataRef {
+    totalFuel: writeFloat(name: \"aircraft.fuel.total.amount.kg\", value: $totalFuelKg)
+  }
+}";
+
+/// The query that reads the total fuel of the Fenix aircraft.
+const CURRENT_FUEL_QUERY: &str = "query EfbxCurrentFuel {
+  dataRef {
+    totalFuelKG: dataRef(name: \"aircraft.fuel.total.amount.kg\") { value }
+  }
+}";
+
+/// The capacity of the fuel of a Fenix aircraft.
+///
+/// The original reads the type of the aircraft and the number of its
+/// auxiliary tanks from the settings of the aircraft and computes the
+/// capacity of the fuel from them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FenixFuelCapacity {
+    /// The type of the aircraft, in upper case.
+    pub type_code: String,
+    /// The number of the auxiliary tanks of the aircraft.
+    pub act_count: i32,
+    /// The capacity of the fuel of the aircraft in kilograms.
+    pub capacity_kg: i32,
+}
+
 /// The client of the GraphQL service of the Fenix aircraft.
 ///
 /// The original keeps one HTTP client for the service. The port builds the
@@ -51,12 +126,31 @@ const GROUND_POWER_MUTATION: &str = "mutation EfbxSetGroundPower($connected: Boo
 #[derive(Clone, Default)]
 pub struct FenixClient {
     http: Arc<OnceCell<reqwest::Client>>,
+    graphql_url: Arc<std::sync::RwLock<String>>,
 }
 
 impl FenixClient {
     /// Builds a client.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Selects the address of the GraphQL service.
+    ///
+    /// The address of the service is configurable so that the tests can
+    /// point the routes at a mock service.
+    pub fn set_graphql_url(&self, url: Option<String>) {
+        if let Ok(mut configured) = self.graphql_url.write() {
+            *configured = url.unwrap_or_else(|| FENIX_GRAPHQL_URL.to_owned());
+        }
+    }
+
+    /// The address of the GraphQL service.
+    fn graphql_url(&self) -> String {
+        self.graphql_url
+            .read()
+            .map(|url| url.clone())
+            .unwrap_or_else(|_| FENIX_GRAPHQL_URL.to_owned())
     }
 
     /// The HTTP client of the service.
@@ -90,7 +184,7 @@ impl FenixClient {
     ) -> Result<Value, String> {
         let client = self.client().await?;
         let response = client
-            .post(FENIX_GRAPHQL_URL)
+            .post(self.graphql_url())
             .timeout(timeout)
             .json(&json!({ "query": query, "variables": variables }))
             .send()
@@ -194,6 +288,207 @@ impl FenixClient {
             return Err("Fenix did not accept the ground power command.".to_owned());
         }
         Ok(())
+    }
+
+    /// Reads the capacity of the fuel of the Fenix aircraft.
+    ///
+    /// The original reads the settings of the aircraft with a timeout of
+    /// five seconds and refuses an aircraft whose type it does not know.
+    pub async fn fuel_capacity(&self) -> Result<FenixFuelCapacity, String> {
+        let document = self
+            .send_with_timeout(FUEL_CONFIGURATION_QUERY, json!({}), Duration::from_secs(5))
+            .await?;
+        let settings = document
+            .get("data")
+            .and_then(|data| data.get("settings"))
+            .and_then(|settings| settings.get("state"))
+            .and_then(|state| state.get("settings"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| "Fenix did not return its aircraft settings.".to_owned())?;
+
+        let type_code = read_setting(settings, "type_code")
+            .unwrap_or_default()
+            .trim()
+            .to_uppercase();
+        let act_value = read_setting(settings, "act_count");
+        let mut act_count = 0;
+        let capacity_kg = match type_code.as_str() {
+            "A319" | "A320" => 19_004,
+            "A321" => {
+                act_count = act_value
+                    .as_deref()
+                    .and_then(|value| value.trim().parse::<i32>().ok())
+                    .filter(|count| (0..=2).contains(count))
+                    .ok_or_else(|| "Fenix returned an unsupported A321 ACT count.".to_owned())?;
+                18_644 + 2_349 * act_count
+            }
+            other => {
+                return Err(format!(
+                    "Fenix returned an unsupported aircraft type: {other}"
+                ))
+            }
+        };
+        Ok(FenixFuelCapacity {
+            type_code,
+            act_count,
+            capacity_kg,
+        })
+    }
+
+    /// Writes the planned fuel of the Fenix aircraft.
+    ///
+    /// The original writes the planned fuel of the electronic flight bag and
+    /// the fuel target of the aircraft and reads both of them back. It
+    /// refuses the write when the aircraft does not report the value that
+    /// was written.
+    pub async fn write_planned_fuel(&self, fuel_kg: i32) -> Result<(), String> {
+        let document = self
+            .send(PLANNED_FUEL_MUTATION, json!({ "value": fuel_kg }))
+            .await?;
+        if !write_accepted(&document, "writeInt") {
+            return Err("Fenix rejected fenix.efb.ui.plannedFuel".to_owned());
+        }
+
+        let document = self
+            .send(FUEL_TARGET_MUTATION, json!({ "value": fuel_kg as f64 }))
+            .await?;
+        if !write_accepted(&document, "writeFloat") {
+            return Err("Fenix rejected aircraft.refuel.fuelTarget.kg".to_owned());
+        }
+
+        let document = self.send(PLANNED_FUEL_READBACK_QUERY, json!({})).await?;
+        let values = document.get("data").and_then(|data| data.get("dataRef"));
+        let planned = values
+            .and_then(|values| values.get("planned"))
+            .and_then(|reference| reference.get("value"))
+            .and_then(read_number);
+        let target = values
+            .and_then(|values| values.get("target"))
+            .and_then(|reference| reference.get("value"))
+            .and_then(read_number);
+        let target_kg = fuel_kg as f64;
+        let planned_matches = planned.is_some_and(|value| (value - target_kg).abs() < 1.0);
+        let target_matches = target.is_some_and(|value| (value - target_kg).abs() < 1.0);
+        if !planned_matches || !target_matches {
+            return Err(
+                "Fenix planned-fuel readback did not match the confirmed tanks value.".to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Switches the refuelling power of the Fenix aircraft.
+    ///
+    /// The original switches the refuelling power of the aircraft before it
+    /// writes the target of the fuel and switches it off when the fuel has
+    /// settled. It does not read the answer of the write, so the port only
+    /// reports a failure of the request itself.
+    pub async fn set_refueling_power(&self, enabled: bool) -> Result<(), String> {
+        self.send(REFUELING_POWER_MUTATION, json!({ "enabled": enabled }))
+            .await
+            .map(|_| ())
+    }
+
+    /// Writes the target of the fuel of the Fenix aircraft.
+    ///
+    /// The original writes the target of the fuel of the aircraft when it
+    /// starts the refuelling. It does not read the answer of the write, so
+    /// the port only reports a failure of the request itself.
+    pub async fn set_fuel_target(&self, fuel_kg: f64) -> Result<(), String> {
+        self.send(FUEL_TARGET_SET_MUTATION, json!({ "targetFuelKg": fuel_kg }))
+            .await
+            .map(|_| ())
+    }
+
+    /// Writes the total fuel of the Fenix aircraft.
+    ///
+    /// The original writes the total fuel of the aircraft after it has
+    /// written the target of the fuel. It does not read the answer of the
+    /// write, so the port only reports a failure of the request itself.
+    pub async fn set_total_fuel(&self, fuel_kg: f64) -> Result<(), String> {
+        self.send(TOTAL_FUEL_MUTATION, json!({ "totalFuelKg": fuel_kg }))
+            .await
+            .map(|_| ())
+    }
+
+    /// Reads the total fuel of the Fenix aircraft.
+    ///
+    /// The original reads the amount of the fuel of the aircraft and refuses
+    /// an amount that is not a number that is not negative.
+    pub async fn total_fuel_kg(&self) -> Result<f64, String> {
+        let document = self.send(CURRENT_FUEL_QUERY, json!({})).await?;
+        let value = document
+            .get("data")
+            .and_then(|data| data.get("dataRef"))
+            .and_then(|data_ref| data_ref.get("totalFuelKG"))
+            .and_then(|reference| reference.get("value"))
+            .and_then(read_number);
+        match value {
+            Some(value) if value.is_finite() && value >= 0.0 => Ok(value),
+            _ => Err("Fenix did not report a valid current total fuel quantity.".to_owned()),
+        }
+    }
+}
+
+/// Whether the Fenix aircraft accepted a write.
+///
+/// The original reads the field of the mutation and refuses the write when
+/// the field is not `true`.
+fn write_accepted(document: &Value, field: &str) -> bool {
+    document
+        .get("data")
+        .and_then(|data| data.get("dataRef"))
+        .and_then(|data_ref| data_ref.get(field))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// Reads a setting of the Fenix aircraft.
+///
+/// The original looks for the first setting whose key matches the name of
+/// the setting, ignoring the case, and reads its value as text.
+fn read_setting(settings: &[Value], key: &str) -> Option<String> {
+    settings
+        .iter()
+        .filter_map(Value::as_object)
+        .find(|setting| {
+            setting
+                .get("key")
+                .map(|value| token_text(value).eq_ignore_ascii_case(key))
+                .unwrap_or(false)
+        })
+        .and_then(|setting| setting.get("value"))
+        .map(token_text)
+}
+
+/// The text of a value of the document of the Fenix aircraft.
+///
+/// The original reads the values with `ToString()`, so a string keeps its
+/// text and a number keeps its digits.
+fn token_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        Value::Bool(flag) => {
+            if *flag {
+                "True".to_owned()
+            } else {
+                "False".to_owned()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Reads a number of the document of the Fenix aircraft.
+///
+/// The original reads the numbers with the invariant culture, so a number
+/// keeps its value and a text that holds a number is read as one.
+fn read_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.trim().parse::<f64>().ok(),
+        _ => None,
     }
 }
 

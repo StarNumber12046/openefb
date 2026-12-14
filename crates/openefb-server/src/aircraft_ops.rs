@@ -71,6 +71,23 @@ pub enum AircraftCommand {
         /// The answer of the simulator thread.
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// Sends an event of the simulator.
+    ///
+    /// The original maps an event of the connector to the name of an event
+    /// of the simulator and sends it with the data of the event and the
+    /// group of the aircraft.
+    SendSimEvent {
+        /// The identifier of the event of the connector.
+        event_id: u32,
+        /// The name of the event of the simulator.
+        name: String,
+        /// The data of the event.
+        data: u32,
+        /// The group of the event.
+        group_id: u32,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     /// Operates a door of the aircraft.
     SetDoor {
         /// The route of the door adapter of the aircraft.
@@ -206,6 +223,19 @@ pub trait AircraftOps: Send + Sync {
         &'a self,
         name: &'a str,
         value: f64,
+    ) -> AircraftFuture<'a, Result<(), String>>;
+
+    /// Sends an event of the simulator.
+    ///
+    /// The original sends the events of the aircraft with the identifier of
+    /// the event of the connector, the name of the event of the simulator,
+    /// the data of the event and the group of the aircraft.
+    fn send_sim_event<'a>(
+        &'a self,
+        event_id: u32,
+        name: &'a str,
+        data: u32,
+        group_id: u32,
     ) -> AircraftFuture<'a, Result<(), String>>;
 
     /// Operates a door of the aircraft.
@@ -380,6 +410,30 @@ impl AircraftOps for SimulatorAircraftOps {
             commands.send(AircraftCommand::SetLocalVariable {
                 name: name.to_owned(),
                 value,
+                reply,
+            })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn send_sim_event<'a>(
+        &'a self,
+        event_id: u32,
+        name: &'a str,
+        data: u32,
+        group_id: u32,
+    ) -> AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::SendSimEvent {
+                event_id,
+                name: name.to_owned(),
+                data,
+                group_id,
                 reply,
             })?;
             wait.await

@@ -2619,6 +2619,7 @@ struct FakeAircraft {
     written_doors: std::sync::Mutex<Vec<(String, String, bool)>>,
     written_equipment: std::sync::Mutex<Vec<String>>,
     written_gpu: std::sync::Mutex<Vec<String>>,
+    written_events: std::sync::Mutex<Vec<(u32, String, u32, u32)>>,
 }
 
 impl FakeAircraft {
@@ -2655,6 +2656,7 @@ impl FakeAircraft {
             written_doors: std::sync::Mutex::new(Vec::new()),
             written_equipment: std::sync::Mutex::new(Vec::new()),
             written_gpu: std::sync::Mutex::new(Vec::new()),
+            written_events: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -2671,6 +2673,14 @@ impl FakeAircraft {
         self.written_variables
             .lock()
             .map(|variables| variables.clone())
+            .unwrap_or_default()
+    }
+
+    /// The events that the routes sent.
+    fn events(&self) -> Vec<(u32, String, u32, u32)> {
+        self.written_events
+            .lock()
+            .map(|events| events.clone())
             .unwrap_or_default()
     }
 }
@@ -2741,6 +2751,21 @@ impl openefb_server::AircraftOps for FakeAircraft {
         Box::pin(async move {
             if let Ok(mut written) = self.written_variables.lock() {
                 written.push((name.to_owned(), value));
+            }
+            Ok(())
+        })
+    }
+
+    fn send_sim_event<'a>(
+        &'a self,
+        event_id: u32,
+        name: &'a str,
+        data: u32,
+        group_id: u32,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if let Ok(mut written) = self.written_events.lock() {
+                written.push((event_id, name.to_owned(), data, group_id));
             }
             Ok(())
         })
@@ -8477,6 +8502,883 @@ fn refuses_the_command_of_the_jetway_without_the_simulator() {
     assert_eq!(body["requestedDirection"], serde_json::json!("attach"));
     assert_eq!(body["toggled"], serde_json::json!(false));
     assert_eq!(body["reason"], serde_json::json!("simulator_not_connected"));
+
+    server.shutdown();
+}
+
+/// The document of the aircraft profiles that the adapters of the aircraft
+/// use in the tests.
+const TEST_ADAPTER_AIRCRAFT_PROFILES: &str = r#"{
+  "schemaVersion": 2,
+  "aircraft": [
+    {
+      "name": "iniBuilds A320",
+      "fuel": { "route": "inibuilds_setfuel", "gsxRefuelRateKgPerMinute": 1200 },
+      "aircraftFolderContains": [ "inibuilds" ]
+    },
+    {
+      "name": "BlueBird 757",
+      "fuel": { "route": "bbs_757_setfuel", "gsxRefuelRateKgPerMinute": 1200 },
+      "aircraftFolderContains": [ "bbs757" ]
+    },
+    {
+      "name": "Fenix A320",
+      "fuel": { "route": "fenix_graphql", "gsxRefuelRateKgPerMinute": 1200 },
+      "payload": { "route": "fenix_graphql" },
+      "aircraftFolderContains": [ "fenix" ]
+    },
+    {
+      "name": "FlyByWire A32NX",
+      "fuel": { "route": "flybywire_a32nx", "gsxRefuelRateKgPerMinute": 1200 },
+      "aircraftFolderContains": [ "flybywire" ]
+    },
+    {
+      "name": "FS Labs A320",
+      "fuel": { "route": "fslabs_setfuel", "gsxRefuelRateKgPerMinute": 1200 },
+      "aircraftFolderContains": [ "fslabs" ]
+    },
+    {
+      "name": "PMDG 737",
+      "fuel": { "route": "pmdg_737", "gsxRefuelRateKgPerMinute": 1200 },
+      "aircraftFolderContains": [ "pmdg" ]
+    },
+    {
+      "name": "TFDi MD-11",
+      "fuel": { "route": "tfdi_md11", "gsxRefuelRateKgPerMinute": 1200 },
+      "aircraftFolderContains": [ "tfdi" ]
+    },
+    {
+      "name": "iniBuilds A380",
+      "fuel": { "route": "inibuilds_a380_commbus", "gsxRefuelRateKgPerMinute": 1200 },
+      "aircraftFolderContains": [ "ini-a380" ]
+    }
+  ]
+}"#;
+
+/// Starts a server that believes that an aircraft of the adapters of the
+/// aircraft is loaded.
+fn start_with_adapter_aircraft(
+    frontend: &TestFrontend,
+    folder: &str,
+) -> (openefb_server::ServerHandle, Arc<FakeAircraft>) {
+    let server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    server.set_aircraft_profiles(Some(Arc::new(
+        openefb_server::AircraftProfileCatalogue::parse(TEST_ADAPTER_AIRCRAFT_PROFILES)
+            .expect("the test aircraft profiles of the adapters"),
+    )));
+    let aircraft = Arc::new(FakeAircraft::new());
+    server.set_aircraft_ops(Arc::clone(&aircraft) as Arc<dyn openefb_server::AircraftOps>);
+
+    let mut state = SimState {
+        connected: true,
+        running: true,
+        title: Some("Adapter Aircraft".to_owned()),
+        aircraft_folder: Some(folder.to_owned()),
+        ..SimState::default()
+    };
+    state.location.on_ground = true;
+    state.location.engines_running = vec![false, false];
+    state.updated_at = Some(SystemTime::now());
+    server.publish_sim_state(state);
+    (server, aircraft)
+}
+
+/// A mock of the GraphQL service of the Fenix aircraft.
+struct MockFenix {
+    address: SocketAddr,
+    requests: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl MockFenix {
+    /// Starts a service that answers a request with the body of the first
+    /// rule that names the request.
+    fn start(rules: Vec<(String, String)>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the mock Fenix service");
+        let address = listener.local_addr().expect("mock Fenix service address");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let recorded = Arc::clone(&requests);
+        std::thread::spawn(move || loop {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            let mut expected = 0_usize;
+            loop {
+                let read = match stream.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => read,
+                    Err(_) => break,
+                };
+                request.extend_from_slice(&buffer[..read]);
+                let Some(separator) = request.windows(4).position(|window| window == b"\r\n\r\n")
+                else {
+                    continue;
+                };
+                if expected == 0 {
+                    let headers =
+                        String::from_utf8_lossy(&request[..separator]).to_ascii_lowercase();
+                    expected = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                }
+                if request.len() >= separator + 4 + expected {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&request).into_owned();
+            if let Ok(mut recorded) = recorded.lock() {
+                recorded.push(text.clone());
+            }
+            let body = rules
+                .iter()
+                .find(|(needle, _)| text.contains(needle.as_str()))
+                .map(|(_, body)| body.clone())
+                .unwrap_or_else(|| r#"{"errors":[{"message":"unknown query"}]}"#.to_owned());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+
+        Self { address, requests }
+    }
+
+    /// The requests that the service received.
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .map(|requests| requests.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The answer of the service of the Fenix aircraft for the settings of the
+/// aircraft.
+const FENIX_SETTINGS_ANSWER: &str = r#"{"data":{"settings":{"state":{"settings":[
+  {"key":"type_code","value":"A321"},
+  {"key":"act_count","value":"1"}
+]}}}}"#;
+
+#[test]
+fn refuses_the_fuel_of_the_ini_adapter_without_an_amount() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "inibuilds-aircraft");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/ini/setfuel",
+        &[("X-EFBX-Access", &token)],
+        br#"{}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Missing or invalid 'totalKg'."
+    );
+    assert!(aircraft.events().is_empty());
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_fuel_of_the_ini_adapter_without_a_document_of_numbers() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "inibuilds-aircraft");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/ini/setfuel",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg":"heavy"}"#,
+    );
+    assert_eq!(response.status, 500);
+    assert!(String::from_utf8_lossy(&response.body).starts_with("Error: "));
+    assert!(aircraft.events().is_empty());
+
+    server.shutdown();
+}
+
+#[test]
+fn sends_the_event_of_the_fuel_to_the_inibuilds_aircraft() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "inibuilds-aircraft");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/ini/setfuel",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg":1200}"#,
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "INI fuel target set to 1200 kg using route inibuilds_setfuel."
+    );
+
+    // The original maps the event of the connector to the event of the
+    // simulator and sends it in the group of the iniBuilds aircraft.
+    let events = aircraft.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, 1);
+    assert_eq!(events[0].1, "INIB.SET_FUEL");
+    assert_eq!(events[0].2, 1200);
+    assert_eq!(events[0].3, 0);
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_variable_of_the_fuel_to_the_bluebird_aircraft() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "bbs757-aircraft");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/ini/setfuel",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg":1000}"#,
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "INI fuel target set to 1000 kg using route bbs_757_setfuel."
+    );
+
+    // The original writes the total fuel of the BlueBird 757 in pounds.
+    let variables = aircraft.variables();
+    assert_eq!(variables.len(), 1);
+    assert_eq!(variables[0].0, "L:BBS_EFBX_SET_TOTAL_FUEL_LBS");
+    assert!((variables[0].1 - 1000.0 * 2.204_622_621_85).abs() < 0.000_001);
+    assert!(aircraft.events().is_empty());
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_fuel_of_the_md11_without_a_body() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/tfdi/md11/setfuel",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("empty_body"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_fuel_of_the_md11_without_a_document() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/tfdi/md11/setfuel",
+        &[("X-EFBX-Access", &token)],
+        br#"not a document"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_json"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_fuel_of_the_md11_that_is_negative() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/tfdi/md11/setfuel",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg":-1}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("missing_or_invalid_fuel"));
+    assert_eq!(
+        body["detail"],
+        serde_json::json!("Send totalKg, finalFuelKg, or fuelKg with a value of 0 or greater.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_capacity_of_the_fuel_without_a_fenix_aircraft() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "inibuilds-aircraft");
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/fenix/fuel/capacity",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 409);
+    assert_eq!(
+        response.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("fenix_not_detected"));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_capacity_of_the_fuel_of_the_fenix_aircraft() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix-aircraft");
+    let token = shell_token(&server);
+
+    let service = MockFenix::start(vec![(
+        "EfbxFenixFuelConfiguration".to_owned(),
+        FENIX_SETTINGS_ANSWER.to_owned(),
+    )]);
+    server.set_fenix_graphql_url(Some(format!("http://{}/graphql", service.address)));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/fenix/fuel/capacity",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["typeCode"], serde_json::json!("A321"));
+    assert_eq!(body["actCount"], serde_json::json!(1));
+    assert_eq!(body["maxFuelCapacityKg"], serde_json::json!(20_993));
+    assert_eq!(
+        body["capacitySource"],
+        serde_json::json!("fenix_graphql_settings")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_capacity_of_the_fuel_without_the_service_of_the_fenix_aircraft() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix-aircraft");
+    let token = shell_token(&server);
+
+    // The port talks to a service that does not run.
+    server.set_fenix_graphql_url(Some("http://127.0.0.1:1/graphql".to_owned()));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/fenix/fuel/capacity",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 503);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("fenix_fuel_capacity_unavailable")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_planned_fuel_of_a_plan_that_changed() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix-aircraft");
+    let token = shell_token(&server);
+
+    // The connector holds no plan of SimBrief, so every plan is a plan that
+    // changed.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/fuel/planned",
+        &[("X-EFBX-Access", &token)],
+        br#"{"requestId":"plan-1","fuelKg":1000}"#,
+    );
+    assert_eq!(response.status, 409);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("simbrief_plan_changed"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_planned_fuel_that_is_not_a_whole_number_of_kilograms() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix-aircraft");
+    let token = shell_token(&server);
+    server.set_simbrief_request_id("plan-1");
+
+    let service = MockFenix::start(vec![(
+        "EfbxFenixFuelConfiguration".to_owned(),
+        FENIX_SETTINGS_ANSWER.to_owned(),
+    )]);
+    server.set_fenix_graphql_url(Some(format!("http://{}/graphql", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/fuel/planned",
+        &[("X-EFBX-Access", &token)],
+        br#"{"requestId":"plan-1","fuelKg":1000.5}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_planned_fuel"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_planned_fuel_that_does_not_fit_in_the_tanks() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix-aircraft");
+    let token = shell_token(&server);
+    server.set_simbrief_request_id("plan-1");
+
+    let service = MockFenix::start(vec![(
+        "EfbxFenixFuelConfiguration".to_owned(),
+        FENIX_SETTINGS_ANSWER.to_owned(),
+    )]);
+    server.set_fenix_graphql_url(Some(format!("http://{}/graphql", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/fuel/planned",
+        &[("X-EFBX-Access", &token)],
+        br#"{"requestId":"plan-1","fuelKg":25000}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("fenix_fuel_over_capacity"));
+    assert_eq!(body["maxFuelCapacityKg"], serde_json::json!(20_993));
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_planned_fuel_to_the_fenix_aircraft() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix-aircraft");
+    let token = shell_token(&server);
+    server.set_simbrief_request_id("plan-1");
+
+    let service = MockFenix::start(vec![
+        (
+            "EfbxFenixFuelConfiguration".to_owned(),
+            FENIX_SETTINGS_ANSWER.to_owned(),
+        ),
+        (
+            "EfbxFenixPlannedFuel".to_owned(),
+            r#"{"data":{"dataRef":{"writeInt":true}}}"#.to_owned(),
+        ),
+        (
+            "EfbxFenixFuelTarget".to_owned(),
+            r#"{"data":{"dataRef":{"writeFloat":true}}}"#.to_owned(),
+        ),
+        (
+            "planned: dataRef".to_owned(),
+            r#"{"data":{"dataRef":{"planned":{"value":1000},"target":{"value":1000}}}}"#.to_owned(),
+        ),
+    ]);
+    server.set_fenix_graphql_url(Some(format!("http://{}/graphql", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/fuel/planned",
+        &[("X-EFBX-Access", &token)],
+        br#"{"requestId":"plan-1","fuelKg":1000}"#,
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["requestId"], serde_json::json!("plan-1"));
+    assert_eq!(body["fuelKg"], serde_json::json!(1000));
+    assert_eq!(body["verified"], serde_json::json!(true));
+
+    // The original writes the planned fuel of the electronic flight bag and
+    // the fuel target of the aircraft.
+    let requests = service.requests();
+    assert!(requests
+        .iter()
+        .any(|request| request.contains("fenix.efb.ui.plannedFuel")));
+    assert!(requests
+        .iter()
+        .any(|request| request.contains("aircraft.refuel.fuelTarget.kg")));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_planned_fuel_of_another_origin() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix-aircraft");
+    let token = shell_token(&server);
+    server.set_simbrief_request_id("plan-1");
+
+    // The connector refuses every request of another origin before the
+    // route sees it, so the check of the route never runs.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/fuel/planned",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", "http://example.invalid"),
+        ],
+        br#"{"requestId":"plan-1","fuelKg":1000}"#,
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(response.header("x-efbx-access-error"), Some("cross_origin"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("access_denied"));
+
+    server.shutdown();
+}
+
+/// A mock of the service that writes the fuel of the FS Labs aircraft.
+struct MockFslabs {
+    address: SocketAddr,
+    requests: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl MockFslabs {
+    /// Starts a service that answers every request with an empty body.
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the mock FS Labs service");
+        let address = listener.local_addr().expect("mock FS Labs service address");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let recorded = Arc::clone(&requests);
+        std::thread::spawn(move || loop {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            loop {
+                let read = match stream.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => read,
+                    Err(_) => break,
+                };
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&request).into_owned();
+            if let Ok(mut recorded) = recorded.lock() {
+                recorded.push(text);
+            }
+            let response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(response.as_bytes());
+        });
+
+        Self { address, requests }
+    }
+
+    /// The requests that the service received.
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .map(|requests| requests.clone())
+            .unwrap_or_default()
+    }
+}
+
+#[test]
+fn writes_the_fuel_of_the_bluebird_aircraft_with_the_fuel_route() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "bbs757-aircraft");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1000, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["strategy"], serde_json::json!("bbs757TotalFuelLvar"));
+    assert_eq!(body["transport"], serde_json::json!("SimConnect LVAR"));
+    assert_eq!(
+        body["eventName"],
+        serde_json::json!("BBS_EFBX_SET_TOTAL_FUEL_LBS")
+    );
+    assert_eq!(body["mode"], serde_json::json!("instant"));
+    assert_eq!(body["requestedTotalKg"], serde_json::json!(1000.0));
+
+    // The original writes the amount of the fuel of the BlueBird 757 in
+    // pounds.
+    let variables = aircraft.variables();
+    assert_eq!(variables.len(), 1);
+    assert_eq!(variables[0].0, "L:BBS_EFBX_SET_TOTAL_FUEL_LBS");
+    assert!((variables[0].1 - 1000.0 * 2.204_622_621_85).abs() < 0.001);
+
+    server.shutdown();
+}
+
+#[test]
+fn sends_the_event_of_the_fuel_to_the_inibuilds_aircraft_with_the_fuel_route() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "inibuilds-aircraft");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1200, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["strategy"], serde_json::json!("iniBuildsSetFuelEvent"));
+    assert_eq!(
+        body["transport"],
+        serde_json::json!("SimConnect client event")
+    );
+    assert_eq!(body["eventName"], serde_json::json!("INIB.SET_FUEL"));
+
+    let events = aircraft.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1, "INIB.SET_FUEL");
+    assert_eq!(events[0].2, 1200);
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_variables_of_the_fuel_of_the_flybywire_aircraft() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "flybywire-aircraft");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 3000, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(
+        body["strategy"],
+        serde_json::json!("fbwA32nxDistributedFuelTargetLvars")
+    );
+    assert_eq!(body["aircraft"], serde_json::json!("FlyByWire A32NX"));
+    assert_eq!(body["fbwRefuelRateSetting"], serde_json::json!(2));
+
+    // The original writes the amount of the fuel into the local variables of
+    // the electronic flight bag of the aircraft.
+    let variables = aircraft.variables();
+    let names = variables
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"L:A32NX_FUEL_DESIRED"));
+    assert!(names.contains(&"L:A32NX_FUEL_TOTAL_DESIRED"));
+    assert!(names.contains(&"L:A32NX_FUEL_LEFT_AUX_DESIRED"));
+    assert!(names.contains(&"L:A32NX_FUEL_CENTER_DESIRED"));
+    assert!(names.contains(&"L:A32NX_REFUEL_STARTED_BY_USR"));
+    assert_eq!(variables.len(), 10);
+
+    let desired = variables
+        .iter()
+        .find(|(name, _)| name == "L:A32NX_FUEL_DESIRED")
+        .map(|(_, value)| *value)
+        .expect("the desired fuel of the aircraft");
+    assert_eq!(desired, 3000.0);
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_fuel_of_the_fslabs_aircraft_through_its_service() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fslabs-aircraft");
+    let token = shell_token(&server);
+
+    let service = MockFslabs::start();
+    server.set_fslabs_set_fuel_url(Some(format!("http://{}/Sim/SetFuel", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1000, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["strategy"], serde_json::json!("fslabsSetFuelEndpoint"));
+    assert_eq!(
+        body["endpoint"],
+        serde_json::json!("http://localhost:8080/Sim/SetFuel")
+    );
+
+    // The original writes the amount of the fuel in kilograms into the
+    // service of the aircraft.
+    let requests = service.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /Sim/SetFuel?Fuel=1000 "));
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_fuel_of_the_fenix_aircraft_through_its_service() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix-aircraft");
+    let token = shell_token(&server);
+
+    let service = MockFenix::start(vec![
+        (
+            "EfbxCurrentFuel".to_owned(),
+            r#"{"data":{"dataRef":{"totalFuelKG":{"value":1000}}}}"#.to_owned(),
+        ),
+        (
+            "EfbxSetRefuelingPower".to_owned(),
+            r#"{"data":{"dataRef":{"writeBool":true}}}"#.to_owned(),
+        ),
+        (
+            "EfbxSetTotalFuel".to_owned(),
+            r#"{"data":{"dataRef":{"writeFloat":true}}}"#.to_owned(),
+        ),
+        (
+            "EfbxSetFuelTarget".to_owned(),
+            r#"{"data":{"dataRef":{"writeFloat":true}}}"#.to_owned(),
+        ),
+    ]);
+    server.set_fenix_graphql_url(Some(format!("http://{}/graphql", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1000, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["strategy"], serde_json::json!("fenixGraphQlFuel"));
+    assert_eq!(body["currentFuelSource"], serde_json::json!("fenixGraphQl"));
+    assert_eq!(body["currentFuelKg"], serde_json::json!(1000.0));
+    assert_eq!(body["targetFuelKg"], serde_json::json!(1000.0));
+
+    // The original switches the refuelling power of the aircraft on, writes
+    // the target of the fuel and writes the total fuel of the aircraft.
+    let requests = service.requests();
+    assert!(requests
+        .iter()
+        .any(|request| request.contains("aircraft.refuel.refuelingPower")));
+    assert!(requests
+        .iter()
+        .any(|request| request.contains("aircraft.refuel.fuelTarget.kg")));
+    assert!(requests
+        .iter()
+        .any(|request| request.contains("aircraft.fuel.total.amount.kg")));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_fuel_adapters_that_the_port_does_not_have_yet() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "pmdg-aircraft");
+    let token = shell_token(&server);
+
+    // The original writes the fuel of the PMDG aircraft through the FS
+    // Actions tool, which the port does not speak yet.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1000, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 503);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("fuel_adapter_unavailable"));
+    assert_eq!(body["route"], serde_json::json!("pmdg_737"));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_fuel_of_the_tfdi_md11_that_the_port_does_not_have_yet() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "tfdi-aircraft");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1000, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 503);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("fuel_adapter_unavailable"));
+    assert_eq!(body["route"], serde_json::json!("tfdi_md11"));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_commbus_of_the_inibuilds_a380_that_the_port_does_not_have_yet() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "ini-a380-aircraft");
+    let token = shell_token(&server);
+
+    // The original writes the fuel of the iniBuilds A380 into the CommBus of
+    // the simulator, which the transport of the port does not carry.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1000, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 503);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("fuel_adapter_unavailable"));
+    assert_eq!(body["route"], serde_json::json!("inibuilds_a380_commbus"));
+    assert!(aircraft.events().is_empty());
 
     server.shutdown();
 }

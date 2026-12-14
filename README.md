@@ -80,6 +80,7 @@ and backend target are documented in the
 - [The performance routes](docs/reverse-engineering/performance.md)
 - [The screenshot routes](docs/reverse-engineering/screenshots.md)
 - [The electronic briefing routes](docs/reverse-engineering/electronic-briefing.md)
+- [The adapters of the aircraft](docs/reverse-engineering/aircraft-adapters.md)
 - [The fuel and payload routes](docs/reverse-engineering/fuel-and-payload-routes.md)
 - [The door and ground-equipment routes](docs/reverse-engineering/door-and-ground-equipment-routes.md)
 - [The GSX Remote API v2](docs/reverse-engineering/gsx-remote-api.md)

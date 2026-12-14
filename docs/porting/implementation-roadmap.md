@@ -62,6 +62,27 @@ are defined in the [backend specification](backend-spec.md).
 - [x] GSX command orchestration.
 - [ ] Aircraft-specific adapters: PMDG, Fenix, FlyByWire, IniBuilds, iFly,
       TFDi, BlueBird, FS Labs.
+  - [x] `POST /ini/setfuel` writes the total fuel of the BlueBird 757 and
+        sends the event of the iniBuilds aircraft.
+  - [x] `POST /efbx/fuel/set` writes the fuel of the BlueBird 757, the
+        iniBuilds aircraft, the FlyByWire aircraft, the FS Labs aircraft and
+        the Fenix aircraft.
+  - [x] `GET /efbx/fenix/fuel/capacity` reads the capacity of the fuel of
+        the Fenix aircraft.
+  - [x] `POST /efbx/fenix/fuel/planned` writes the planned fuel of the
+        electronic flight bag of the Fenix aircraft.
+  - [x] `POST /tfdi/md11/setfuel` validates the order and reports that the
+        electronic flight bag of the MD-11 is not there yet.
+  - [x] The iFly 737 MAX rides the tanks of the simulator with the density
+        of its electronic flight bag.
+  - [ ] The fuel of the PMDG 737 and the PMDG 777 needs the FS Actions tool.
+  - [ ] The fuel of the TFDi MD-11 needs the protocol of the electronic
+        flight bag of the aircraft.
+  - [ ] The fuel of the iniBuilds A380 and the iniBuilds A220 needs the
+        CommBus of the simulator.
+  - [ ] `POST /efbx/fenix/simbrief/apply` and
+        `POST /efbx/fenix/simbrief/import` need the hidden window that drives
+        the electronic flight bag of the Fenix aircraft.
 
 ## Phase 5 — account and lifecycle
 

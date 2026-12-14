@@ -381,6 +381,16 @@ impl openefb_server::AircraftOps for FakeAircraft {
         })
     }
 
+    fn send_sim_event<'a>(
+        &'a self,
+        _event_id: u32,
+        _name: &'a str,
+        _data: u32,
+        _group_id: u32,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move { Ok(()) })
+    }
+
     fn set_door_state<'a>(
         &'a self,
         _route: &'a str,

@@ -32,6 +32,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The performance routes](performance.md)
 - [The screenshot routes](screenshots.md)
 - [The electronic briefing routes](electronic-briefing.md)
+- [The adapters of the aircraft](aircraft-adapters.md)
 - [Application package (`app.bin`) format](app-bin-format.md)
 - [Installed frontend application payloads](frontend-app-payloads.md)
 

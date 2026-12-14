@@ -13,7 +13,9 @@ use tokio::sync::oneshot;
 use tracing::{error, info};
 
 mod account_session;
+mod aircraft_adapters;
 mod aircraft_context;
+mod aircraft_fuel;
 pub mod aircraft_ops;
 mod aircraft_profiles;
 mod airports;
@@ -36,6 +38,7 @@ mod endpoint_policy;
 mod fenix;
 mod flight_tracker;
 mod frontend_api;
+mod fslabs;
 mod fuel_api;
 mod fuel_core;
 mod gsx;
@@ -157,6 +160,13 @@ pub struct ServerHandle {
     weather: Arc<weather::WeatherService>,
     /// The callsign of the flight plan of the operator.
     simbrief_callsign: Arc<std::sync::RwLock<String>>,
+    /// The identifier of the plan of SimBrief that the connector holds.
+    simbrief_request_id: Arc<std::sync::RwLock<String>>,
+    /// The client of the GraphQL service of the Fenix aircraft.
+    fenix: Option<Arc<fenix::FenixClient>>,
+    /// The client of the service that writes the fuel of the FS Labs
+    /// aircraft.
+    fslabs: Option<Arc<fslabs::FslabsClient>>,
 }
 
 impl ServerHandle {
@@ -676,6 +686,29 @@ impl ServerHandle {
         self.intersections.set_metadata_url(url);
     }
 
+    /// Selects the address of the GraphQL service of the Fenix aircraft.
+    ///
+    /// The original talks to the service that the simulator of the Fenix
+    /// aircraft runs on the loopback interface. The address is configurable
+    /// so that the tests can point the routes at a mock service.
+    pub fn set_fenix_graphql_url(&self, url: Option<String>) {
+        if let Some(client) = self.fenix.as_ref() {
+            client.set_graphql_url(url);
+        }
+    }
+
+    /// Selects the address of the service that writes the fuel of the FS
+    /// Labs aircraft.
+    ///
+    /// The original talks to the service that the simulator of the FS Labs
+    /// aircraft runs on the loopback interface. The address is configurable
+    /// so that the tests can point the routes at a mock service.
+    pub fn set_fslabs_set_fuel_url(&self, url: Option<String>) {
+        if let Some(client) = self.fslabs.as_ref() {
+            client.set_url(url);
+        }
+    }
+
     /// Publishes the callsign of the flight plan of the operator.
     ///
     /// The original names the background of the airline of the callsign when
@@ -683,6 +716,19 @@ impl ServerHandle {
     pub fn set_simbrief_callsign(&self, callsign: &str) {
         if let Ok(mut configured) = self.simbrief_callsign.write() {
             *configured = callsign.trim().to_ascii_uppercase();
+        }
+    }
+
+    /// Publishes the identifier of the plan of SimBrief that the connector
+    /// holds.
+    ///
+    /// The original keeps the plan of SimBrief in a static field and fills
+    /// it when it imports the plan into the electronic flight bag of the
+    /// Fenix aircraft. The route of the planned fuel refuses a plan that is
+    /// not the plan that the connector holds.
+    pub fn set_simbrief_request_id(&self, request_id: &str) {
+        if let Ok(mut configured) = self.simbrief_request_id.write() {
+            *configured = request_id.trim().to_owned();
         }
     }
 
@@ -795,6 +841,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         weather::WeatherService::new().map_err(|error| std::io::Error::other(error.to_string()))?,
     );
     let simbrief_callsign = Arc::new(std::sync::RwLock::new(String::new()));
+    let simbrief_request_id = Arc::new(std::sync::RwLock::new(String::new()));
+    let fenix = Arc::new(fenix::FenixClient::new());
+    let fslabs = Arc::new(fslabs::FslabsClient::new());
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -825,7 +874,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         installed_version: Arc::clone(&installed_version),
         session: Arc::clone(&session),
         session_service: Arc::clone(&session_service),
-        fenix: Some(Arc::new(fenix::FenixClient::new())),
+        fenix: Some(Arc::clone(&fenix)),
+        fslabs: Some(Arc::clone(&fslabs)),
         gsx: Arc::clone(&gsx),
         gsx_fuel_job: Arc::new(gsx::FuelJobStore::new()),
         gsx_timeout_health: Arc::new(gsx::TimeoutHealth::new()),
@@ -837,6 +887,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         backgrounds: Arc::new(backgrounds::BackgroundSync::default()),
         settings_events: settings_events::SettingsEvents::default(),
         simbrief_callsign: Arc::clone(&simbrief_callsign),
+        simbrief_request_id: Arc::clone(&simbrief_request_id),
         vpilot: Arc::new(vpilot::VpilotBridge::default()),
         logbook: Arc::new(logbook::LogbookStore::default()),
         visited_countries: Arc::new(visited_countries::VisitedCountriesStore::default()),
@@ -907,6 +958,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         cloud,
         weather,
         simbrief_callsign,
+        simbrief_request_id,
+        fenix: Some(Arc::clone(&fenix)),
+        fslabs: Some(Arc::clone(&fslabs)),
     })
 }
 
@@ -1099,6 +1153,16 @@ async fn dispatch(
         "/efbx/fuel/reset-aircraft" => {
             fuel_api::reset_aircraft(State(state), method, request).await
         }
+        "/ini/setfuel" => aircraft_adapters::ini_set_fuel(State(state), method, request).await,
+        "/tfdi/md11/setfuel" => {
+            aircraft_adapters::tfdi_md11_set_fuel(State(state), method, request).await
+        }
+        "/efbx/fenix/fuel/capacity" => {
+            aircraft_adapters::fenix_fuel_capacity(State(state), method).await
+        }
+        "/efbx/fenix/fuel/planned" => {
+            aircraft_adapters::fenix_planned_fuel(State(state), method, headers, request).await
+        }
         "/efbx/setpayload" => payload_api::payload_set(State(state), method, request).await,
         "/efbx/doors/set" => door_api::manual_door_set(State(state), method, request).await,
         "/efbx/doors/equipment/release" => {
@@ -1199,6 +1263,9 @@ struct AppState {
     session_service: Arc<std::sync::RwLock<Option<Arc<AccountSessionService>>>>,
     /// The client of the GraphQL service of the Fenix aircraft.
     fenix: Option<Arc<fenix::FenixClient>>,
+    /// The client of the service that writes the fuel of the FS Labs
+    /// aircraft.
+    fslabs: Option<Arc<fslabs::FslabsClient>>,
     /// The session with GSX.
     gsx: Arc<gsx::GsxService>,
     /// The job of the refuelling that GSX runs.
@@ -1221,6 +1288,12 @@ struct AppState {
     settings_events: settings_events::SettingsEvents,
     /// The callsign of the flight plan of the operator.
     simbrief_callsign: Arc<std::sync::RwLock<String>>,
+    /// The identifier of the plan of SimBrief that the connector holds.
+    ///
+    /// The original keeps the plan of SimBrief in a static field and fills
+    /// it when it imports the plan into the electronic flight bag of the
+    /// Fenix aircraft.
+    simbrief_request_id: Arc<std::sync::RwLock<String>>,
     /// The bridge of the vPilot plugin.
     vpilot: Arc<vpilot::VpilotBridge>,
     /// The logbook of the account.
