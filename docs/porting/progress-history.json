@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-14T19:18:54+01:00",
+  "generated_at": "2026-12-14T19:35:04+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -1448,10 +1448,10 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-14T19:18:54+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "90820e51780b97c25fda0c95735f9a513b1a99ad",
+      "short": "90820e5",
+      "date": "2026-12-14T19:34:05+01:00",
+      "subject": "Port the screenshot and electronic briefing routes of the connector",
       "done": 71,
       "total": 89,
       "percent": 79.8,
