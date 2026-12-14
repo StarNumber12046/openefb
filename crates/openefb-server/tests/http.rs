@@ -3930,6 +3930,425 @@ fn reports_the_progress_of_the_logbook_import() {
     server.shutdown();
 }
 
+/// Builds a synthetic export of Volanta with two flights.
+fn volanta_export_zip() -> Vec<u8> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default();
+    for index in 0..2 {
+        writer
+            .start_file(format!("flights/flight-{index:04}.json"), options)
+            .expect("start the flight of the export");
+        let flight = volanta_flight(index);
+        writer
+            .write_all(flight.to_string().as_bytes())
+            .expect("write the flight of the export");
+    }
+    writer
+        .finish()
+        .expect("finish the export of Volanta")
+        .into_inner()
+}
+
+/// A synthetic flight of the export of Volanta.
+fn volanta_flight(index: usize) -> serde_json::Value {
+    let pushback = 8 * 60 + index as i64 * 240;
+    serde_json::json!({
+        "id": format!("volanta-flight-{index:04}"),
+        "state": "Completed",
+        "pushbackTime": volanta_clock(pushback),
+        "gateArrivalTime": volanta_clock(pushback + 110),
+        "effectiveBlockTime": 6600,
+        "note": "Synthetic flight",
+        "from": { "icao": "EDDF", "latitude": 50.0333, "longitude": 8.5706 },
+        "target": { "icao": "EDDM", "latitude": 48.3538, "longitude": 11.7861 },
+        "aircraft": { "icao": "A320", "registration": "D-AIZA", "call": "DLH400" },
+        "trackPoints": volanta_track_points(pushback),
+    })
+}
+
+/// The points of the route of a synthetic flight of the export of Volanta.
+fn volanta_track_points(pushback: i64) -> Vec<serde_json::Value> {
+    (0..12)
+        .map(|step| {
+            let ratio = step as f64 / 11.0;
+            serde_json::json!({
+                "latitude": 50.0333 + (48.3538 - 50.0333) * ratio,
+                "longitude": 8.5706 + (11.7861 - 8.5706) * ratio,
+                "time": volanta_clock(pushback + step as i64 * 10),
+                "altitude": 1000 + step * 2000,
+                "groundSpeed": 280,
+            })
+        })
+        .collect()
+}
+
+/// The moment of a synthetic flight of the export of Volanta.
+fn volanta_clock(minutes: i64) -> String {
+    format!("2024-05-04T{:02}:{:02}:00Z", minutes / 60, minutes % 60)
+}
+
+/// The mapping of the fields of the import of the export of Volanta.
+fn volanta_mapping() -> String {
+    let mapping = serde_json::json!({
+        "sourceId": "id",
+        "status": "state",
+        "departure": "from/icao",
+        "arrival": "target/icao",
+        "outTime": "pushbackTime",
+        "inTime": "gateArrivalTime",
+        "blockDuration": "effectiveBlockTime",
+        "blockDurationUnit": "seconds",
+        "flightNo": "aircraft/call",
+        "aircraftType": "aircraft/icao",
+        "registration": "aircraft/registration",
+        "remarks": "note",
+        "routeArray": "trackPoints",
+        "latitude": "latitude",
+        "longitude": "longitude",
+        "sampleTime": "time",
+        "altitude": "altitude",
+        "altitudeUnit": "feet",
+        "groundSpeed": "groundSpeed",
+        "groundSpeedUnit": "knots",
+        "overwriteExistingVolantaImports": false,
+    });
+    BASE64.encode(mapping.to_string().as_bytes())
+}
+
+#[test]
+fn analyses_the_export_of_volanta() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/import/volanta/analyze",
+        &[("X-EFBX-Access", &token)],
+        &volanta_export_zip(),
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid analysis JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["totalFlights"], serde_json::json!(2));
+    assert_eq!(body["sampledFlights"], serde_json::json!(2));
+
+    // The original suggests the fields of the flights of the archive.
+    let suggested = &body["suggested"];
+    assert_eq!(suggested["sourceId"], serde_json::json!("id"));
+    assert_eq!(suggested["status"], serde_json::json!("state"));
+    assert_eq!(suggested["departure"], serde_json::json!("from/icao"));
+    assert_eq!(suggested["arrival"], serde_json::json!("target/icao"));
+    assert_eq!(suggested["outTime"], serde_json::json!("pushbackTime"));
+    assert_eq!(suggested["inTime"], serde_json::json!("gateArrivalTime"));
+    assert_eq!(
+        suggested["blockDuration"],
+        serde_json::json!("effectiveBlockTime")
+    );
+    assert_eq!(suggested["flightNo"], serde_json::json!("aircraft/call"));
+    assert_eq!(
+        suggested["aircraftType"],
+        serde_json::json!("aircraft/icao")
+    );
+    assert_eq!(
+        suggested["registration"],
+        serde_json::json!("aircraft/registration")
+    );
+    assert_eq!(suggested["remarks"], serde_json::json!("note"));
+    assert_eq!(suggested["routeArray"], serde_json::json!("trackPoints"));
+    assert_eq!(suggested["latitude"], serde_json::json!("latitude"));
+    assert_eq!(suggested["longitude"], serde_json::json!("longitude"));
+    assert_eq!(suggested["sampleTime"], serde_json::json!("time"));
+    assert_eq!(suggested["altitude"], serde_json::json!("altitude"));
+    assert_eq!(suggested["groundSpeed"], serde_json::json!("groundSpeed"));
+
+    // The original names the units of the values of the archive.
+    assert_eq!(
+        body["suggestedUnits"]["blockDurationUnit"],
+        serde_json::json!("seconds")
+    );
+    assert_eq!(
+        body["suggestedUnits"]["altitudeUnit"],
+        serde_json::json!("feet")
+    );
+    assert_eq!(
+        body["suggestedUnits"]["groundSpeedUnit"],
+        serde_json::json!("knots")
+    );
+
+    // The original shows one flight of the archive with its values.
+    let example = &body["exampleFlight"];
+    assert_eq!(
+        example["flightId"],
+        serde_json::json!("volanta-flight-0001")
+    );
+    assert_eq!(example["routeArrayPath"], serde_json::json!("trackPoints"));
+    assert_eq!(example["latitudePath"], serde_json::json!("latitude"));
+    assert_eq!(example["longitudePath"], serde_json::json!("longitude"));
+    assert_eq!(
+        example["routePoints"].as_array().map(Vec::len),
+        Some(12),
+        "the points of the route of the example"
+    );
+    assert_eq!(example["fields"]["state"], serde_json::json!("Completed"));
+
+    server.shutdown();
+}
+
+#[test]
+fn imports_the_logbook_of_volanta() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let mapping = volanta_mapping();
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/import/volanta",
+        &[
+            ("X-EFBX-Access", &token),
+            ("X-Import-Job-Id", "job-volanta-1"),
+            ("X-Volanta-Mapping", &mapping),
+        ],
+        &volanta_export_zip(),
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid import JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["source"], serde_json::json!("Volanta"));
+    assert_eq!(body["totalFlights"], serde_json::json!(2));
+    assert_eq!(body["imported"], serde_json::json!(2));
+    assert_eq!(body["skipped"], serde_json::json!(0));
+    assert_eq!(body["duplicates"], serde_json::json!(0));
+    assert_eq!(body["removedExistingVolanta"], serde_json::json!(0));
+    assert_eq!(body["errors"], serde_json::json!([]));
+
+    // The original writes the flights of the archive into the logbook.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid logbook JSON");
+    let entries = body.as_array().expect("the entries of the logbook");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["id"], serde_json::json!("00000000001"));
+    assert_eq!(entries[0]["date"], serde_json::json!("2024-05-04"));
+    assert_eq!(entries[0]["departure"], serde_json::json!("EDDF"));
+    assert_eq!(entries[0]["arrival"], serde_json::json!("EDDM"));
+    assert_eq!(entries[0]["outZ"], serde_json::json!("08:00"));
+    assert_eq!(entries[0]["inZ"], serde_json::json!("09:50"));
+    assert_eq!(entries[0]["flightNo"], serde_json::json!("DLH400"));
+    assert_eq!(entries[0]["aircraftType"], serde_json::json!("A320"));
+    assert_eq!(entries[0]["registration"], serde_json::json!("D-AIZA"));
+    assert_eq!(entries[0]["totalTime"], serde_json::json!(1.83));
+    assert_eq!(entries[0]["role"], serde_json::json!("PIC"));
+    assert_eq!(
+        entries[0]["remarks"],
+        serde_json::json!("Volanta Import; Synthetic flight")
+    );
+    assert_eq!(
+        entries[0]["notes"],
+        serde_json::json!("volantaFlightId:volanta-flight-0000")
+    );
+    assert!(!entries[0]["routePolyline"]
+        .as_str()
+        .expect("the route of the flight")
+        .is_empty());
+    assert_eq!(
+        entries[0]["routeAltFt"].as_array().map(Vec::len),
+        Some(12),
+        "the altitudes of the route of the flight"
+    );
+    assert_eq!(entries[1]["id"], serde_json::json!("00000000002"));
+    assert_eq!(entries[1]["outZ"], serde_json::json!("12:00"));
+    assert_eq!(entries[1]["inZ"], serde_json::json!("13:50"));
+
+    // The original keeps a copy of the logbook before the import.
+    let backups = app_data.join("Flights").join("Backups");
+    assert!(
+        backups
+            .read_dir()
+            .expect("read the backups of the logbook")
+            .filter_map(Result::ok)
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("logbook-before-volanta-import-")),
+        "the backup of the logbook before the import"
+    );
+
+    // The original reports the progress of the import.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook/import/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid progress JSON");
+    assert_eq!(body["jobId"], serde_json::json!("job-volanta-1"));
+    assert_eq!(body["source"], serde_json::json!("Volanta"));
+    assert_eq!(body["active"], serde_json::json!(false));
+    assert_eq!(body["completed"], serde_json::json!(true));
+    assert_eq!(body["stage"], serde_json::json!("Import complete"));
+    assert_eq!(body["percent"], serde_json::json!(100));
+    assert_eq!(body["processed"], serde_json::json!(2));
+    assert_eq!(body["imported"], serde_json::json!(2));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_invalid_exports_of_volanta() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original refuses an archive that is not a zip file.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/import/volanta/analyze",
+        &[("X-EFBX-Access", &token)],
+        b"this is not an archive",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("volanta_upload_must_be_zip")
+    );
+
+    // The original refuses an empty body.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/import/volanta",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("empty_upload"));
+
+    // The original refuses a body that is not a zip file.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/import/volanta",
+        &[("X-EFBX-Access", &token)],
+        b"this is not an archive",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("volanta_upload_must_be_zip")
+    );
+
+    // The original refuses a mapping that it cannot read.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/import/volanta",
+        &[
+            ("X-EFBX-Access", &token),
+            ("X-Volanta-Mapping", "not base64 at all"),
+        ],
+        &volanta_export_zip(),
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_volanta_mapping"));
+
+    // The original refuses an archive without flights.
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .start_file("readme.txt", SimpleFileOptions::default())
+        .expect("start the file of the archive");
+    writer
+        .write_all(b"nothing to import")
+        .expect("write the file");
+    let archive = writer.finish().expect("finish the archive").into_inner();
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/import/volanta/analyze",
+        &[("X-EFBX-Access", &token)],
+        &archive,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("no_volanta_flights_found"));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn reads_the_export_of_volanta_from_a_multipart_form() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let archive = volanta_export_zip();
+    let mut body = Vec::new();
+    body.extend_from_slice(b"--openefb-volanta\r\n");
+    body.extend_from_slice(
+        b"Content-Disposition: form-data; name=\"file\"; filename=\"volanta-export.zip\"\r\n",
+    );
+    body.extend_from_slice(b"Content-Type: application/zip\r\n\r\n");
+    body.extend_from_slice(&archive);
+    body.extend_from_slice(b"\r\n--openefb-volanta--\r\n");
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/logbook/import/volanta/analyze",
+        &[
+            ("X-EFBX-Access", &token),
+            (
+                "Content-Type",
+                "multipart/form-data; boundary=openefb-volanta",
+            ),
+        ],
+        &body,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid analysis JSON");
+    assert_eq!(body["totalFlights"], serde_json::json!(2));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
 #[test]
 fn serves_the_tree_of_the_manuals() {
     let frontend = TestFrontend::create();

@@ -688,29 +688,13 @@ pub(crate) async fn revision(State(state): State<AppState>, method: Method) -> R
 
 /// The response of `GET /efbx/flights/logbook/import/status`.
 ///
-/// The port does not import the logbook of another application yet, so the
-/// progress is the idle progress of the original.
+/// The original keeps the progress of the import of the logbook of another
+/// application in a single field that every route of the connector reads.
 pub(crate) async fn import_status(State(state): State<AppState>, method: Method) -> Response {
     if method != Method::GET {
         return super::frontend_api::unknown_post_endpoint("/efbx/flights/logbook/import/status");
     }
-    let _ = &state;
-    json_response(json!({
-        "jobId": "",
-        "source": "Volanta",
-        "active": false,
-        "completed": false,
-        "stage": "Idle",
-        "percent": 0,
-        "processed": 0,
-        "totalFlights": 0,
-        "imported": 0,
-        "skipped": 0,
-        "duplicates": 0,
-        "error": "",
-        "startedUtc": "",
-        "updatedUtc": super::utc::format_utc(Some(SystemTime::now())).unwrap_or_default(),
-    }))
+    json_response(state.import_progress.snapshot())
 }
 
 /// The response of `POST /efbx/flights/logbook/delete`.

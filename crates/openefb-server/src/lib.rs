@@ -59,6 +59,7 @@ mod utc;
 mod verified_session;
 mod version_api;
 mod visited_countries;
+mod volanta_import;
 mod vpilot;
 
 pub use account_session::{
@@ -725,6 +726,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         vpilot: Arc::new(vpilot::VpilotBridge::default()),
         logbook: Arc::new(logbook::LogbookStore::default()),
         visited_countries: Arc::new(visited_countries::VisitedCountriesStore::default()),
+        import_progress: Arc::new(volanta_import::ImportProgressStore::default()),
         install_state: Arc::new(std::sync::RwLock::new(installer::InstallState::default())),
         fueling_active: Arc::new(AtomicBool::new(false)),
         busy_doors: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -866,6 +868,12 @@ async fn dispatch(
                 .await
         }
         "/efbx/flights/logbook/import/status" => logbook::import_status(State(state), method).await,
+        "/efbx/flights/logbook/import/volanta" => {
+            volanta_import::import(State(state), method, headers, request).await
+        }
+        "/efbx/flights/logbook/import/volanta/analyze" => {
+            volanta_import::analyze(State(state), method, request).await
+        }
         "/efbx/flights/logbook/delete" => logbook::delete(State(state), method, request).await,
         "/efbx/flights/logbook/repair" => {
             logbook_repair::repair(State(state), method, headers, request).await
@@ -1047,6 +1055,8 @@ struct AppState {
     flight_tracker: Arc<flight_tracker::FlightTracker>,
     /// The countries that the flights of the logbook visited.
     visited_countries: Arc<visited_countries::VisitedCountriesStore>,
+    /// The progress of the import of the logbook of another application.
+    import_progress: Arc<volanta_import::ImportProgressStore>,
     /// The state of the installation of an application.
     install_state: installer::SharedInstallState,
     /// Whether the fuel of the aircraft runs in the background.

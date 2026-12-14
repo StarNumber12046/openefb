@@ -99,7 +99,13 @@ are defined in the [backend specification](backend-spec.md).
   - [x] `GET /efbx/flights/logbook/countries/map` reports the boundaries of the
         countries, the boundaries of the states of the United States and the
         airports of the flights.
-- [ ] The import of the logbook of another application.
+- [x] The import of the logbook of another application.
+  - [x] `POST /efbx/flights/logbook/import/volanta/analyze` analyses the
+        archive of the export and suggests the fields of the flights.
+  - [x] `POST /efbx/flights/logbook/import/volanta` imports the flights of the
+        archive into the logbook of the account.
+  - [x] `GET /efbx/flights/logbook/import/status` reports the progress of the
+        import.
 - [x] The repair of the logbook (`POST /efbx/flights/logbook/repair`).
 - [x] The tracked flights of the logbook.
   - [x] `GET /efbx/flights/current` reports the flight that the connector
