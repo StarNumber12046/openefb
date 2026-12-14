@@ -7567,3 +7567,534 @@ fn refuses_the_wrong_method_of_the_routes_of_navigraph() {
 
     server.shutdown();
 }
+
+/// Writes a picture of a screenshot in the folder of the account.
+fn write_screenshot(folder: &Path, name: &str) -> PathBuf {
+    fs::create_dir_all(folder).expect("create the folder of the screenshots");
+    let path = folder.join(name);
+    let picture = image::RgbImage::from_fn(64, 48, |x, y| {
+        image::Rgb([(x * 4) as u8, (y * 5) as u8, 128])
+    });
+    picture
+        .save(&path)
+        .expect("write the picture of the screenshot");
+    path
+}
+
+#[test]
+fn publishes_the_catalogue_of_the_screenshots() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    write_screenshot(
+        &app_data.join("Screenshots"),
+        "MSFS_20261214_101500_123.jpg",
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/screenshots/get",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    // The original describes a picture that the account does not know with
+    // empty fields.
+    assert_eq!(
+        body["MSFS_20261214_101500_123"]["Timestamp"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        body["MSFS_20261214_101500_123"]["Aircraft"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        body["MSFS_20261214_101500_123"]["SimZuluTime"],
+        serde_json::Value::Null
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_compact_catalogue_of_the_screenshots() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    write_screenshot(
+        &app_data.join("Screenshots"),
+        "MSFS_20261214_101500_123.jpg",
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/screenshots/get?compact=1",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("private, no-cache"));
+    assert!(response.header("etag").is_some());
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["version"], serde_json::json!(1));
+    assert_eq!(
+        body["items"]["MSFS_20261214_101500_123"]["Aircraft"],
+        serde_json::json!("Unknown")
+    );
+    assert!(body["items"]["MSFS_20261214_101500_123"]["ThumbnailVersion"].is_string());
+    // The compact catalogue does not carry the picture of the screenshot.
+    assert!(body["items"]["MSFS_20261214_101500_123"]["Image"].is_null());
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_picture_of_a_screenshot() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    write_screenshot(
+        &app_data.join("Screenshots"),
+        "MSFS_20261214_101500_123.jpg",
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/screenshots/render?id=MSFS_20261214_101500_123",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["mimeType"], serde_json::json!("image/png"));
+    assert!(body["image"].as_str().expect("the picture").len() > 16);
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_picture_of_a_screenshot_as_a_document() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let path = write_screenshot(
+        &app_data.join("Screenshots"),
+        "MSFS_20261214_101500_123.jpg",
+    );
+    let expected = fs::read(&path).expect("read the picture of the screenshot");
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/screenshots/render?id=MSFS_20261214_101500_123&raw=1",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("image/jpeg"));
+    assert_eq!(response.header("cache-control"), Some("private, no-cache"));
+    assert!(response.header("etag").is_some());
+    assert_eq!(response.body, expected);
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_thumbnail_of_a_screenshot() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    write_screenshot(
+        &app_data.join("Screenshots"),
+        "MSFS_20261214_101500_123.jpg",
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/screenshots/render?id=MSFS_20261214_101500_123&thumb=1",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("image/jpeg"));
+    assert!(!response.body.is_empty());
+    // The thumbnail of a picture of 64 pixels keeps the width of 64 pixels.
+    let thumbnail = image::load_from_memory(&response.body).expect("the thumbnail");
+    assert_eq!(thumbnail.width(), 64);
+    assert_eq!(thumbnail.height(), 48);
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_picture_of_a_screenshot_that_does_not_exist() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/screenshots/render?id=missing",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 404);
+    assert_eq!(response.body, b"Screenshot not found.");
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/screenshots/render?id=missing&raw=1",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 404);
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_picture_of_a_screenshot_with_an_unsafe_name() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/screenshots/render?id=..%2Fsecret&raw=1",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn saves_the_picture_that_the_pilot_edited() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    write_screenshot(
+        &app_data.join("Screenshots"),
+        "MSFS_20261214_101500_123.jpg",
+    );
+
+    let picture = image::RgbImage::from_fn(32, 16, |x, y| {
+        image::Rgb([(x * 8) as u8, (y * 16) as u8, 64])
+    });
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgb8(picture)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("the picture of the pilot");
+    let payload = serde_json::json!({
+        "id": "MSFS_20261214_101500_123",
+        "dataUrl": format!("data:image/png;base64,{}", BASE64.encode(&bytes)),
+    });
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/screenshots/save",
+        &[("X-EFBX-Access", &token)],
+        payload.to_string().as_bytes(),
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["saved"], serde_json::json!(true));
+    let file = body["file"].as_str().expect("the name of the picture");
+    assert!(file.starts_with("MSFS_20261214_101500_123_edit_"), "{file}");
+    assert!(file.ends_with(".jpg"), "{file}");
+    assert!(app_data.join("Screenshots").join(file).is_file());
+
+    // The original keeps the metadata of the picture in the file
+    // `metadata.json`.
+    let metadata: serde_json::Value = serde_json::from_slice(
+        &fs::read(app_data.join("Screenshots").join("metadata.json")).expect("the metadata"),
+    )
+    .expect("valid metadata");
+    let key = file.trim_end_matches(".jpg");
+    assert!(metadata[key]["Image"].is_string());
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_picture_that_the_pilot_edited_without_a_name() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/screenshots/save",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"","dataUrl":""}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["saved"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Missing 'id' or 'dataUrl'.")
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/screenshots/save",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"../escape","dataUrl":"data:image/png;base64,aGk="}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["error"], serde_json::json!("Invalid screenshot id."));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn removes_the_picture_of_a_screenshot() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let path = write_screenshot(
+        &app_data.join("Screenshots"),
+        "MSFS_20261214_101500_123.jpg",
+    );
+    fs::write(
+        app_data.join("Screenshots").join("metadata.json"),
+        br#"{"MSFS_20261214_101500_123":{"Aircraft":"Unknown"}}"#,
+    )
+    .expect("the metadata of the screenshots");
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/screenshots/delete",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"MSFS_20261214_101500_123"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["fileDeleted"], serde_json::json!(true));
+    assert_eq!(body["metadataRemoved"], serde_json::json!(true));
+    assert!(!path.exists());
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_picture_of_a_screenshot_with_an_unsafe_name_to_remove() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/screenshots/delete",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"../escape"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("Invalid screenshot id."));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_share_of_a_screenshot_without_the_entitlement() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    write_screenshot(
+        &app_data.join("Screenshots"),
+        "MSFS_20261214_101500_123.jpg",
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/screenshots/share",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"MSFS_20261214_101500_123"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Premium Apps is required for screenshot sharing.")
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_state_of_the_turnaround() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/turnaround/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    // The original names the phase of the turnaround in upper case.
+    assert!(body["phase"].is_string(), "{body}");
+    assert!(body["revision"].is_i64(), "{body}");
+    assert!(body["phaseSinceUtc"].is_string(), "{body}");
+    assert!(body["actions"]["left"]["id"].is_string(), "{body}");
+    assert!(body["actions"]["right"]["id"].is_string(), "{body}");
+
+    // The original counts the changes of the state of the turnaround.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/turnaround/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["revision"], serde_json::json!(1));
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_state_of_the_disembarkation() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/disembarkation/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    // The port does not start the disembarkation of an arrival yet.
+    assert_eq!(body["id"], serde_json::json!(""));
+    assert_eq!(body["phase"], serde_json::json!("idle"));
+    assert_eq!(body["method"], serde_json::json!(""));
+    assert_eq!(body["error"], serde_json::json!(""));
+    assert_eq!(body["securePhase"], serde_json::json!("not_available"));
+    assert_eq!(body["secureError"], serde_json::json!(""));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_state_of_the_jetway_without_the_simulator() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/msfs/jetway",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 503);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["available"], serde_json::json!(false));
+    assert_eq!(body["canToggle"], serde_json::json!(false));
+    assert_eq!(body["state"], serde_json::json!("unavailable"));
+    assert_eq!(body["reason"], serde_json::json!("simulator_not_connected"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_command_of_the_jetway_without_a_direction() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/msfs/jetway",
+        &[("X-EFBX-Access", &token)],
+        br#"{"direction":"move"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("invalid_direction"));
+    assert_eq!(
+        body["message"],
+        serde_json::json!("direction must be either attach or detach")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_command_of_the_jetway_without_the_simulator() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/msfs/jetway",
+        &[("X-EFBX-Access", &token)],
+        br#"{"direction":"attach"}"#,
+    );
+    assert_eq!(response.status, 503);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["available"], serde_json::json!(false));
+    assert_eq!(body["requestedDirection"], serde_json::json!("attach"));
+    assert_eq!(body["toggled"], serde_json::json!(false));
+    assert_eq!(body["reason"], serde_json::json!("simulator_not_connected"));
+
+    server.shutdown();
+}

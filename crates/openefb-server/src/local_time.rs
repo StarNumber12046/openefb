@@ -38,6 +38,16 @@ pub(crate) fn format_day(time: SystemTime) -> String {
 /// The calendar parts of a moment in the local time of the computer.
 #[cfg(windows)]
 fn local_calendar(time: SystemTime) -> (i64, u32, u32) {
+    let (year, month, day, _, _, _, _) = local_moment(time);
+    (year, month, day)
+}
+
+/// The parts of a moment in the local time of the computer.
+///
+/// The original names the files of the screenshots with the local time of the
+/// computer, so the port needs the hour and the minute as well.
+#[cfg(windows)]
+fn local_moment(time: SystemTime) -> (i64, u32, u32, u32, u32, u32, u16) {
     use windows::Win32::Foundation::SYSTEMTIME;
     use windows::Win32::System::Time::{
         GetDynamicTimeZoneInformation, GetTimeZoneInformationForYear,
@@ -67,16 +77,36 @@ fn local_calendar(time: SystemTime) -> (i64, u32, u32) {
         GetDynamicTimeZoneInformation(&mut dynamic);
         let mut rules = TIME_ZONE_INFORMATION::default();
         if GetTimeZoneInformationForYear(year as u16, Some(&dynamic), &mut rules).is_err() {
-            return (year, month, day);
+            return (
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+                duration.subsec_millis() as u16,
+            );
         }
         let mut local = SYSTEMTIME::default();
         if SystemTimeToTzSpecificLocalTime(Some(&rules), &universal, &mut local).is_err() {
-            return (year, month, day);
+            return (
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+                duration.subsec_millis() as u16,
+            );
         }
         (
             i64::from(local.wYear),
             u32::from(local.wMonth),
             u32::from(local.wDay),
+            u32::from(local.wHour),
+            u32::from(local.wMinute),
+            u32::from(local.wSecond),
+            local.wMilliseconds,
         )
     }
 }
@@ -87,11 +117,37 @@ fn local_calendar(time: SystemTime) -> (i64, u32, u32) {
 /// platforms fall back to the UTC calendar.
 #[cfg(not(windows))]
 fn local_calendar(time: SystemTime) -> (i64, u32, u32) {
+    let (year, month, day, _, _, _, _) = local_moment(time);
+    (year, month, day)
+}
+
+/// The parts of a moment in the local time of the computer.
+#[cfg(not(windows))]
+fn local_moment(time: SystemTime) -> (i64, u32, u32, u32, u32, u32, u16) {
     let duration = time
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    let (year, month, day, _, _, _) = super::utc::civil_from_seconds(duration.as_secs() as i64);
-    (year, month, day)
+    let (year, month, day, hour, minute, second) =
+        super::utc::civil_from_seconds(duration.as_secs() as i64);
+    (
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        duration.subsec_millis() as u16,
+    )
+}
+
+/// Names a moment with the stamp that the original uses for the files of the
+/// screenshots.
+///
+/// The stamp holds the year, the month, the day, the hour, the minute, the
+/// second and the millisecond of the local time of the computer.
+pub(crate) fn format_file_stamp(time: SystemTime) -> String {
+    let (year, month, day, hour, minute, second, millis) = local_moment(time);
+    format!("{year:04}{month:02}{day:02}_{hour:02}{minute:02}{second:02}_{millis:03}")
 }
 
 #[cfg(test)]

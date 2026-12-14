@@ -27,6 +27,7 @@ gpui_platform = "0.3.0"
 futures-util = "0.3"
 hmac = "0.12"
 iana-time-zone = "0.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 lopdf = "0.48"
 raw-window-handle = "0.6.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }

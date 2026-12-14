@@ -15,6 +15,7 @@ flate2.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+image.workspace = true
 iana-time-zone.workspace = true
 lopdf.workspace = true
 openefb-core.path = "../openefb-core"
@@ -32,12 +33,13 @@ zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true
-windows = { workspace = true, features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Time", "Win32_System_WindowsProgramming"] }
+windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Time", "Win32_System_WindowsProgramming"] }
 
 [dev-dependencies]
 aes-gcm.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
+image.workspace = true
 lopdf.workspace = true
 openefb-appbin.path = "../openefb-appbin"
 tokio-tungstenite.workspace = true

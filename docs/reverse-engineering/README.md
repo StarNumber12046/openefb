@@ -29,6 +29,8 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The chart routes](charts.md)
 - [The weather routes](weather.md)
 - [The performance routes](performance.md)
+- [The screenshot routes](screenshots.md)
+- [The electronic briefing routes](electronic-briefing.md)
 - [Application package (`app.bin`) format](app-bin-format.md)
 - [Installed frontend application payloads](frontend-app-payloads.md)
 

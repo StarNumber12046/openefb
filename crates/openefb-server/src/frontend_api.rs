@@ -71,6 +71,14 @@ impl AppDataPaths {
         self.root().map(|root| root.join("Manuals"))
     }
 
+    /// The folder that holds the screenshots of the account.
+    ///
+    /// The original keeps the screenshots of the pilot in the folder
+    /// `Screenshots` of the account.
+    pub(crate) fn screenshots_folder(&self) -> Option<PathBuf> {
+        self.root().map(|root| root.join("Screenshots"))
+    }
+
     fn privacy_consent_path(&self) -> Option<PathBuf> {
         self.root().map(|root| root.join("PrivacyConsent.json"))
     }

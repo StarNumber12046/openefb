@@ -31,6 +31,7 @@ mod connector_http;
 mod device_identity;
 mod door_api;
 mod door_core;
+mod ebrief;
 mod endpoint_policy;
 mod fenix;
 mod flight_tracker;
@@ -54,6 +55,8 @@ mod payload_api;
 mod runway_intersections;
 mod runways;
 mod runways_api;
+mod screenshot_capture;
+mod screenshots;
 mod session_api;
 mod settings_events;
 mod settings_file;
@@ -826,6 +829,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         gsx_timeout_health: Arc::new(gsx::TimeoutHealth::new()),
         gsx_restart_gate: Arc::new(tokio::sync::Mutex::new(())),
         gsx_turnaround: Arc::new(gsx::Turnaround::new()),
+        ebrief_turnaround: Arc::new(ebrief::TurnaroundStatus::new()),
         cloud: Arc::clone(&cloud),
         weather: Arc::clone(&weather),
         backgrounds: Arc::new(backgrounds::BackgroundSync::default()),
@@ -1012,6 +1016,25 @@ async fn dispatch(
         }
         "/efbx/navigraph/session" => navigraph::session(State(state), method).await,
         "/efbx/navigraph/disconnect" => navigraph::disconnect(State(state), method).await,
+        "/efbx/screenshots/get" => {
+            screenshots::catalogue(State(state), method, request.uri().query()).await
+        }
+        "/efbx/screenshots/render" => {
+            screenshots::render(State(state), method, request.uri().query()).await
+        }
+        "/efbx/screenshots/take" => screenshots::take(State(state), method).await,
+        "/efbx/screenshots/save" => screenshots::save(State(state), method, request).await,
+        "/efbx/screenshots/delete" => screenshots::delete(State(state), method, request).await,
+        "/efbx/screenshots/share" => screenshots::share(State(state), method, request).await,
+        "/efbx/turnaround/status" => ebrief::turnaround_status(State(state), method).await,
+        "/efbx/disembarkation/status" => ebrief::disembarkation_status(State(state), method).await,
+        "/efbx/msfs/jetway" => {
+            if method == Method::POST {
+                ebrief::native_jetway_post(State(state), method, request).await
+            } else {
+                ebrief::native_jetway_get(State(state), method).await
+            }
+        }
         "/efbx/weather/daylight" => {
             weather::daylight(State(state), method, request.uri().query()).await
         }
@@ -1175,6 +1198,8 @@ struct AppState {
     gsx_restart_gate: Arc<tokio::sync::Mutex<()>>,
     /// The state of the turnaround of the aircraft.
     gsx_turnaround: Arc<gsx::Turnaround>,
+    /// The state of the turnaround that the electronic briefing publishes.
+    ebrief_turnaround: Arc<ebrief::TurnaroundStatus>,
     /// The client and the endpoints of the efbX backend.
     cloud: Arc<cloud_api::CloudService>,
     /// The client and the endpoints of the services of the weather.
@@ -1356,6 +1381,14 @@ impl AppState {
     /// The original keeps the state of the turnaround in a static field.
     fn gsx_turnaround(&self) -> Arc<gsx::Turnaround> {
         Arc::clone(&self.gsx_turnaround)
+    }
+
+    /// The state of the turnaround that the electronic briefing publishes.
+    ///
+    /// The original keeps the signature of the state of the turnaround and the
+    /// number of its changes in static fields.
+    fn turnaround_status(&self) -> Arc<ebrief::TurnaroundStatus> {
+        Arc::clone(&self.ebrief_turnaround)
     }
 
     /// The answer of the routes of the departure of GSX.

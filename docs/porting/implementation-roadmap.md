@@ -151,3 +151,21 @@ are defined in the [backend specification](backend-spec.md).
   The weather of the airports (`POST /efbx/weather/metar`) belongs to the
   weather milestone above.
 - [ ] Screenshots and electronic briefing.
+  - [x] `GET /efbx/screenshots/get` publishes the catalogue of the screenshots
+        of the account, with the compact form and its entity tag.
+  - [x] `GET /efbx/screenshots/render` publishes the picture of a screenshot
+        as a document, as a picture or as its thumbnail.
+  - [x] `GET /efbx/screenshots/take` captures the window of the simulator and
+        writes the picture in the folder of the account.
+  - [x] `POST /efbx/screenshots/save` saves the picture that the pilot edited.
+  - [x] `POST /efbx/screenshots/delete` removes the picture of a screenshot
+        and its metadata.
+  - [ ] `POST /efbx/screenshots/share` shares a picture with the friends of
+        the pilot. It waits for the replacement of the origin.
+  - [x] `GET /efbx/turnaround/status` publishes the phase of the turnaround
+        and the two buttons of the operator.
+  - [x] `GET /efbx/disembarkation/status` publishes the offer of the
+        disembarkation of the arrival.
+  - [ ] `GET /efbx/msfs/jetway` and `POST /efbx/msfs/jetway` read and move
+        the jetway of the simulator. They need the jetway data of the
+        extension of SimConnect that the original uses.
