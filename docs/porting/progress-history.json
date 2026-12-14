@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-14T01:13:05+01:00",
+  "generated_at": "2026-12-14T01:13:17+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -992,10 +992,10 @@
       "delta_total": 1
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-14T01:13:05+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "b73936ba86ae26b3f5674eefdae901c3b31d5784",
+      "short": "b73936b",
+      "date": "2026-12-14T01:13:13+01:00",
+      "subject": "Port the tracked flights of the connector",
       "done": 48,
       "total": 61,
       "percent": 78.7,
