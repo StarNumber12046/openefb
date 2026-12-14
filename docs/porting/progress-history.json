@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-14T07:30:56+01:00",
+  "generated_at": "2026-12-14T07:31:40+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -1144,10 +1144,10 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-14T07:30:56+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "bf3949d43f4cb73c24628ef6301ad846cb0a3003",
+      "short": "bf3949d",
+      "date": "2026-12-14T07:31:28+01:00",
+      "subject": "Port the import of the logbook of another application",
       "done": 55,
       "total": 66,
       "percent": 83.3,
