@@ -5662,3 +5662,274 @@ fn answers_the_difference_of_the_live_track() {
 
     server.shutdown();
 }
+
+#[test]
+fn serves_the_visited_countries_of_the_logbook() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    let flights = app_data.join("Flights");
+    fs::create_dir_all(&flights).expect("create the flights directory");
+    fs::write(
+        flights.join("logbook.json"),
+        br#"[{"id":"1","date":"2024-05-04","departure":"EDDF","arrival":"EDDM","outLatLon":[50.03,8.57],"inLatLon":[48.35,11.79],"landingEvents":[]}]"#,
+    )
+    .expect("write the logbook file");
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_airport_lookup(vec![
+        openefb_server::AirportLookupItem {
+            ident: "EDDF".to_owned(),
+            iata_code: Some("FRA".to_owned()),
+            name: Some("Frankfurt am Main Airport".to_owned()),
+            municipality: Some("Frankfurt am Main".to_owned()),
+            iso_country: Some("DE".to_owned()),
+            iso_region: Some("HE".to_owned()),
+            airport_type: Some("large_airport".to_owned()),
+            latitude_deg: 50.0333,
+            longitude_deg: 8.5706,
+        },
+        openefb_server::AirportLookupItem {
+            ident: "EDDM".to_owned(),
+            iata_code: Some("MUC".to_owned()),
+            name: Some("Munich Airport".to_owned()),
+            municipality: Some("Munich".to_owned()),
+            iso_country: Some("DE".to_owned()),
+            iso_region: Some("BY".to_owned()),
+            airport_type: Some("large_airport".to_owned()),
+            latitude_deg: 48.3538,
+            longitude_deg: 11.7861,
+        },
+    ]);
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook/countries",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("private, no-cache"));
+    assert_eq!(response.header("vary"), None);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    let etag = response
+        .header("etag")
+        .expect("the tag of the answer")
+        .to_owned();
+    assert!(etag.starts_with('"') && etag.ends_with('"'));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid countries JSON");
+    assert_eq!(
+        body["source"],
+        serde_json::json!("saved_logbook_departures_and_arrivals")
+    );
+    assert_eq!(body["countryCount"], serde_json::json!(1));
+    assert_eq!(body["airportCount"], serde_json::json!(2));
+    assert_eq!(body["boundaryStatus"], serde_json::json!("ready"));
+    assert_eq!(body["complete"], serde_json::json!(true));
+    assert_eq!(body["airportLookupMatches"], serde_json::json!(2));
+    assert_eq!(body["coordinateMatches"], serde_json::json!(0));
+    let countries = body["countries"].as_array().expect("the countries");
+    assert_eq!(countries.len(), 1);
+    assert_eq!(countries[0]["isoCountry"], serde_json::json!("DE"));
+    assert_eq!(countries[0]["name"], serde_json::json!("Germany"));
+    assert_eq!(countries[0]["flagCode"], serde_json::json!("DE"));
+    assert_eq!(
+        countries[0]["flagPath"],
+        serde_json::json!("/img/flags/DE.svg")
+    );
+    assert_eq!(countries[0]["airportCount"], serde_json::json!(2));
+    assert_eq!(countries[0]["locationCount"], serde_json::json!(2));
+    let airports = countries[0]["airports"].as_array().expect("the airports");
+    assert_eq!(airports[0], serde_json::json!("EDDF"));
+    assert_eq!(airports[1], serde_json::json!("EDDM"));
+
+    // The original answers the countries without an answer when the frontend
+    // holds the revision already.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook/countries",
+        &[("X-EFBX-Access", &token), ("If-None-Match", &etag)],
+    );
+    assert_eq!(response.status, 304);
+    assert!(response.body.is_empty());
+    assert_eq!(response.header("etag"), Some(etag.as_str()));
+
+    // The original also accepts the revision in the query of the request.
+    let revision = body["revision"].as_str().expect("the revision");
+    let query = format!(
+        "/efbx/flights/logbook/countries?revision={}",
+        encode_query_value(revision)
+    );
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        &query,
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 304);
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn resolves_the_country_of_a_flight_without_the_airport_lookup() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    let flights = app_data.join("Flights");
+    fs::create_dir_all(&flights).expect("create the flights directory");
+    fs::write(
+        flights.join("logbook.json"),
+        br#"[{"id":"1","date":"2024-05-04","departure":"","arrival":"","outLatLon":[48.8584,2.2945],"inLatLon":[51.4706,-0.4619],"landingEvents":[]}]"#,
+    )
+    .expect("write the logbook file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook/countries",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid countries JSON");
+    assert_eq!(body["countryCount"], serde_json::json!(2));
+    assert_eq!(body["coordinateMatches"], serde_json::json!(2));
+    assert_eq!(body["airportLookupMatches"], serde_json::json!(0));
+    let countries = body["countries"].as_array().expect("the countries");
+    let names: Vec<&str> = countries
+        .iter()
+        .map(|country| country["name"].as_str().expect("the name"))
+        .collect();
+    assert!(names.contains(&"France"), "{names:?}");
+    assert!(names.contains(&"United Kingdom"), "{names:?}");
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_map_of_the_visited_countries() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    let flights = app_data.join("Flights");
+    fs::create_dir_all(&flights).expect("create the flights directory");
+    fs::write(
+        flights.join("logbook.json"),
+        br#"[{"id":"1","date":"2024-05-04","departure":"LFPG","arrival":"EGLL","outLatLon":[49.0097,2.5479],"inLatLon":[51.4706,-0.4619],"landingEvents":[]}]"#,
+    )
+    .expect("write the logbook file");
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_airport_lookup(vec![
+        openefb_server::AirportLookupItem {
+            ident: "LFPG".to_owned(),
+            iata_code: Some("CDG".to_owned()),
+            name: Some("Paris Charles de Gaulle Airport".to_owned()),
+            municipality: Some("Paris".to_owned()),
+            iso_country: Some("FR".to_owned()),
+            iso_region: Some("J".to_owned()),
+            airport_type: Some("large_airport".to_owned()),
+            latitude_deg: 49.0097,
+            longitude_deg: 2.5479,
+        },
+        openefb_server::AirportLookupItem {
+            ident: "EGLL".to_owned(),
+            iata_code: Some("LHR".to_owned()),
+            name: Some("London Heathrow Airport".to_owned()),
+            municipality: Some("London".to_owned()),
+            iso_country: Some("GB".to_owned()),
+            iso_region: Some("ENG".to_owned()),
+            airport_type: Some("large_airport".to_owned()),
+            latitude_deg: 51.4706,
+            longitude_deg: -0.4619,
+        },
+    ]);
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook/countries/map",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("private, no-cache"));
+    assert_eq!(response.header("vary"), Some("Accept-Encoding"));
+    assert_eq!(response.header("content-encoding"), None);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid map JSON");
+    assert_eq!(body["countryCount"], serde_json::json!(2));
+    assert_eq!(
+        body["countryGeoJson"]["type"],
+        serde_json::json!("FeatureCollection")
+    );
+    let features = body["countryGeoJson"]["features"]
+        .as_array()
+        .expect("the features of the countries");
+    assert!(!features.is_empty());
+    assert!(features
+        .iter()
+        .any(|feature| feature["properties"]["isoCountry"] == serde_json::json!("FR")));
+    assert_eq!(
+        body["stateGeoJson"]["type"],
+        serde_json::json!("FeatureCollection")
+    );
+    assert_eq!(
+        body["airportGeoJson"]["type"],
+        serde_json::json!("FeatureCollection")
+    );
+    let markers = body["airportGeoJson"]["features"]
+        .as_array()
+        .expect("the markers of the airports");
+    assert_eq!(markers.len(), 2);
+    assert_eq!(markers[0]["properties"]["ident"], serde_json::json!("LFPG"));
+    assert_eq!(
+        markers[0]["properties"]["isoCountry"],
+        serde_json::json!("FR")
+    );
+    assert_eq!(markers[0]["properties"]["rank"], serde_json::json!(1));
+    assert_eq!(
+        markers[0]["geometry"]["coordinates"],
+        serde_json::json!([2.5479, 49.0097])
+    );
+
+    // The original compresses the map when the frontend accepts it.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook/countries/map",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Accept-Encoding", "gzip, deflate"),
+        ],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-encoding"), Some("gzip"));
+    assert_eq!(response.header("vary"), Some("Accept-Encoding"));
+    let mut document = Vec::new();
+    flate2::read::GzDecoder::new(&response.body[..])
+        .read_to_end(&mut document)
+        .expect("decompress the map");
+    let body: serde_json::Value = serde_json::from_slice(&document).expect("valid map JSON");
+    assert_eq!(body["countryCount"], serde_json::json!(2));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}

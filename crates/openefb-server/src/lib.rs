@@ -58,6 +58,7 @@ mod static_files;
 mod utc;
 mod verified_session;
 mod version_api;
+mod visited_countries;
 mod vpilot;
 
 pub use account_session::{
@@ -723,6 +724,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         simbrief_callsign: Arc::clone(&simbrief_callsign),
         vpilot: Arc::new(vpilot::VpilotBridge::default()),
         logbook: Arc::new(logbook::LogbookStore::default()),
+        visited_countries: Arc::new(visited_countries::VisitedCountriesStore::default()),
         install_state: Arc::new(std::sync::RwLock::new(installer::InstallState::default())),
         fueling_active: Arc::new(AtomicBool::new(false)),
         busy_doors: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -856,6 +858,13 @@ async fn dispatch(
         }
         "/efbx/flights/logbook" => logbook::logbook(State(state), method).await,
         "/efbx/flights/logbook/revision" => logbook::revision(State(state), method).await,
+        "/efbx/flights/logbook/countries" => {
+            visited_countries::countries(State(state), method, headers, request.uri().query()).await
+        }
+        "/efbx/flights/logbook/countries/map" => {
+            visited_countries::countries_map(State(state), method, headers, request.uri().query())
+                .await
+        }
         "/efbx/flights/logbook/import/status" => logbook::import_status(State(state), method).await,
         "/efbx/flights/logbook/delete" => logbook::delete(State(state), method, request).await,
         "/efbx/flights/logbook/repair" => {
@@ -1036,6 +1045,8 @@ struct AppState {
     logbook: Arc<logbook::LogbookStore>,
     /// The tracker of the flight of the pilot.
     flight_tracker: Arc<flight_tracker::FlightTracker>,
+    /// The countries that the flights of the logbook visited.
+    visited_countries: Arc<visited_countries::VisitedCountriesStore>,
     /// The state of the installation of an application.
     install_state: installer::SharedInstallState,
     /// Whether the fuel of the aircraft runs in the background.

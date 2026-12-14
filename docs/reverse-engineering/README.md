@@ -22,6 +22,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The logbook routes](logbook-routes.md)
 - [The repair of the logbook](logbook-repair.md)
 - [The tracked flight of the pilot](tracked-flights.md)
+- [The visited countries of the logbook](visited-countries.md)
 - [The manual routes](manuals.md)
 - [The launcher, the Launchpad and the local installer routes](launcher-and-installer.md)
 - [Application package (`app.bin`) format](app-bin-format.md)
