@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-14T10:37:38+01:00",
+  "generated_at": "2026-12-14T14:12:37+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -1331,6 +1331,82 @@
       },
       "changed": true,
       "delta_done": 3,
+      "delta_total": 5
+    },
+    {
+      "commit": "c27f8c727f302f6ba6e4ca142e5a587e2c111073",
+      "short": "c27f8c7",
+      "date": "2026-12-14T10:37:41+01:00",
+      "subject": "Regenerate the porting progress chart",
+      "done": 60,
+      "total": 75,
+      "percent": 80.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 3,
+          "total": 4
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 8,
+          "total": 14
+        },
+        "Phase 6 — feature parity": {
+          "done": 19,
+          "total": 27
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "f53efca98481df0a34caec21b44dda905db6cdf4",
+      "short": "f53efca",
+      "date": "2026-12-14T14:10:03+01:00",
+      "subject": "Port the performance routes of the connector",
+      "done": 64,
+      "total": 80,
+      "percent": 80.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 3,
+          "total": 4
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 8,
+          "total": 14
+        },
+        "Phase 6 — feature parity": {
+          "done": 23,
+          "total": 32
+        }
+      },
+      "changed": true,
+      "delta_done": 4,
       "delta_total": 5
     }
   ]
