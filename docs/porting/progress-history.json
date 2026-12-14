@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-14T10:30:26+01:00",
+  "generated_at": "2026-12-14T10:37:38+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -1296,10 +1296,10 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-14T10:30:26+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "b36ca4ba85dca65984b891140a2f1afdac8b440b",
+      "short": "b36ca4b",
+      "date": "2026-12-14T10:37:32+01:00",
+      "subject": "Port the public weather relays of the connector",
       "done": 60,
       "total": 75,
       "percent": 80.0,
