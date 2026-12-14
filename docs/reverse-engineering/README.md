@@ -26,6 +26,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The import of the logbook of another application](volanta-import.md)
 - [The manual routes](manuals.md)
 - [The launcher, the Launchpad and the local installer routes](launcher-and-installer.md)
+- [The update check and the installer coordination](updater.md)
 - [The chart routes](charts.md)
 - [The weather routes](weather.md)
 - [The performance routes](performance.md)

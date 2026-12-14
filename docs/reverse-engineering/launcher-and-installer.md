@@ -362,6 +362,11 @@ The connector downloads the packages from `repo.efbx.io` and writes the
 records to the backend of efbX. The port does not call these services until
 the backend of the origin replacement is in place.
 
+The port answers the validation of these routes, the state of the installation,
+the local removal of an application and the validation of the stream. The
+document [The update check and the installer coordination](updater.md) holds
+the contracts of these routes and the part that the port keeps.
+
 ## The port
 
 The Rust connector keeps the launcher, the Launchpad and the local routes of

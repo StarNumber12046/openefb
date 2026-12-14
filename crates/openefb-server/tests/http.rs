@@ -4950,6 +4950,388 @@ fn publishes_the_messages_of_the_vpilot_plugin_to_the_stream() {
     server.shutdown();
 }
 
+#[test]
+fn refuses_the_install_without_the_application() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original refuses a request that does not name the folder of the
+    // application and the identifier of its package.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/apps/install",
+        &[("X-EFBX-Access", &token)],
+        br#"{"folderName":"eBrief"}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Missing or invalid folderName or repoId"
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/apps/install",
+        &[("X-EFBX-Access", &token)],
+        b"not json",
+    );
+    assert_eq!(response.status, 500);
+    assert!(String::from_utf8_lossy(&response.body).starts_with("Install failed to start:"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_retired_route_manual_lite() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original retired the RouteManual Lite and refuses its install.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/apps/install",
+        &[("X-EFBX-Access", &token)],
+        br#"{"folderName":"routemanuallite","repoId":"RMLITE"}"#,
+    );
+    assert_eq!(response.status, 410);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("routemanual_lite_retired"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_route_manual_without_the_entitlement() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the test session");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original verifies the entitlement of the account before it installs
+    // the RouteManual of Navigraph. The account of the test is not premium.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/apps/install",
+        &[("X-EFBX-Access", &token)],
+        br#"{"folderName":"routemanual","repoId":"WGE2Y4D"}"#,
+    );
+    assert_eq!(response.status, 403);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("premium_apps_required"));
+
+    server.shutdown();
+}
+
+#[test]
+fn starts_the_installation_of_an_application() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the test session");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original answers the request before the installation runs.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/apps/install",
+        &[("X-EFBX-Access", &token)],
+        br#"{"folderName":"eBrief","repoId":"EBRIEF"}"#,
+    );
+    assert_eq!(response.status, 202);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    assert_eq!(response.body, br#"{"started":true}"#);
+
+    // The port cannot download the package of the repository until the origin
+    // of efbX is replaced, so the installation fails at the download and the
+    // status route names the reason of the failure.
+    let mut status = None;
+    for _ in 0..100 {
+        let response = http_request(
+            server.local_addr,
+            "GET",
+            "/efbx/apps/install/status",
+            &[("X-EFBX-Access", &token)],
+        );
+        assert_eq!(response.status, 200);
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid status JSON");
+        if body["Stage"] == serde_json::json!("Failed") {
+            status = Some(body);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let body = status.expect("the installation failed");
+    assert_eq!(body["Active"], serde_json::json!(false));
+    assert_eq!(body["FolderName"], serde_json::json!("eBrief"));
+    assert_eq!(body["RepoId"], serde_json::json!("EBRIEF"));
+    assert_eq!(body["Percent"], serde_json::json!(10));
+    assert_eq!(body["Succeeded"], serde_json::json!(false));
+    assert!(body["Error"]
+        .as_str()
+        .expect("the error of the installation")
+        .contains("cannot be downloaded"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_uninstall_without_a_session() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original needs the access token of the account, because it writes
+    // the record of the uninstall to the backend of efbX.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/apps/uninstall",
+        &[("X-EFBX-Access", &token)],
+        br#"{"folderName":"eBrief","repoId":"EBRIEF"}"#,
+    );
+    assert_eq!(response.status, 401);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "No authenticated efbX access token is available"
+    );
+
+    // The original refuses a request that does not name the application
+    // before it looks for the access token.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/apps/uninstall",
+        &[("X-EFBX-Access", &token)],
+        br#"{"repoId":"EBRIEF"}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Missing or invalid folderName or repoId"
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn removes_an_application_and_names_the_missing_cloud_record() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the test session");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    assert!(frontend.root.join("eBrief").is_dir());
+
+    // The original removes the folder of the application, drops its archive
+    // and writes the record of the uninstall to the backend of efbX. The port
+    // removes the folder and reports that the record waits for the
+    // replacement of the origin.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/apps/uninstall",
+        &[("X-EFBX-Access", &token)],
+        br#"{"folderName":"eBrief","repoId":"EBRIEF"}"#,
+    );
+    assert_eq!(response.status, 503);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("cloud_uninstall_record_unavailable")
+    );
+    assert_eq!(body["uninstalled"], serde_json::json!(true));
+    assert_eq!(body["folderName"], serde_json::json!("eBrief"));
+    assert!(!frontend.root.join("eBrief").exists());
+
+    server.shutdown();
+}
+
+#[test]
+fn reads_the_stream_of_the_installation() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original refuses the request without the identifier of the account.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/admin/installstream",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 401);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("missing_userID"));
+
+    // The port cannot read the stream of the installation until the origin of
+    // efbX is replaced.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/admin/installstream?userID=12345",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 503);
+    assert_eq!(
+        response.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    assert_eq!(response.header("pragma"), Some("no-cache"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("install_stream_unavailable")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_stream_of_the_installation() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original refuses a request without the identifier of the account and
+    // the name of the stream.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/admin/installstream",
+        &[("X-EFBX-Access", &token)],
+        br#"{"userID":"12345"}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Missing or invalid userID or stream"
+    );
+
+    // The original accepts the letters, the digits, the underline and the
+    // dash of a name of at most 32 characters.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/admin/installstream",
+        &[("X-EFBX-Access", &token)],
+        br#"{"userID":"12345","stream":"public stream"}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(String::from_utf8_lossy(&response.body), "Invalid stream");
+
+    // The port cannot write the stream of the installation until the origin
+    // of efbX is replaced.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/admin/installstream",
+        &[("X-EFBX-Access", &token)],
+        br#"{"userID":"12345","stream":"beta"}"#,
+    );
+    assert_eq!(response.status, 503);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("install_stream_unavailable")
+    );
+
+    server.shutdown();
+}
+
+#[tokio::test]
+async fn reports_the_update_of_the_backend() {
+    let backend = MockBackend::start(vec![(
+        "POST /version/checkVersion.php".to_owned(),
+        serde_json::json!({
+            "success": true,
+            "deviceKnown": true,
+            "userGroup": 1,
+            "streamResolution": "authenticated",
+            "latestVersion": "1.2.0",
+            "autoDownload": "https://api2.efbx.io/update/efbX_Updater_1.2.0.exe",
+            "updaterSha256": "a".repeat(64),
+            "updaterSizeBytes": 1234
+        })
+        .to_string(),
+    )]);
+    let service = mock_session_service(backend.address);
+
+    // The original compares the installed version with the version that the
+    // backend publishes and starts the coordinator when they differ.
+    let report = openefb_server::check_update(&service, &test_session(), Some("1.1.0")).await;
+    assert_eq!(report.installed_version, "1.1.0");
+    assert_eq!(report.latest_version.as_deref(), Some("1.2.0"));
+    assert!(report.update_required);
+    assert!(!report.requires_device_sign_in);
+    assert_eq!(report.device_known, Some(true));
+    assert_eq!(report.stream_resolution, "authenticated");
+    assert_eq!(report.updater_size_bytes, Some(1234));
+    assert_eq!(report.source, "version_check");
+    assert!(report.detail.is_empty());
+
+    // The original sends the installed version and the identity of the device
+    // to the backend.
+    let requests = backend.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("\"currentVersion\":\"1.1.0\"")),
+        "the version check did not name the installed version: {requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn reports_the_device_that_has_to_sign_in_for_the_update() {
+    let backend = MockBackend::start(vec![(
+        "POST /version/checkVersion.php".to_owned(),
+        serde_json::json!({
+            "success": true,
+            "deviceKnown": false,
+            "latestVersion": "1.2.0",
+            "autoDownload": "https://api2.efbx.io/update/efbX_Updater_1.2.0.exe"
+        })
+        .to_string(),
+    )]);
+    let service = mock_session_service(backend.address);
+
+    // The original starts without the update when the backend does not know
+    // the device.
+    let report = openefb_server::check_update(&service, &test_session(), Some("1.1.0")).await;
+    assert!(!report.update_required);
+    assert!(report.requires_device_sign_in);
+    assert_eq!(report.device_known, Some(false));
+    assert_eq!(report.source, "device_sign_in_required");
+}
+
 /// Opens a response that the connector keeps open.
 fn open_stream(address: SocketAddr, path: &str, headers: &[(&str, &str)]) -> TcpStream {
     let mut stream = TcpStream::connect(address).expect("connect to OpenEFB server");

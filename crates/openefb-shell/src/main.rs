@@ -10,7 +10,7 @@ use tracing::{info, warn};
 use openefb_core::{SingleInstanceGuard, APP_NAME, APP_VERSION, SINGLE_INSTANCE_NAME};
 use openefb_server::{
     spawn_server, AccountSessionConfig, AccountSessionService, AppCatalogueEntry,
-    AuthenticatedSession, ServerConfig,
+    AuthenticatedSession, ServerConfig, UpdateReport,
 };
 
 #[cfg(windows)]
@@ -23,11 +23,18 @@ struct ShellView {
     #[cfg(windows)]
     webview_error: Option<String>,
     server_addr: String,
+    /// The report of the update check of the coordinator.
+    update: Option<UpdateReport>,
 }
 
 #[cfg(windows)]
 impl ShellView {
-    fn new(window: &mut Window, cx: &mut Context<Self>, server_addr: String) -> Self {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        server_addr: String,
+        update: Option<UpdateReport>,
+    ) -> Self {
         let weak_view = cx.weak_entity();
         let async_app = cx.to_async();
         let on_status: Rc<dyn Fn(webview::HostStatus)> = Rc::new(move |status| {
@@ -70,6 +77,7 @@ impl ShellView {
         Self {
             webview_error,
             server_addr,
+            update,
         }
     }
 }
@@ -102,6 +110,21 @@ impl Render for ShellView {
             content = content
                 .child(APP_NAME)
                 .child("Windows is required for the WebView2 host.");
+        }
+
+        // The original launcher installs the update before it starts the
+        // connector. The port reports the update instead, because the
+        // installer of efbX replaces the installed application of the vendor.
+        if let Some(update) = self.update.as_ref() {
+            if update.update_required {
+                content = content.child(format!(
+                    "An update of efbX is available: {} → {}.",
+                    update.installed_version,
+                    update.latest_version.clone().unwrap_or_default()
+                ));
+            } else if update.requires_device_sign_in {
+                content = content.child("Sign in to efbX to check for an update.");
+            }
         }
 
         content.child(format!("Local API: http://{}", self.server_addr))
@@ -155,9 +178,11 @@ struct RestoredSession {
     user_group: i64,
     /// The reason the session is not available.
     failure: Option<&'static str>,
+    /// The report of the update check of the coordinator.
+    update: Option<UpdateReport>,
 }
 
-fn restore_session() -> Option<RestoredSession> {
+fn restore_session(installed_version: Option<&str>) -> Option<RestoredSession> {
     let service = match AccountSessionService::new(AccountSessionConfig::default()) {
         Ok(service) => Arc::new(service),
         Err(error) => {
@@ -190,6 +215,7 @@ fn restore_session() -> Option<RestoredSession> {
                     catalogue: Vec::new(),
                     user_group,
                     failure: Some(error.failure_reason()),
+                    update: None,
                 });
             }
         };
@@ -202,6 +228,25 @@ fn restore_session() -> Option<RestoredSession> {
             }
         };
 
+        // The original launcher checks the version of the connector before it
+        // starts it and installs the update when the backend publishes a
+        // newer version. The port reports the update instead, because the
+        // installer of efbX replaces the installed application of the vendor.
+        let update = openefb_server::check_update(&service, &session, installed_version).await;
+        if update.update_required {
+            warn!(
+                installed = %update.installed_version,
+                latest = %update.latest_version.clone().unwrap_or_default(),
+                "An update of efbX is available"
+            );
+        } else {
+            info!(
+                source = update.source,
+                detail = %update.detail,
+                "The update check of efbX finished"
+            );
+        }
+
         let user_group = service.user_group();
         Some(RestoredSession {
             service,
@@ -209,6 +254,7 @@ fn restore_session() -> Option<RestoredSession> {
             catalogue,
             user_group,
             failure: None,
+            update: Some(update),
         })
     })
 }
@@ -271,7 +317,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         warn!(%error, "The SimConnect adapter could not be started");
     }
 
-    match restore_session() {
+    // The report of the update check of the coordinator. The original
+    // launcher installs the update before it starts the connector, so the
+    // port keeps the report and shows it in the window of the shell.
+    let mut update_report: Option<UpdateReport> = None;
+    match restore_session(installed_version.as_deref()) {
         Some(restored) => {
             // The frontend asks the connector to refresh the catalogue of the
             // installed applications.
@@ -289,11 +339,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 info!(failure, "The efbX account session is not available");
                 server.set_session_failure(failure);
             }
+            update_report = restored.update.clone();
         }
         None => {
             server.set_session_failure("sign_in_required");
         }
     }
+    let update_report = Rc::new(update_report);
 
     // The original connector loads the aircraft profiles when it starts.
     // The catalogue decides which route the fuel and the payload adapters
@@ -309,6 +361,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     application().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+        let update_report = Rc::clone(&update_report);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -320,10 +373,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             },
             move |window, cx| {
                 let server_addr = server_addr.clone();
+                let update_report = Rc::clone(&update_report);
                 cx.new(move |cx| {
                     #[cfg(windows)]
                     {
-                        ShellView::new(window, cx, (*server_addr).clone())
+                        ShellView::new(
+                            window,
+                            cx,
+                            (*server_addr).clone(),
+                            update_report.as_ref().clone(),
+                        )
                     }
 
                     #[cfg(not(windows))]
@@ -331,6 +390,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         let _ = window;
                         ShellView {
                             server_addr: (*server_addr).clone(),
+                            update: update_report.as_ref().clone(),
                         }
                     }
                 })

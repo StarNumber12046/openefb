@@ -66,6 +66,7 @@ mod sim_diagnostics;
 mod sim_probe;
 mod sim_state;
 mod static_files;
+mod updater;
 mod utc;
 mod verified_session;
 mod version_api;
@@ -90,6 +91,7 @@ pub use installed_version::installed_efbx_version;
 pub use oauth::OAuthConfig;
 pub use runways::{Runway, RunwayCache, RunwayDataset};
 pub use sim_state::{AccountStatus, Location, PayloadStation, SimState};
+pub use updater::{check_update, UpdateReport};
 pub use verified_session::VerifiedSession;
 
 pub const CONNECTOR_PORT: u16 = 35810;
@@ -1063,6 +1065,15 @@ async fn dispatch(
         "/efbx/apps/install/status" => installer::install_status(State(state), method).await,
         "/efbx/apps/install/bin" => {
             installer::install_bin(State(state), method, request.uri().query()).await
+        }
+        "/efbx/apps/install" => installer::install_app(State(state), method, request).await,
+        "/efbx/apps/uninstall" => installer::uninstall_app(State(state), method, request).await,
+        "/efbx/admin/installstream" => {
+            if method == Method::POST {
+                installer::install_stream_post(method, request).await
+            } else {
+                installer::install_stream_get(method, request.uri().query()).await
+            }
         }
         "/efbx/version" => version_api::version(State(state), method).await,
         "/efbx/simdata/getdata" => frontend_api::sim_data_get(State(state), method).await,

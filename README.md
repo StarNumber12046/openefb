@@ -74,6 +74,7 @@ and backend target are documented in the
 - [The import of the logbook of another application](docs/reverse-engineering/volanta-import.md)
 - [The manual routes](docs/reverse-engineering/manuals.md)
 - [The launcher, the Launchpad and the local installer routes](docs/reverse-engineering/launcher-and-installer.md)
+- [The update check and the installer coordination](docs/reverse-engineering/updater.md)
 - [The chart routes](docs/reverse-engineering/charts.md)
 - [The weather routes](docs/reverse-engineering/weather.md)
 - [The performance routes](docs/reverse-engineering/performance.md)

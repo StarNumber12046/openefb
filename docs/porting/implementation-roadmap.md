@@ -71,19 +71,28 @@ are defined in the [backend specification](backend-spec.md).
   - [x] `GET /efbx/apps/install/status` reports the state of the installation.
   - [x] `GET /efbx/apps/install/bin` serves the archive of an installed
         application.
-  - [ ] `POST /efbx/apps/install` downloads and installs a package of the
-        repository.
-  - [ ] `POST /efbx/apps/uninstall` removes an application and writes its
-        record.
-  - [ ] The stream of the installation (`GET /efbx/admin/installstream`).
+  - [x] `POST /efbx/apps/install` validates the request and starts the
+        installation in the background.
+  - [ ] `POST /efbx/apps/install` downloads the package of the repository. It
+        waits for the replacement of the origin.
+  - [x] `POST /efbx/apps/uninstall` removes the folder of the application
+        locally and drops its archive.
+  - [ ] `POST /efbx/apps/uninstall` writes the record of the removal. It waits
+        for the replacement of the origin.
+  - [x] `GET /efbx/admin/installstream` and `POST /efbx/admin/installstream`
+        validate the request.
+  - [ ] The stream of the installation is read from and written to the origin.
+        It waits for the replacement of the origin.
 - [ ] Launcher and update coordinator behavior.
   - [x] `POST /efbx/launcher` starts the simulator that the request names.
   - [x] `GET /efbx/admin/msfslauncher` reports the simulator of the settings
         or of the detection.
   - [x] The Launchpad scans, stores and starts the companion applications of
         the pilot.
-  - [ ] The coordinator checks the version of the connector and reports the
+  - [x] The coordinator checks the version of the connector and reports the
         update.
+  - [ ] The coordinator downloads the installer of the update, verifies it and
+        installs it. It waits for the packaging of the launcher.
 - [x] vPilot bridge compatibility.
 
 ## Phase 6 — feature parity

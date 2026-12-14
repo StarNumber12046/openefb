@@ -203,6 +203,17 @@ impl AppArchiveStore {
             .unwrap_or(false)
     }
 
+    /// Forgets the archive of an application.
+    ///
+    /// The original drops the cached archive of an application when the
+    /// application is installed or removed.
+    pub(crate) fn invalidate(&self, app_name: &str) {
+        let cache_key = app_name.to_ascii_lowercase();
+        if let Ok(mut caches) = self.caches.lock() {
+            caches.remove(&cache_key);
+        }
+    }
+
     pub(crate) async fn lookup(
         &self,
         app_name: &str,
