@@ -229,6 +229,23 @@ pub struct Telemetry {
     ///
     /// The order of the tanks is the order of `FUEL_TANK_SAMPLE_ORDER`.
     pub fuel_tank_levels_kg: [f64; 11],
+    /// The direction of the ambient wind in degrees.
+    ///
+    /// The original folds the direction of the wind into the range of zero
+    /// to 360 degrees and drops the value when the simulator does not report
+    /// a finite direction.
+    pub ambient_wind_direction_deg_true: Option<f64>,
+    /// The speed of the ambient wind in knots.
+    ///
+    /// The original drops the value when the simulator does not report a
+    /// finite speed or reports a negative one.
+    pub ambient_wind_speed_kt: Option<f64>,
+    /// The latitude of the last touchdown in degrees.
+    pub touchdown_latitude_deg: Option<f64>,
+    /// The longitude of the last touchdown in degrees.
+    pub touchdown_longitude_deg: Option<f64>,
+    /// The normal speed of the last touchdown in feet per second.
+    pub touchdown_normal_velocity_fps: Option<f64>,
 }
 
 impl Default for Telemetry {
@@ -276,6 +293,11 @@ impl Default for Telemetry {
             engines_running: [false; ENGINE_COUNT],
             fuel_tank_capacities_kg: [0.0; 11],
             fuel_tank_levels_kg: [0.0; 11],
+            ambient_wind_direction_deg_true: None,
+            ambient_wind_speed_kt: None,
+            touchdown_latitude_deg: None,
+            touchdown_longitude_deg: None,
+            touchdown_normal_velocity_fps: None,
         }
     }
 }
@@ -392,6 +414,35 @@ pub fn map_sample(sample: &AircraftStatusSample, connected: bool) -> Telemetry {
         engines_running,
         fuel_tank_capacities_kg: [0.0; 11],
         fuel_tank_levels_kg: [0.0; 11],
+        // The original folds the direction of the wind into the range of
+        // zero to 360 degrees and drops the values that the simulator does
+        // not report.
+        ambient_wind_direction_deg_true: if sample.ambient_wind_direction.is_finite() {
+            let direction = sample.ambient_wind_direction % 360.0;
+            Some(if direction < 0.0 {
+                direction + 360.0
+            } else {
+                direction
+            })
+        } else {
+            None
+        },
+        ambient_wind_speed_kt: if sample.ambient_wind_velocity.is_finite()
+            && sample.ambient_wind_velocity >= 0.0
+        {
+            Some(sample.ambient_wind_velocity)
+        } else {
+            None
+        },
+        // The simulator reports the position of the last touchdown in
+        // radians.
+        touchdown_latitude_deg: radians_to_degrees_if_valid(sample.touchdown_latitude, false),
+        touchdown_longitude_deg: radians_to_degrees_if_valid(sample.touchdown_longitude, false),
+        touchdown_normal_velocity_fps: if sample.touchdown_normal_velocity.is_finite() {
+            Some(sample.touchdown_normal_velocity)
+        } else {
+            None
+        },
     }
 }
 

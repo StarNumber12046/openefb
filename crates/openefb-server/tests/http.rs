@@ -5307,3 +5307,358 @@ fn refuses_the_invalid_requests_of_the_repair() {
     let _ = fs::remove_dir_all(&app_data);
     server.shutdown();
 }
+
+/// The state of the simulator at a given moment of a flight.
+struct FlightMoment {
+    utc: SystemTime,
+    latitude: f64,
+    longitude: f64,
+    altitude_ft: f64,
+    ground_speed_kt: f64,
+    on_ground: bool,
+    vertical_speed_fps: f64,
+    engines_running: Vec<bool>,
+}
+
+impl FlightMoment {
+    /// The state that the server publishes.
+    fn state(&self) -> SimState {
+        SimState {
+            connected: true,
+            running: true,
+            updated_at: Some(self.utc),
+            title: Some("A320".to_owned()),
+            location: Location {
+                latitude: self.latitude,
+                longitude: self.longitude,
+                altitude_amsl: self.altitude_ft,
+                ground_speed: self.ground_speed_kt,
+                vertical_speed: self.vertical_speed_fps,
+                on_ground: self.on_ground,
+                engines_running: self.engines_running.clone(),
+                ..Location::default()
+            },
+            ..SimState::default()
+        }
+    }
+}
+
+/// Escapes the value of a query parameter.
+fn encode_query_value(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(*byte as char);
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+#[test]
+fn serves_the_current_flight_of_the_pilot() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original answers an empty object when it follows no flight.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(response.body, br#"{}"#);
+
+    // The tracker follows the first snapshot of the simulator.
+    let now = SystemTime::now();
+    server.publish_sim_state(
+        FlightMoment {
+            utc: now,
+            latitude: 51.47,
+            longitude: -0.4543,
+            altitude_ft: 0.0,
+            ground_speed_kt: 0.0,
+            on_ground: true,
+            vertical_speed_fps: 0.0,
+            engines_running: vec![false],
+        }
+        .state(),
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid flight JSON");
+    assert_eq!(body["AircraftTitle"], serde_json::json!("A320"));
+    assert_eq!(body["Status"], serde_json::json!("tracking"));
+    assert_eq!(body["flightPhase"], serde_json::json!("parked"));
+    assert_eq!(body["activelyTracking"], serde_json::json!(true));
+    assert_eq!(body["landings"], serde_json::json!(0));
+    assert_eq!(body["MaxEnginesRun"], serde_json::json!(0));
+    assert_eq!(body["ConnectionDropped"], serde_json::json!(false));
+    let identifier = body["Id"].as_str().expect("the identifier of the flight");
+    assert!(
+        identifier.ends_with("_a320"),
+        "the identifier: {identifier}"
+    );
+    assert_eq!(identifier.len(), "20240504_120000_a320".len());
+    let samples = body["Samples"]
+        .as_array()
+        .expect("the samples of the flight");
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0]["OnGround"], serde_json::json!(true));
+    assert_eq!(samples[0]["AltFt"], serde_json::json!(0.0));
+    assert_eq!(samples[0]["Lat"], serde_json::json!(51.47));
+    assert_eq!(samples[0]["Lon"], serde_json::json!(-0.4543));
+
+    // The query `includeSamples=false` leaves the samples of the route out.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current?includeSamples=false",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid flight JSON");
+    assert!(body.get("Samples").is_none());
+    assert_eq!(body["Id"], serde_json::json!(identifier));
+    assert_eq!(body["activelyTracking"], serde_json::json!(true));
+
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_live_track_of_the_pilot() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original answers an empty track when it follows no flight.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current/track",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("cache-control"),
+        Some("no-cache, must-revalidate")
+    );
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid track JSON");
+    assert_eq!(body["active"], serde_json::json!(false));
+    assert_eq!(body["revision"], serde_json::json!("none"));
+    assert_eq!(body["points"], serde_json::json!([]));
+
+    let now = SystemTime::now();
+    server.publish_sim_state(
+        FlightMoment {
+            utc: now,
+            latitude: 51.47,
+            longitude: -0.4543,
+            altitude_ft: 0.0,
+            ground_speed_kt: 0.0,
+            on_ground: true,
+            vertical_speed_fps: 0.0,
+            engines_running: vec![true],
+        }
+        .state(),
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current/track",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("cache-control"),
+        Some("no-cache, must-revalidate")
+    );
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid track JSON");
+    assert_eq!(body["active"], serde_json::json!(true));
+    assert_eq!(body["status"], serde_json::json!("tracking"));
+    assert_eq!(body["flightPhase"], serde_json::json!("parked"));
+    let points = body["points"].as_array().expect("the points of the track");
+    assert_eq!(points.len(), 1);
+    let point = points[0].as_array().expect("a point of the track");
+    assert_eq!(point.len(), 5);
+    assert_eq!(point[0], serde_json::json!(51.47));
+    assert_eq!(point[1], serde_json::json!(-0.4543));
+    assert_eq!(point[2], serde_json::json!(0.0));
+    assert_eq!(point[3], serde_json::json!(true));
+    assert!(point[4]
+        .as_str()
+        .expect("the moment of the point")
+        .ends_with('Z'));
+
+    // The original names the revision of the track with its digest.
+    let revision = body["revision"]
+        .as_str()
+        .expect("the revision of the track");
+    let etag = response.header("etag").expect("the tag of the track");
+    assert_eq!(
+        etag,
+        format!("\"{}\"", sha256_hex_uppercase(revision.as_bytes()))
+    );
+
+    // The original answers with 304 when the frontend holds the revision.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current/track",
+        &[("X-EFBX-Access", &token), ("If-None-Match", etag)],
+    );
+    assert_eq!(response.status, 304);
+    assert!(response.body.is_empty());
+
+    server.shutdown();
+}
+
+#[test]
+fn answers_the_difference_of_the_live_track() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let now = SystemTime::now();
+    let start = now - Duration::from_secs(12);
+    server.publish_sim_state(
+        FlightMoment {
+            utc: start,
+            latitude: 51.47,
+            longitude: -0.4543,
+            altitude_ft: 0.0,
+            ground_speed_kt: 0.0,
+            on_ground: true,
+            vertical_speed_fps: 0.0,
+            engines_running: vec![true],
+        }
+        .state(),
+    );
+
+    let first = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current/track",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(first.status, 200);
+    let first_body: serde_json::Value =
+        serde_json::from_slice(&first.body).expect("valid track JSON");
+    let revision = first_body["revision"]
+        .as_str()
+        .expect("the revision of the track")
+        .to_owned();
+    let flight_id = first_body["flightId"]
+        .as_str()
+        .expect("the identifier of the flight")
+        .to_owned();
+
+    // The aircraft takes off and climbs.
+    server.publish_sim_state(
+        FlightMoment {
+            utc: start + Duration::from_secs(10),
+            latitude: 51.48,
+            longitude: -0.4543,
+            altitude_ft: 3_000.0,
+            ground_speed_kt: 250.0,
+            on_ground: false,
+            vertical_speed_fps: 0.0,
+            engines_running: vec![true],
+        }
+        .state(),
+    );
+    server.publish_sim_state(
+        FlightMoment {
+            utc: now,
+            latitude: 51.485,
+            longitude: -0.4543,
+            altitude_ft: 5_000.0,
+            ground_speed_kt: 280.0,
+            on_ground: false,
+            vertical_speed_fps: 5.0,
+            engines_running: vec![true],
+        }
+        .state(),
+    );
+
+    // The original answers the whole track when it does not know the
+    // revision that the frontend holds.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current/track?delta=1",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid track JSON");
+    assert_eq!(body["mode"], serde_json::json!("snapshot"));
+    assert_eq!(body["active"], serde_json::json!(true));
+    assert_eq!(body["flightId"], serde_json::json!(flight_id));
+    assert_eq!(body["status"], serde_json::json!("airborne"));
+    assert_eq!(body["flightPhase"], serde_json::json!("cruising"));
+    assert_eq!(body["totalPoints"], serde_json::json!(3));
+    assert_eq!(
+        body["points"]
+            .as_array()
+            .expect("the points of the track")
+            .len(),
+        3
+    );
+
+    // The original answers the difference of the points when the frontend
+    // holds the revision of the track.
+    let query = format!(
+        "/efbx/flights/current/track?delta=1&flightId={}&baseRevision={}",
+        encode_query_value(&flight_id),
+        encode_query_value(&revision)
+    );
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        &query,
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid track JSON");
+    assert_eq!(body["mode"], serde_json::json!("delta"));
+    assert_eq!(body["flightId"], serde_json::json!(flight_id));
+    assert_eq!(body["baseRevision"], serde_json::json!(revision));
+    assert_eq!(body["start"], serde_json::json!(1));
+    assert_eq!(body["deleteCount"], serde_json::json!(0));
+    assert_eq!(body["totalPoints"], serde_json::json!(3));
+    let points = body["points"]
+        .as_array()
+        .expect("the points of the difference");
+    assert_eq!(points.len(), 2);
+    assert_eq!(points[0][0], serde_json::json!(51.48));
+    assert_eq!(points[1][0], serde_json::json!(51.485));
+
+    server.shutdown();
+}

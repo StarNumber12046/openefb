@@ -216,6 +216,19 @@ pub struct SimState {
     pub ground_equipment_connections: Value,
     /// The GSX local-variable snapshot.
     pub gsx_lvars: Value,
+    /// The direction of the ambient wind in degrees.
+    ///
+    /// The original keeps the wind out of the payload of the simulator and
+    /// reads it only for the landing events of the flight.
+    pub ambient_wind_direction_deg_true: Option<f64>,
+    /// The speed of the ambient wind in knots.
+    pub ambient_wind_speed_kt: Option<f64>,
+    /// The latitude of the last touchdown in degrees.
+    pub touchdown_latitude_deg: Option<f64>,
+    /// The longitude of the last touchdown in degrees.
+    pub touchdown_longitude_deg: Option<f64>,
+    /// The normal speed of the last touchdown in feet per second.
+    pub touchdown_normal_velocity_fps: Option<f64>,
 }
 
 impl Default for SimState {
@@ -249,6 +262,11 @@ impl Default for SimState {
             pmdg_connections: Value::Null,
             ground_equipment_connections: Value::Null,
             gsx_lvars: Value::Null,
+            ambient_wind_direction_deg_true: None,
+            ambient_wind_speed_kt: None,
+            touchdown_latitude_deg: None,
+            touchdown_longitude_deg: None,
+            touchdown_normal_velocity_fps: None,
         }
     }
 }

@@ -1,0 +1,1859 @@
+//! The tracker of the flight of the pilot.
+//!
+//! The original connector follows the flight in the static `FlightTracker`.
+//! It watches the snapshots that the SimConnect session delivers, keeps the
+//! lifecycle of the flight, the samples of the route and the landings, and it
+//! answers the routes `/efbx/flights/current` and
+//! `/efbx/flights/current/track` from that state.
+//!
+//! The sources are the decompiled `FlightTracker.cs`, `TrackedFlight.cs`,
+//! `FlightSample.cs`, `FlightSnapshot.cs` and `CurrentFlightTrackResponse.cs`
+//! of `efbPro_Connector` under
+//! `tools/work/decompiled/efbX/efbPro_Connector/`.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
+
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::response::Response;
+use serde::Serialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use super::AppState;
+use crate::logbook::LandingEvent;
+use crate::sim_state::SimState;
+
+/// The largest number of points that the live track answers.
+const MAX_TRACK_POINTS: usize = 1200;
+
+/// The number of revisions of the live track that the tracker remembers.
+const TRACK_REVISION_HISTORY: usize = 8;
+
+/// The window in which the track of the flight stays the same.
+///
+/// The original keeps the answer of the track for three seconds when the
+/// flight did not change.
+const TRACK_CACHE_WINDOW: Duration = Duration::from_secs(3);
+
+/// The window in which the connector regards the flight as actively tracked.
+const ACTIVE_TRACKING_WINDOW: Duration = Duration::from_secs(15);
+
+/// The distance in nautical miles that the aircraft may cover on the ground
+/// before the original treats the jump as a teleport.
+const GROUND_TELEPORT_DISTANCE_NM: f64 = 3.0;
+
+/// The speed in knots above which a jump is impossible.
+const IMPOSSIBLE_SPEED_KT: f64 = 2000.0;
+
+/// The number of metres that the aircraft may move on the ground before the
+/// original rebases the position of the flight.
+const PREFLIGHT_REBASE_DISTANCE_M: f64 = 10.0;
+
+/// A sample of the route of the flight.
+///
+/// The original keeps the properties of the sample in `FlightSample.cs` with
+/// their PascalCase names.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct FlightSample {
+    /// The moment of the sample.
+    #[serde(rename = "Utc")]
+    pub utc: String,
+    /// The latitude in degrees.
+    #[serde(rename = "Lat")]
+    pub lat: f64,
+    /// The longitude in degrees.
+    #[serde(rename = "Lon")]
+    pub lon: f64,
+    /// The altitude in feet.
+    #[serde(rename = "AltFt")]
+    pub alt_ft: f64,
+    /// The ground speed in knots.
+    #[serde(rename = "GroundSpeedKt")]
+    pub ground_speed_kt: f64,
+    /// Whether the aircraft was on the ground.
+    #[serde(rename = "OnGround")]
+    pub on_ground: bool,
+    /// The vertical speed in feet per minute.
+    #[serde(rename = "VSFPM")]
+    pub vs_fpm: f64,
+}
+
+/// The flight that the connector follows.
+///
+/// The original keeps the properties of the flight in `TrackedFlight.cs`. The
+/// properties that carry another name in the JSON of the original keep that
+/// name here.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct TrackedFlight {
+    /// The identifier of the flight.
+    #[serde(rename = "Id")]
+    pub id: String,
+    /// The title of the aircraft.
+    #[serde(rename = "AircraftTitle")]
+    pub aircraft_title: Option<String>,
+    /// Whether the flight is a development taxi-in.
+    #[serde(rename = "DevelopmentTaxiIn")]
+    pub development_taxi_in: bool,
+    /// The moment of the start of the flight.
+    #[serde(rename = "StartedUtc")]
+    pub started_utc: String,
+    /// The moment of the end of the flight.
+    #[serde(rename = "CompletedUtc")]
+    pub completed_utc: Option<String>,
+    /// The moment of the push-back.
+    #[serde(rename = "OutUtc")]
+    pub out_utc: Option<String>,
+    /// The moment of the take-off.
+    #[serde(rename = "OffUtc")]
+    pub off_utc: Option<String>,
+    /// The moment of the landing.
+    #[serde(rename = "OnUtc")]
+    pub on_utc: Option<String>,
+    /// The moment of the arrival.
+    #[serde(rename = "InUtc")]
+    pub in_utc: Option<String>,
+    /// The position of the push-back.
+    #[serde(rename = "OutLatLon")]
+    pub out_lat_lon: Option<Vec<f64>>,
+    /// The position of the arrival.
+    #[serde(rename = "InLatLon")]
+    pub in_lat_lon: Option<Vec<f64>>,
+    /// The airport of the push-back.
+    #[serde(rename = "OutIcao")]
+    pub out_icao: Option<String>,
+    /// The airport of the arrival.
+    #[serde(rename = "InIcao")]
+    pub in_icao: Option<String>,
+    /// The expected departure.
+    #[serde(rename = "ExpectedDep")]
+    pub expected_dep: Option<String>,
+    /// The expected arrival.
+    #[serde(rename = "ExpectedArr")]
+    pub expected_arr: Option<String>,
+    /// The expected cost index.
+    #[serde(rename = "ExpectedCS")]
+    pub expected_cs: Option<String>,
+    /// The expected fuel on board.
+    #[serde(rename = "ExpectedFO")]
+    pub expected_fo: Option<String>,
+    /// The expected tail number.
+    #[serde(rename = "ExpectedTailNumber")]
+    pub expected_tail_number: Option<String>,
+    /// The flight number of the pilot.
+    #[serde(rename = "UserFlightNo")]
+    pub user_flight_no: Option<String>,
+    /// The tail number of the pilot.
+    #[serde(rename = "UserTailNumber")]
+    pub user_tail_number: Option<String>,
+    /// Whether the plan of the flight came from SimBrief.
+    #[serde(rename = "SimBriefFetched")]
+    pub sim_brief_fetched: bool,
+    /// Whether the connector found the aircraft in the air.
+    #[serde(rename = "StartedAirborne")]
+    pub started_airborne: bool,
+    /// The plan of the flight.
+    #[serde(rename = "navlog")]
+    pub navlog: Option<Value>,
+    /// The position of the origin of the plan.
+    #[serde(rename = "originLatLong")]
+    pub origin_lat_long: Option<Vec<f64>>,
+    /// The position of the destination of the plan.
+    #[serde(rename = "destinationLatLong")]
+    pub destination_lat_long: Option<Vec<f64>>,
+    /// The largest number of engines that ran at the same time.
+    #[serde(rename = "MaxEnginesRun")]
+    pub max_engines_run: i64,
+    /// The landings of the flight.
+    #[serde(rename = "landingEvents")]
+    pub landing_events: Vec<LandingEvent>,
+    /// The number of the landings of the flight.
+    ///
+    /// The original computes the value from the list of the landings.
+    #[serde(rename = "landings")]
+    pub landings: usize,
+    /// The status of the flight.
+    #[serde(rename = "Status")]
+    pub status: String,
+    /// The phase of the flight.
+    #[serde(rename = "flightPhase")]
+    pub flight_phase: String,
+    /// Whether the connector saw the aircraft jump.
+    #[serde(rename = "TeleportDetected")]
+    pub teleport_detected: bool,
+    /// The reason why the connector broke the flight.
+    #[serde(rename = "BreakReason")]
+    pub break_reason: Option<String>,
+    /// The samples of the route of the flight.
+    #[serde(rename = "Samples")]
+    pub samples: Vec<FlightSample>,
+    /// Whether the session of the simulator was lost.
+    #[serde(rename = "ConnectionDropped")]
+    pub connection_dropped: bool,
+    /// The moment of the loss of the session.
+    #[serde(rename = "ConnectionDroppedUtc")]
+    pub connection_dropped_utc: Option<String>,
+    /// Whether the offer of the route manual of the stand was claimed.
+    #[serde(rename = "GsxStandRouteManualOfferClaimed")]
+    pub gsx_stand_route_manual_offer_claimed: bool,
+}
+
+impl TrackedFlight {
+    /// Records a landing of the flight.
+    fn add_landing(&mut self, landing: LandingEvent) {
+        self.landing_events.push(landing);
+        self.landings = self.landing_events.len();
+    }
+}
+
+/// The live track of the flight.
+///
+/// The original keeps the properties of the track in
+/// `CurrentFlightTrackResponse.cs`.
+#[derive(Clone, Debug, Serialize)]
+struct TrackResponse {
+    /// Whether a flight is being followed.
+    active: bool,
+    /// The identifier of the flight.
+    #[serde(rename = "flightId")]
+    flight_id: String,
+    /// The revision of the track.
+    revision: String,
+    /// The status of the flight.
+    status: String,
+    /// The phase of the flight.
+    #[serde(rename = "flightPhase")]
+    flight_phase: String,
+    /// The points of the route.
+    points: Vec<Value>,
+}
+
+impl Default for TrackResponse {
+    fn default() -> Self {
+        Self {
+            active: false,
+            flight_id: String::new(),
+            revision: "none".to_owned(),
+            status: String::new(),
+            flight_phase: String::new(),
+            points: Vec::new(),
+        }
+    }
+}
+
+/// A snapshot of the simulator that the tracker observes.
+///
+/// The original builds the snapshot in the handler of the data of the
+/// SimConnect session and hands it to `FlightTracker.ProcessSnapshot`.
+#[derive(Clone, Debug)]
+struct Snapshot {
+    utc: SystemTime,
+    title: String,
+    latitude: f64,
+    longitude: f64,
+    altitude_ft: f64,
+    ground_speed_kt: f64,
+    on_ground: bool,
+    landing_rate_fpm: f64,
+    vs_fpm: f64,
+    engines_running: Vec<bool>,
+    track_true_deg: Option<f64>,
+    wind_direction_deg_true: Option<f64>,
+    wind_speed_kt: Option<f64>,
+    visibility_m: Option<f64>,
+    touchdown_latitude: Option<f64>,
+    touchdown_longitude: Option<f64>,
+    touchdown_normal_velocity_fps: Option<f64>,
+    simulation_rate: f64,
+}
+
+impl Snapshot {
+    /// Builds the snapshot of the state that the simulator published.
+    fn from_state(state: &SimState) -> Self {
+        let location = &state.location;
+        Self {
+            utc: state.updated_at.unwrap_or_else(SystemTime::now),
+            title: state.title.clone().unwrap_or_default(),
+            latitude: location.latitude,
+            longitude: location.longitude,
+            altitude_ft: location.altitude_amsl,
+            ground_speed_kt: location.ground_speed,
+            on_ground: location.on_ground,
+            // The original reads the vertical speed in feet per second and
+            // writes it in feet per minute.
+            landing_rate_fpm: location.landing_rate * 60.0,
+            vs_fpm: location.vertical_speed * 60.0,
+            engines_running: location.engines_running.clone(),
+            track_true_deg: Some(location.track_true),
+            wind_direction_deg_true: state.ambient_wind_direction_deg_true,
+            wind_speed_kt: state.ambient_wind_speed_kt,
+            visibility_m: location.visibility_m,
+            touchdown_latitude: state.touchdown_latitude_deg,
+            touchdown_longitude: state.touchdown_longitude_deg,
+            touchdown_normal_velocity_fps: state.touchdown_normal_velocity_fps,
+            simulation_rate: location.simulation_rate,
+        }
+    }
+
+    /// Whether the aircraft may be in the air.
+    fn is_plausible_airborne(&self) -> bool {
+        !self.on_ground
+            && (-1000.0..=60000.0).contains(&self.altitude_ft)
+            && self.ground_speed_kt >= 30.0
+    }
+}
+
+/// A landing that the connector still corrects.
+#[derive(Clone, Debug)]
+struct PendingTouchdown {
+    /// The index of the landing in the list of the landings.
+    landing: usize,
+    /// The snapshot before the contact.
+    before_contact: Snapshot,
+    /// The snapshot of the contact.
+    contact: Snapshot,
+    /// The snapshot that carried the position of the touchdown.
+    position_sample: Option<Snapshot>,
+}
+
+/// The state of the tracker.
+#[derive(Default)]
+struct TrackerState {
+    /// The flight that the connector follows.
+    current: Option<TrackedFlight>,
+    /// The snapshot before the one that the tracker observes.
+    previous: Option<Snapshot>,
+    /// The landing that the connector still corrects.
+    pending_touchdown: Option<PendingTouchdown>,
+    /// The moment since which the aircraft was slower than two knots.
+    below_out_speed_since: Option<SystemTime>,
+    /// The moment since which the aircraft was slower than one knot.
+    below_in_speed_since: Option<SystemTime>,
+    /// The moment since which the aircraft may be in the air.
+    off_candidate_since: Option<SystemTime>,
+    /// The moment since which the aircraft is on the ground after the flight.
+    on_candidate_since: Option<SystemTime>,
+    /// The moment since which the aircraft stands still with the engines off.
+    stationary_since: Option<SystemTime>,
+    /// The moment of the last sample of the route.
+    last_sample_written: Option<SystemTime>,
+    /// Whether the session of the simulator is established.
+    connected: bool,
+    /// The moment of the start of the tracker.
+    initialized_at: Option<SystemTime>,
+    /// The moment of the loss of the session of the simulator.
+    connection_dropped_at: Option<SystemTime>,
+    /// The answer of the live track that the tracker keeps.
+    live_track_cache: Option<TrackResponse>,
+    /// The revision of the answer of the live track.
+    live_track_revision: String,
+    /// The revisions of the live track that the tracker remembers.
+    live_track_revisions: Vec<TrackResponse>,
+    /// The moment when the answer of the live track was built.
+    live_track_built_at: Option<Instant>,
+}
+
+/// The tracker of the flight of the pilot.
+///
+/// The original keeps the tracker in a static class, so the port keeps it in
+/// the state of the server and shares it with the thread of the simulator.
+pub(crate) struct FlightTracker {
+    state: Mutex<TrackerState>,
+}
+
+impl Default for FlightTracker {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(TrackerState {
+                initialized_at: Some(SystemTime::now()),
+                ..TrackerState::default()
+            }),
+        }
+    }
+}
+
+impl FlightTracker {
+    /// Observes a snapshot of the simulator.
+    ///
+    /// The original hands every snapshot of the SimConnect session to
+    /// `FlightTracker.ProcessSnapshot`.
+    pub(crate) fn observe(&self, state: &SimState) {
+        let snapshot = Snapshot::from_state(state);
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.process(&snapshot);
+    }
+
+    /// Records that the session of the simulator was lost.
+    ///
+    /// The original breaks the flight when the SimConnect session ends.
+    pub(crate) fn connection_dropped(&self, utc: SystemTime) {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.connected = false;
+        guard.break_because_disconnected(utc);
+    }
+
+    /// The flight that the connector follows.
+    ///
+    /// The answer carries the state of the tracker in the field
+    /// `activelyTracking`, like the original does.
+    pub(crate) fn current_flight(&self, include_samples: bool) -> Value {
+        let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(current) = guard.current.as_ref() else {
+            // The original answers an empty object when it follows no
+            // flight. The state of the tracker is not part of it.
+            return json!({});
+        };
+        let mut value = serde_json::to_value(current).unwrap_or_else(|_| json!({}));
+        if !include_samples {
+            if let Some(map) = value.as_object_mut() {
+                map.remove("Samples");
+            }
+        }
+        if let Some(map) = value.as_object_mut() {
+            map.insert(
+                "activelyTracking".to_owned(),
+                json!(guard.is_actively_tracking()),
+            );
+        }
+        value
+    }
+
+    /// The live track of the flight.
+    fn track(&self) -> TrackResponse {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.track()
+    }
+
+    /// The update of the live track of the flight.
+    ///
+    /// The original answers the whole track when it does not know the
+    /// revision that the frontend holds, and the difference of the points
+    /// otherwise.
+    pub(crate) fn track_update(
+        &self,
+        flight_id: Option<&str>,
+        base_revision: Option<&str>,
+    ) -> Value {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let current = guard.track();
+        let previous = match (current.active, flight_id, base_revision) {
+            (true, Some(flight_id), Some(base_revision)) if !base_revision.is_empty() => guard
+                .live_track_revisions
+                .iter()
+                .find(|response| {
+                    response.flight_id == flight_id && response.revision == base_revision
+                })
+                .cloned(),
+            _ => None,
+        };
+
+        let Some(previous) = previous else {
+            return json!({
+                "mode": "snapshot",
+                "active": current.active,
+                "flightId": current.flight_id,
+                "revision": current.revision,
+                "status": current.status,
+                "flightPhase": current.flight_phase,
+                "totalPoints": current.points.len(),
+                "points": current.points,
+            });
+        };
+
+        if previous.revision == current.revision {
+            return json!({
+                "mode": "delta",
+                "active": current.active,
+                "flightId": current.flight_id,
+                "revision": current.revision,
+                "status": current.status,
+                "flightPhase": current.flight_phase,
+                "baseRevision": previous.revision,
+                "start": current.points.len(),
+                "deleteCount": 0,
+                "totalPoints": current.points.len(),
+                "points": [],
+            });
+        }
+
+        // The original keeps the points that both tracks share at the front
+        // and at the back and sends the points in between.
+        let mut prefix = 0;
+        while prefix < previous.points.len()
+            && prefix < current.points.len()
+            && previous.points[prefix] == current.points[prefix]
+        {
+            prefix += 1;
+        }
+        let mut suffix = 0;
+        while suffix < previous.points.len() - prefix
+            && suffix < current.points.len() - prefix
+            && previous.points[previous.points.len() - 1 - suffix]
+                == current.points[current.points.len() - 1 - suffix]
+        {
+            suffix += 1;
+        }
+        let insert_count = current.points.len() - prefix - suffix;
+        let points = current.points[prefix..prefix + insert_count].to_vec();
+        json!({
+            "mode": "delta",
+            "active": current.active,
+            "flightId": current.flight_id,
+            "revision": current.revision,
+            "status": current.status,
+            "flightPhase": current.flight_phase,
+            "baseRevision": previous.revision,
+            "start": prefix,
+            "deleteCount": previous.points.len() - prefix - suffix,
+            "totalPoints": current.points.len(),
+            "points": points,
+        })
+    }
+}
+
+impl TrackerState {
+    /// Follows the snapshot of the simulator.
+    fn process(&mut self, snapshot: &Snapshot) {
+        self.connected = true;
+
+        // The original keeps the flight when the session of the simulator
+        // comes back.
+        if let Some(current) = self.current.as_mut() {
+            if current.connection_dropped {
+                self.previous = None;
+                self.pending_touchdown = None;
+                self.connection_dropped_at = None;
+                current.connection_dropped = false;
+                current.connection_dropped_utc = None;
+                if current.status.eq_ignore_ascii_case("connection_lost") {
+                    current.status = if current.off_utc.is_some() && current.on_utc.is_none() {
+                        "airborne".to_owned()
+                    } else if current.on_utc.is_some() && current.in_utc.is_none() {
+                        "landed".to_owned()
+                    } else if current.in_utc.is_some() {
+                        "parked".to_owned()
+                    } else {
+                        "tracking".to_owned()
+                    };
+                }
+            }
+        }
+
+        if self.current.is_none() {
+            self.start_new_flight(snapshot);
+        } else if self.has_aircraft_changed(snapshot) {
+            self.break_current_flight(snapshot, "AIRCRAFT_CHANGE");
+            self.start_new_flight(snapshot);
+        } else {
+            if self.should_rebase_preflight_position(snapshot) {
+                self.rebase_preflight_position(snapshot);
+                self.previous = Some(snapshot.clone());
+                return;
+            }
+            if self.should_start_new_flight_because_teleport(snapshot) {
+                self.break_current_flight(snapshot, "TELEPORT");
+                self.start_new_flight(snapshot);
+            }
+        }
+
+        if let Some(current) = self.current.as_mut() {
+            let running = snapshot
+                .engines_running
+                .iter()
+                .filter(|running| **running)
+                .count() as i64;
+            if running > current.max_engines_run {
+                current.max_engines_run = running;
+            }
+        }
+
+        self.update_flight_lifecycle(snapshot);
+        self.update_flight_phase(snapshot);
+        self.maybe_add_sample(snapshot);
+        self.previous = Some(snapshot.clone());
+    }
+
+    /// Starts the flight of the snapshot.
+    fn start_new_flight(&mut self, snapshot: &Snapshot) {
+        self.pending_touchdown = None;
+        self.previous = Some(snapshot.clone());
+        self.below_out_speed_since = None;
+        self.below_in_speed_since = None;
+        self.off_candidate_since = None;
+        self.on_candidate_since = None;
+        self.stationary_since = None;
+        let started_airborne = snapshot.is_plausible_airborne();
+        let title = if snapshot.title.trim().is_empty() {
+            "unknown-aircraft".to_owned()
+        } else {
+            snapshot.title.clone()
+        };
+        let id = format!("{}_{}", compact_utc(snapshot.utc), sanitize_id_part(&title));
+        let mut flight = TrackedFlight {
+            id,
+            aircraft_title: Some(snapshot.title.clone()),
+            development_taxi_in: false,
+            started_utc: format_utc(snapshot.utc),
+            completed_utc: None,
+            out_utc: None,
+            off_utc: None,
+            on_utc: None,
+            in_utc: None,
+            out_lat_lon: None,
+            in_lat_lon: None,
+            out_icao: None,
+            in_icao: None,
+            expected_dep: None,
+            expected_arr: None,
+            expected_cs: None,
+            expected_fo: None,
+            expected_tail_number: None,
+            user_flight_no: None,
+            user_tail_number: None,
+            sim_brief_fetched: false,
+            started_airborne,
+            navlog: None,
+            origin_lat_long: None,
+            destination_lat_long: None,
+            max_engines_run: 0,
+            landing_events: Vec::new(),
+            landings: 0,
+            status: if started_airborne {
+                "airborne".to_owned()
+            } else {
+                "tracking".to_owned()
+            },
+            flight_phase: if started_airborne {
+                airborne_phase(snapshot.vs_fpm).to_owned()
+            } else {
+                "parked".to_owned()
+            },
+            teleport_detected: false,
+            break_reason: None,
+            samples: Vec::new(),
+            connection_dropped: false,
+            connection_dropped_utc: None,
+            gsx_stand_route_manual_offer_claimed: false,
+        };
+        if started_airborne {
+            let airborne_start = format_utc(snapshot.utc);
+            flight.out_utc = Some(airborne_start.clone());
+            flight.off_utc = Some(airborne_start);
+            flight.out_lat_lon = None;
+            flight.out_icao = None;
+            flight.status = "airborne".to_owned();
+            self.off_candidate_since = None;
+        }
+        self.last_sample_written = None;
+        self.current = Some(flight);
+        self.add_sample(snapshot);
+    }
+
+    /// Ends the flight of the pilot.
+    ///
+    /// The original keeps the flight when it did not really start and breaks
+    /// it otherwise.
+    fn break_current_flight(&mut self, snapshot: &Snapshot, reason: &str) {
+        if !self.has_real_flight_started() {
+            // The original drops the flight of the preflight.
+            self.current = None;
+            return;
+        }
+        if let Some(current) = self.current.as_mut() {
+            current.teleport_detected = true;
+            current.break_reason = Some(reason.to_owned());
+            current.status = "completed".to_owned();
+            current.completed_utc = Some(format_utc(snapshot.utc));
+        }
+    }
+
+    /// Updates the lifecycle of the flight.
+    fn update_flight_lifecycle(&mut self, snapshot: &Snapshot) {
+        self.update_out_time(snapshot);
+        self.update_off_time(snapshot);
+        self.observe_touchdown(snapshot);
+        self.update_on_time(snapshot);
+        self.update_in_time(snapshot);
+        self.update_completion(snapshot);
+    }
+
+    /// Records the push-back of the flight.
+    ///
+    /// The original records the push-back when the aircraft drives on the
+    /// ground for five seconds.
+    fn update_out_time(&mut self, snapshot: &Snapshot) {
+        let Some(mut current) = self.current.take() else {
+            return;
+        };
+        if current.out_utc.is_none() && snapshot.on_ground {
+            if snapshot.ground_speed_kt > 2.0 {
+                let since = *self.below_out_speed_since.get_or_insert(snapshot.utc);
+                if seconds_between(since, snapshot.utc) >= 5.0 {
+                    current.out_utc = Some(format_utc(snapshot.utc));
+                    current.out_lat_lon = Some(vec![snapshot.latitude, snapshot.longitude]);
+                    current.out_icao = None;
+                }
+            } else {
+                self.below_out_speed_since = None;
+            }
+        }
+        self.current = Some(current);
+    }
+
+    /// Records the take-off of the flight.
+    ///
+    /// The original records the take-off when the aircraft flies for two
+    /// seconds.
+    fn update_off_time(&mut self, snapshot: &Snapshot) {
+        let Some(mut current) = self.current.take() else {
+            return;
+        };
+        if current.off_utc.is_none() {
+            if snapshot.is_plausible_airborne() {
+                let since = *self.off_candidate_since.get_or_insert(snapshot.utc);
+                if seconds_between(since, snapshot.utc) >= 2.0 {
+                    if current.out_utc.is_none() {
+                        current.started_airborne = true;
+                        let airborne_start = format_utc(since);
+                        current.out_utc = Some(airborne_start.clone());
+                        current.off_utc = Some(airborne_start);
+                        current.out_lat_lon = None;
+                        current.out_icao = None;
+                    } else {
+                        current.off_utc = Some(format_utc(since));
+                    }
+                    current.status = "airborne".to_owned();
+                    self.off_candidate_since = None;
+                }
+            } else {
+                self.off_candidate_since = None;
+            }
+        }
+        self.current = Some(current);
+    }
+
+    /// Records the landing of the flight.
+    ///
+    /// The original records the landing when the aircraft stays on the
+    /// ground for three seconds.
+    fn update_on_time(&mut self, snapshot: &Snapshot) {
+        let Some(mut current) = self.current.take() else {
+            return;
+        };
+        if current.off_utc.is_some() && current.on_utc.is_none() {
+            if snapshot.on_ground {
+                let since = *self.on_candidate_since.get_or_insert(snapshot.utc);
+                if seconds_between(since, snapshot.utc) >= 3.0 {
+                    current.on_utc = Some(format_utc(since));
+                    current.status = "landed".to_owned();
+                    self.on_candidate_since = None;
+                }
+            } else {
+                self.on_candidate_since = None;
+            }
+        }
+        self.current = Some(current);
+    }
+
+    /// Records the arrival of the flight.
+    ///
+    /// The original records the arrival when the aircraft stands still for
+    /// twenty seconds and forgets it when the aircraft moves again.
+    fn update_in_time(&mut self, snapshot: &Snapshot) {
+        let Some(mut current) = self.current.take() else {
+            return;
+        };
+        if current.on_utc.is_some() && current.in_utc.is_none() && snapshot.on_ground {
+            if snapshot.ground_speed_kt < 1.0 {
+                let since = *self.below_in_speed_since.get_or_insert(snapshot.utc);
+                if seconds_between(since, snapshot.utc) >= 20.0 {
+                    current.in_utc = Some(format_utc(snapshot.utc));
+                    current.in_lat_lon = Some(vec![snapshot.latitude, snapshot.longitude]);
+                    current.in_icao = None;
+                    current.status = "parked".to_owned();
+                }
+            } else {
+                self.below_in_speed_since = None;
+            }
+        }
+
+        if current.in_utc.is_some()
+            && current.completed_utc.is_none()
+            && (!snapshot.on_ground || snapshot.ground_speed_kt >= 1.0)
+        {
+            current.in_utc = None;
+            current.in_lat_lon = None;
+            current.in_icao = None;
+            current.status = "landed".to_owned();
+            self.below_in_speed_since = None;
+            self.stationary_since = None;
+        }
+        self.current = Some(current);
+    }
+
+    /// Ends the flight of the pilot.
+    ///
+    /// The original ends the flight when the aircraft stands still with the
+    /// engines off.
+    fn update_completion(&mut self, snapshot: &Snapshot) {
+        let Some(mut current) = self.current.take() else {
+            return;
+        };
+        if current.in_utc.is_some() && current.completed_utc.is_none() {
+            let all_engines_off = !snapshot.engines_running.iter().any(|running| *running);
+            if snapshot.ground_speed_kt < 1.0 && snapshot.on_ground && all_engines_off {
+                let since = *self.stationary_since.get_or_insert(snapshot.utc);
+                if seconds_between(since, snapshot.utc) >= 1.0 {
+                    current.completed_utc = Some(format_utc(snapshot.utc));
+                    current.status = "completed".to_owned();
+                }
+            } else {
+                self.stationary_since = None;
+            }
+        }
+        self.current = Some(current);
+    }
+
+    /// Updates the phase of the flight.
+    fn update_flight_phase(&mut self, snapshot: &Snapshot) {
+        let Some(current) = self.current.as_mut() else {
+            return;
+        };
+        if current.out_utc.is_none() {
+            current.flight_phase = "parked".to_owned();
+            return;
+        }
+        if !snapshot.on_ground {
+            current.flight_phase = airborne_phase(snapshot.vs_fpm).to_owned();
+            return;
+        }
+        if current.off_utc.is_none() {
+            current.flight_phase = "taxiing_out".to_owned();
+            return;
+        }
+        let any_engine_running = snapshot.engines_running.iter().any(|running| *running);
+        let stopped = snapshot.ground_speed_kt < 1.0;
+        current.flight_phase = if stopped && !any_engine_running {
+            "parked".to_owned()
+        } else {
+            "taxiing_in".to_owned()
+        };
+    }
+
+    /// Records the landing of the aircraft.
+    fn observe_touchdown(&mut self, snapshot: &Snapshot) {
+        let Some(previous) = self.previous.clone() else {
+            return;
+        };
+
+        if let Some(pending) = self.pending_touchdown.clone() {
+            let within = snapshot.utc <= pending.contact.utc + Duration::from_secs(3);
+            if within && (snapshot.on_ground || !pending.contact.on_ground) {
+                self.apply_touchdown_telemetry(&pending, snapshot);
+                return;
+            }
+            self.pending_touchdown = None;
+        }
+
+        if !previous.on_ground && previous.ground_speed_kt > 30.0 {
+            let sim_touchdown = has_new_touchdown_position(snapshot, &previous, snapshot);
+            if sim_touchdown || snapshot.on_ground {
+                let landing = LandingEvent {
+                    utc: format_utc(previous.utc),
+                    rate_fpm: round_away(previous.landing_rate_fpm, 0),
+                    detection_method: Some(if sim_touchdown {
+                        "sim_touchdown_position".to_owned()
+                    } else {
+                        "air_to_ground".to_owned()
+                    }),
+                    rate_method: Some("last_airborne_vertical_speed".to_owned()),
+                    track_true_deg: snapshot.track_true_deg.or(previous.track_true_deg),
+                    wind_direction_deg_true: snapshot
+                        .wind_direction_deg_true
+                        .or(previous.wind_direction_deg_true),
+                    wind_speed_kt: snapshot.wind_speed_kt.or(previous.wind_speed_kt),
+                    visibility_m: previous.visibility_m,
+                    lat_lon: vec![previous.latitude, previous.longitude],
+                    ..LandingEvent::default()
+                };
+                let index = match self.current.as_mut() {
+                    Some(current) => {
+                        current.add_landing(landing);
+                        current.landing_events.len() - 1
+                    }
+                    None => return,
+                };
+                let pending = PendingTouchdown {
+                    landing: index,
+                    before_contact: previous,
+                    contact: snapshot.clone(),
+                    position_sample: None,
+                };
+                self.pending_touchdown = Some(pending.clone());
+                self.apply_touchdown_telemetry(&pending, snapshot);
+            }
+        }
+    }
+
+    /// Corrects the landing of the aircraft with the data of the simulator.
+    fn apply_touchdown_telemetry(&mut self, pending: &PendingTouchdown, snapshot: &Snapshot) {
+        let Some(current) = self.current.as_mut() else {
+            return;
+        };
+        let Some(landing) = current.landing_events.get_mut(pending.landing) else {
+            return;
+        };
+
+        if pending.position_sample.is_none()
+            && has_new_touchdown_position(snapshot, &pending.before_contact, &pending.contact)
+        {
+            let position = Snapshot {
+                touchdown_latitude: snapshot.touchdown_latitude,
+                touchdown_longitude: snapshot.touchdown_longitude,
+                ..snapshot.clone()
+            };
+            landing.lat_lon = vec![
+                position.touchdown_latitude.unwrap_or_default(),
+                position.touchdown_longitude.unwrap_or_default(),
+            ];
+            if let Some(pending) = self.pending_touchdown.as_mut() {
+                pending.position_sample = Some(position);
+            }
+        }
+
+        let Some(position) = self
+            .pending_touchdown
+            .as_ref()
+            .and_then(|pending| pending.position_sample.clone())
+        else {
+            return;
+        };
+
+        if !same_touchdown_position(snapshot, &position) {
+            self.pending_touchdown = None;
+            return;
+        }
+
+        let Some(landing) = self
+            .current
+            .as_mut()
+            .and_then(|current| current.landing_events.get_mut(pending.landing))
+        else {
+            return;
+        };
+        if landing.rate_method.as_deref() != Some("last_airborne_vertical_speed") {
+            return;
+        }
+        let Some(baseline) = pending.before_contact.touchdown_normal_velocity_fps else {
+            return;
+        };
+        let Some(velocity) = snapshot.touchdown_normal_velocity_fps else {
+            return;
+        };
+        if velocity.abs() > 0.0 && (velocity - baseline).abs() > 1e-6 {
+            landing.rate_fpm = round_away((0.0 - velocity.abs()) * 60.0, 0);
+            landing.rate_method = Some("sim_touchdown_normal_velocity".to_owned());
+        }
+    }
+
+    /// Records the landing of the aircraft when the session was lost.
+    fn break_because_disconnected(&mut self, utc: SystemTime) {
+        // The original ignores the loss of the session in the first ten
+        // seconds of the connector.
+        if self
+            .initialized_at
+            .is_some_and(|initialized| seconds_between(initialized, utc) < 10.0)
+        {
+            return;
+        }
+        let started = self.has_real_flight_started();
+        let Some(mut current) = self.current.take() else {
+            return;
+        };
+        if current.connection_dropped {
+            // The original ends the flight when the session of the simulator
+            // stays lost for a minute.
+            if self
+                .connection_dropped_at
+                .is_some_and(|dropped| seconds_between(dropped, utc) >= 60.0)
+            {
+                current.teleport_detected = true;
+                current.break_reason = Some("SIM_CONNECTION_LOST".to_owned());
+                current.status = "completed".to_owned();
+                current.completed_utc = Some(format_utc(utc));
+            }
+            self.current = Some(current);
+            return;
+        }
+        current.connection_dropped = true;
+        current.connection_dropped_utc = Some(format_utc(utc));
+        self.connection_dropped_at = Some(utc);
+        if started {
+            current.status = "connection_lost".to_owned();
+        }
+        self.current = Some(current);
+    }
+
+    /// Whether the connector regards the flight as actively tracked.
+    fn is_actively_tracking(&self) -> bool {
+        let (Some(current), Some(previous)) = (self.current.as_ref(), self.previous.as_ref())
+        else {
+            return false;
+        };
+        self.connected
+            && !current.connection_dropped
+            && seconds_between(previous.utc, SystemTime::now()).abs()
+                <= ACTIVE_TRACKING_WINDOW.as_secs_f64()
+    }
+
+    /// Whether the flight of the pilot really started.
+    fn has_real_flight_started(&self) -> bool {
+        let Some(current) = self.current.as_ref() else {
+            return false;
+        };
+        if current.out_utc.is_some() && current.off_utc.is_some() {
+            return true;
+        }
+        if current.off_utc.is_some() && current.started_airborne {
+            return true;
+        }
+        current.off_utc.is_some()
+            && current.out_utc.is_none()
+            && current
+                .samples
+                .first()
+                .is_some_and(|sample| !sample.on_ground)
+    }
+
+    /// Whether the simulator loaded another aircraft.
+    fn has_aircraft_changed(&self, snapshot: &Snapshot) -> bool {
+        let Some(current) = self.current.as_ref() else {
+            return false;
+        };
+        let current_title = current.aircraft_title.as_deref().unwrap_or("").trim();
+        let new_title = snapshot.title.trim();
+        if current_title.is_empty() || new_title.is_empty() {
+            return false;
+        }
+        !current_title.eq_ignore_ascii_case(new_title)
+    }
+
+    /// Whether the aircraft jumped.
+    fn should_start_new_flight_because_teleport(&self, snapshot: &Snapshot) -> bool {
+        let (Some(current), Some(previous)) = (self.current.as_ref(), self.previous.as_ref())
+        else {
+            return false;
+        };
+        let distance_nm = great_circle_distance_nm(
+            previous.latitude,
+            previous.longitude,
+            snapshot.latitude,
+            snapshot.longitude,
+        );
+        let seconds = seconds_between(previous.utc, snapshot.utc).max(1.0);
+        let implied_speed_kt = distance_nm / (seconds / 3600.0);
+        let multiplier = if snapshot.simulation_rate.is_finite() && snapshot.simulation_rate > 0.0 {
+            snapshot.simulation_rate.max(1.0)
+        } else {
+            1.0
+        };
+        let on_ground_jump =
+            previous.on_ground && snapshot.on_ground && distance_nm >= GROUND_TELEPORT_DISTANCE_NM;
+        let impossible_jump = implied_speed_kt >= IMPOSSIBLE_SPEED_KT * multiplier;
+        let _ = current;
+        on_ground_jump || impossible_jump
+    }
+
+    /// Whether the original rebases the position of the flight.
+    fn should_rebase_preflight_position(&self, snapshot: &Snapshot) -> bool {
+        let (Some(current), Some(previous)) = (self.current.as_ref(), self.previous.as_ref())
+        else {
+            return false;
+        };
+        if current.off_utc.is_some() {
+            return false;
+        }
+        if !previous.on_ground || !snapshot.on_ground {
+            return false;
+        }
+        if snapshot.engines_running.is_empty() || previous.engines_running.is_empty() {
+            return false;
+        }
+        if snapshot.engines_running.iter().any(|running| *running)
+            || previous.engines_running.iter().any(|running| *running)
+        {
+            return false;
+        }
+        great_circle_distance_metres(
+            previous.latitude,
+            previous.longitude,
+            snapshot.latitude,
+            snapshot.longitude,
+        ) > PREFLIGHT_REBASE_DISTANCE_M
+    }
+
+    /// Rebases the position of the flight.
+    ///
+    /// The original forgets the push-back and the samples of the flight when
+    /// the aircraft was towed before the take-off.
+    fn rebase_preflight_position(&mut self, snapshot: &Snapshot) {
+        let Some(current) = self.current.as_mut() else {
+            return;
+        };
+        current.out_utc = None;
+        current.out_lat_lon = None;
+        current.out_icao = None;
+        current.status = "tracking".to_owned();
+        current.flight_phase = "parked".to_owned();
+        current.started_airborne = false;
+        current.samples.clear();
+        self.below_out_speed_since = None;
+        self.below_in_speed_since = None;
+        self.off_candidate_since = None;
+        self.on_candidate_since = None;
+        self.stationary_since = None;
+        self.add_sample(snapshot);
+    }
+
+    /// Records a sample of the route of the flight.
+    fn maybe_add_sample(&mut self, snapshot: &Snapshot) {
+        let Some(current) = self.current.as_ref() else {
+            return;
+        };
+        if let Some(last) = self.last_sample_written {
+            if seconds_between(last, snapshot.utc) < 1.0 {
+                return;
+            }
+        }
+        let Some(last_sample) = current.samples.last() else {
+            self.add_sample(snapshot);
+            return;
+        };
+        let altitude = if snapshot.on_ground {
+            0.0
+        } else {
+            snapshot.altitude_ft
+        };
+        let horizontal_distance = great_circle_distance_metres(
+            last_sample.lat,
+            last_sample.lon,
+            snapshot.latitude,
+            snapshot.longitude,
+        );
+        let altitude_delta = (altitude - last_sample.alt_ft).abs();
+        if last_sample.on_ground != snapshot.on_ground
+            || horizontal_distance >= 2.0
+            || altitude_delta >= 10.0
+        {
+            self.add_sample(snapshot);
+        }
+    }
+
+    /// Adds a sample of the route of the flight.
+    fn add_sample(&mut self, snapshot: &Snapshot) {
+        let Some(current) = self.current.as_mut() else {
+            return;
+        };
+        current.samples.push(FlightSample {
+            utc: format_utc(snapshot.utc),
+            lat: snapshot.latitude,
+            lon: snapshot.longitude,
+            alt_ft: if snapshot.on_ground {
+                0.0
+            } else {
+                snapshot.altitude_ft
+            },
+            ground_speed_kt: snapshot.ground_speed_kt,
+            on_ground: snapshot.on_ground,
+            vs_fpm: snapshot.vs_fpm,
+        });
+        self.last_sample_written = Some(snapshot.utc);
+    }
+
+    /// The live track of the flight.
+    fn track(&mut self) -> TrackResponse {
+        let Some(current) = self.current.as_ref() else {
+            self.live_track_revisions.clear();
+            self.live_track_cache = None;
+            self.live_track_revision = String::new();
+            return TrackResponse::default();
+        };
+
+        let flight_id = current.id.clone();
+        let status = current.status.clone();
+        let flight_phase = current.flight_phase.clone();
+        let samples = current.samples.clone();
+        let revision = track_revision(&flight_id, &samples, &flight_phase, &status);
+
+        // The original keeps the answer of the track while the revision does
+        // not change and for three seconds after the flight changed.
+        if let Some(cached) = self.live_track_cache.as_ref() {
+            let unchanged = self.live_track_revision == revision;
+            let recent = cached.flight_id == flight_id
+                && cached.status == status
+                && cached.flight_phase == flight_phase
+                && self
+                    .live_track_built_at
+                    .is_some_and(|built| built.elapsed() < TRACK_CACHE_WINDOW);
+            if unchanged || recent {
+                return cached.clone();
+            }
+        }
+
+        let points = prepare_route_for_output(&samples, Some(MAX_TRACK_POINTS), true)
+            .into_iter()
+            .map(|sample| {
+                json!([
+                    sample.lat,
+                    sample.lon,
+                    sample.alt_ft,
+                    sample.on_ground,
+                    sample.utc
+                ])
+            })
+            .collect::<Vec<_>>();
+
+        let response = TrackResponse {
+            active: true,
+            flight_id,
+            revision,
+            status,
+            flight_phase,
+            points,
+        };
+        self.live_track_cache = Some(response.clone());
+        self.live_track_revision = response.revision.clone();
+        if let Some(last) = self.live_track_revisions.last() {
+            if last.flight_id != response.flight_id {
+                self.live_track_revisions.clear();
+            }
+        }
+        self.live_track_revisions.push(response.clone());
+        if self.live_track_revisions.len() > TRACK_REVISION_HISTORY {
+            self.live_track_revisions.remove(0);
+        }
+        self.live_track_built_at = Some(Instant::now());
+        response
+    }
+}
+
+/// The phase of a flight that is in the air.
+///
+/// The original names the phase after the vertical speed of the aircraft.
+fn airborne_phase(vs_fpm: f64) -> &'static str {
+    if vs_fpm > 500.0 {
+        "climbing"
+    } else if vs_fpm < -500.0 {
+        "descending"
+    } else {
+        "cruising"
+    }
+}
+
+/// The revision of the live track of the flight.
+///
+/// The original joins the identifier of the flight, the number of the
+/// samples, the first and the last moment, the position of the last sample
+/// and the phase and the status of the flight with a vertical bar.
+fn track_revision(
+    flight_id: &str,
+    samples: &[FlightSample],
+    flight_phase: &str,
+    status: &str,
+) -> String {
+    let first = samples
+        .first()
+        .map(|sample| sample.utc.as_str())
+        .unwrap_or("");
+    let last = samples.last();
+    [
+        flight_id.to_owned(),
+        samples.len().to_string(),
+        first.to_owned(),
+        last.map(|sample| sample.utc.clone()).unwrap_or_default(),
+        last.map(|sample| sample.lat.to_string())
+            .unwrap_or_default(),
+        last.map(|sample| sample.lon.to_string())
+            .unwrap_or_default(),
+        last.map(|sample| sample.alt_ft.to_string())
+            .unwrap_or_default(),
+        last.map(|sample| if sample.on_ground { "1" } else { "0" })
+            .unwrap_or("")
+            .to_owned(),
+        flight_phase.to_owned(),
+        status.to_owned(),
+    ]
+    .join("|")
+}
+
+/// The name of a part of the identifier of a flight.
+///
+/// The original keeps the letters and the digits of the title of the
+/// aircraft and replaces every other character with a hyphen.
+fn sanitize_id_part(value: &str) -> String {
+    if value.trim().is_empty() {
+        return "item".to_owned();
+    }
+    let mut result = String::new();
+    for character in value.to_lowercase().chars() {
+        if character.is_alphanumeric() {
+            result.push(character);
+        } else if matches!(character, ' ' | '-' | '_' | '.') {
+            result.push('-');
+        }
+    }
+    let result = result.trim_matches('-').to_owned();
+    if result.trim().is_empty() {
+        "item".to_owned()
+    } else {
+        result
+    }
+}
+
+/// The moment of the flight in the notation of the identifier.
+fn compact_utc(time: SystemTime) -> String {
+    let (year, month, day, hour, minute, second) = crate::utc::civil_from_seconds(
+        time.duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64,
+    );
+    format!("{year:04}{month:02}{day:02}_{hour:02}{minute:02}{second:02}")
+}
+
+/// The moment of the flight in the notation of the original.
+fn format_utc(time: SystemTime) -> String {
+    crate::utc::format_utc(Some(time)).unwrap_or_default()
+}
+
+/// The number of seconds between two moments.
+fn seconds_between(from: SystemTime, to: SystemTime) -> f64 {
+    match to.duration_since(from) {
+        Ok(duration) => duration.as_secs_f64(),
+        Err(error) => -error.duration().as_secs_f64(),
+    }
+}
+
+/// Rounds a value the way .NET rounds with `MidpointRounding.AwayFromZero`.
+fn round_away(value: f64, digits: u32) -> f64 {
+    let factor = 10_f64.powi(digits as i32);
+    (value * factor).round() / factor
+}
+
+/// The distance between two positions in nautical miles.
+fn great_circle_distance_nm(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let delta_lat = (lat2 - lat1).to_radians();
+    let delta_lon = (lon2 - lon1).to_radians();
+    let a = (delta_lat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (delta_lon / 2.0).sin().powi(2);
+    let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
+    3440.065 * c
+}
+
+/// The distance between two positions in metres.
+fn great_circle_distance_metres(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let delta_lat = (lat2 - lat1).to_radians();
+    let delta_lon = (lon2 - lon1).to_radians();
+    let a = (delta_lat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (delta_lon / 2.0).sin().powi(2);
+    let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
+    6_371_000.0 * c
+}
+
+/// Whether the simulator reported a new position of the touchdown.
+fn has_new_touchdown_position(sample: &Snapshot, before: &Snapshot, contact: &Snapshot) -> bool {
+    let (Some(latitude), Some(longitude)) = (sample.touchdown_latitude, sample.touchdown_longitude)
+    else {
+        return false;
+    };
+    if !is_valid_touchdown_coord(latitude, longitude) {
+        return false;
+    }
+    let (Some(_), Some(_)) = (before.touchdown_latitude, before.touchdown_longitude) else {
+        return false;
+    };
+    if same_touchdown_position(sample, before) {
+        return false;
+    }
+    if great_circle_distance_nm(latitude, longitude, contact.latitude, contact.longitude)
+        <= 75.0 / 926.0
+    {
+        return true;
+    }
+    great_circle_distance_nm(latitude, longitude, before.latitude, before.longitude) <= 75.0 / 926.0
+}
+
+/// Whether a position of the touchdown lies in the world.
+fn is_valid_touchdown_coord(latitude: f64, longitude: f64) -> bool {
+    if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
+        return false;
+    }
+    if latitude.abs() < 1e-6 {
+        return longitude.abs() >= 1e-6;
+    }
+    true
+}
+
+/// Whether two snapshots carry the same position of the touchdown.
+fn same_touchdown_position(first: &Snapshot, second: &Snapshot) -> bool {
+    let (Some(first_latitude), Some(second_latitude)) =
+        (first.touchdown_latitude, second.touchdown_latitude)
+    else {
+        return false;
+    };
+    if (first_latitude - second_latitude).abs() >= 1e-6 {
+        return false;
+    }
+    match (first.touchdown_longitude, second.touchdown_longitude) {
+        (Some(first), Some(second)) => (first - second).abs() < 1e-6,
+        _ => false,
+    }
+}
+
+/// The route of the flight in the points that the live track answers.
+///
+/// The original simplifies the route of the flight, keeps the ground
+/// transitions and rounds the positions to five decimals.
+fn prepare_route_for_output(
+    samples: &[FlightSample],
+    maximum_points: Option<usize>,
+    preserve_ground_transitions: bool,
+) -> Vec<FlightSample> {
+    let mut tolerance_multiplier = 1.0;
+    let mut simplified =
+        simplify_flight_samples(samples, tolerance_multiplier, preserve_ground_transitions);
+    while let Some(maximum) = maximum_points {
+        if simplified.len() <= maximum || tolerance_multiplier >= 1024.0 {
+            break;
+        }
+        tolerance_multiplier *= 1.6;
+        simplified =
+            simplify_flight_samples(samples, tolerance_multiplier, preserve_ground_transitions);
+    }
+
+    let mut route: Vec<FlightSample> = Vec::new();
+    let mut previous: Option<FlightSample> = None;
+    for sample in simplified {
+        let rounded_lat = round_away(sample.lat, 5);
+        let rounded_lon = round_away(sample.lon, 5);
+        let keep = match previous.as_ref() {
+            None => true,
+            Some(previous) => {
+                round_away(previous.lat, 5) != rounded_lat
+                    || round_away(previous.lon, 5) != rounded_lon
+                    || (preserve_ground_transitions && previous.on_ground != sample.on_ground)
+            }
+        };
+        if keep {
+            let rounded = FlightSample {
+                utc: sample.utc,
+                lat: rounded_lat,
+                lon: rounded_lon,
+                alt_ft: round_away(sample.alt_ft, 0),
+                ground_speed_kt: sample.ground_speed_kt,
+                on_ground: sample.on_ground,
+                vs_fpm: sample.vs_fpm,
+            };
+            previous = Some(rounded.clone());
+            route.push(rounded);
+        }
+    }
+    route
+}
+
+/// Simplifies the route of the flight.
+///
+/// The original removes the points that repeat and simplifies every part of
+/// the route that the aircraft flew on the ground or in the air.
+fn simplify_flight_samples(
+    samples: &[FlightSample],
+    tolerance_multiplier: f64,
+    preserve_ground_transitions: bool,
+) -> Vec<FlightSample> {
+    let cleaned = remove_consecutive_duplicate_route_points(samples, preserve_ground_transitions);
+    if cleaned.len() <= 2 {
+        return cleaned;
+    }
+
+    let mut result: Vec<FlightSample> = Vec::new();
+    let mut segment_start = 0;
+    for index in 1..=cleaned.len() {
+        if index != cleaned.len() && cleaned[index].on_ground == cleaned[segment_start].on_ground {
+            continue;
+        }
+        let range = &cleaned[segment_start..index];
+        let tolerance_nm = if range[0].on_ground {
+            0.0025 * tolerance_multiplier
+        } else {
+            0.005 * tolerance_multiplier
+        };
+        let mut simplified =
+            simplify_single_segment(range, tolerance_nm, 25.0 * tolerance_multiplier);
+        if let (Some(last), Some(first)) = (result.last(), simplified.first()) {
+            if round_away(last.lat, 5) == round_away(first.lat, 5)
+                && round_away(last.lon, 5) == round_away(first.lon, 5)
+                && round_away(last.alt_ft, 0) == round_away(first.alt_ft, 0)
+                && (!preserve_ground_transitions || last.on_ground == first.on_ground)
+            {
+                simplified.remove(0);
+            }
+        }
+        result.extend(simplified);
+        segment_start = index;
+    }
+    result
+}
+
+/// Removes the points of the route that repeat.
+fn remove_consecutive_duplicate_route_points(
+    samples: &[FlightSample],
+    preserve_ground_transitions: bool,
+) -> Vec<FlightSample> {
+    let mut result: Vec<FlightSample> = Vec::new();
+    for sample in samples {
+        let rounded_lat = round_away(sample.lat, 5);
+        let rounded_lon = round_away(sample.lon, 5);
+        let rounded_alt = round_away(sample.alt_ft, 0);
+        match result.last() {
+            None => result.push(FlightSample {
+                utc: sample.utc.clone(),
+                lat: rounded_lat,
+                lon: rounded_lon,
+                alt_ft: rounded_alt,
+                ground_speed_kt: sample.ground_speed_kt,
+                on_ground: sample.on_ground,
+                vs_fpm: sample.vs_fpm,
+            }),
+            Some(previous) => {
+                let same_position = round_away(previous.lat, 5) == rounded_lat
+                    && round_away(previous.lon, 5) == rounded_lon;
+                let same_altitude = round_away(previous.alt_ft, 0) == rounded_alt;
+                let same_ground_state = previous.on_ground == sample.on_ground;
+                if !same_position
+                    || !same_altitude
+                    || (preserve_ground_transitions && !same_ground_state)
+                {
+                    result.push(FlightSample {
+                        utc: sample.utc.clone(),
+                        lat: rounded_lat,
+                        lon: rounded_lon,
+                        alt_ft: rounded_alt,
+                        ground_speed_kt: sample.ground_speed_kt,
+                        on_ground: sample.on_ground,
+                        vs_fpm: sample.vs_fpm,
+                    });
+                }
+            }
+        }
+    }
+    result
+}
+
+/// Simplifies one part of the route of the flight.
+fn simplify_single_segment(
+    points: &[FlightSample],
+    horizontal_tolerance_nm: f64,
+    vertical_tolerance_ft: f64,
+) -> Vec<FlightSample> {
+    if points.len() <= 2 {
+        return points.to_vec();
+    }
+    let mut keep = vec![false; points.len()];
+    keep[0] = true;
+    keep[points.len() - 1] = true;
+    douglas_peucker_3d(
+        points,
+        0,
+        points.len() - 1,
+        &mut keep,
+        horizontal_tolerance_nm,
+        vertical_tolerance_ft,
+    );
+    points
+        .iter()
+        .zip(keep.iter())
+        .filter_map(|(point, keep)| if *keep { Some(point.clone()) } else { None })
+        .collect()
+}
+
+/// Keeps the points of the route that lie away from the line of the route.
+fn douglas_peucker_3d(
+    points: &[FlightSample],
+    start_index: usize,
+    end_index: usize,
+    keep: &mut [bool],
+    horizontal_tolerance_nm: f64,
+    vertical_tolerance_ft: f64,
+) {
+    if end_index <= start_index + 1 {
+        return;
+    }
+    let mut max_distance = -1.0;
+    let mut max_index = None;
+    for index in (start_index + 1)..end_index {
+        let distance = perpendicular_distance_3d_normalized(
+            &points[index],
+            &points[start_index],
+            &points[end_index],
+            horizontal_tolerance_nm,
+            vertical_tolerance_ft,
+        );
+        if distance > max_distance {
+            max_distance = distance;
+            max_index = Some(index);
+        }
+    }
+    if let Some(max_index) = max_index {
+        if max_distance > 1.0 {
+            keep[max_index] = true;
+            douglas_peucker_3d(
+                points,
+                start_index,
+                max_index,
+                keep,
+                horizontal_tolerance_nm,
+                vertical_tolerance_ft,
+            );
+            douglas_peucker_3d(
+                points,
+                max_index,
+                end_index,
+                keep,
+                horizontal_tolerance_nm,
+                vertical_tolerance_ft,
+            );
+        }
+    }
+}
+
+/// The distance of a point of the route from the line of the route.
+fn perpendicular_distance_3d_normalized(
+    point: &FlightSample,
+    start: &FlightSample,
+    end: &FlightSample,
+    horizontal_tolerance_nm: f64,
+    vertical_tolerance_ft: f64,
+) -> f64 {
+    let a = to_normalized_local_3d(start, start, horizontal_tolerance_nm, vertical_tolerance_ft);
+    let b = to_normalized_local_3d(end, start, horizontal_tolerance_nm, vertical_tolerance_ft);
+    let p = to_normalized_local_3d(point, start, horizontal_tolerance_nm, vertical_tolerance_ft);
+    let vx = b.0 - a.0;
+    let vy = b.1 - a.1;
+    let vz = b.2 - a.2;
+    let wx = p.0 - a.0;
+    let wy = p.1 - a.1;
+    let wz = p.2 - a.2;
+    let vv = vx * vx + vy * vy + vz * vz;
+    if vv <= 1e-12 {
+        let dx = p.0 - a.0;
+        let dy = p.1 - a.1;
+        let dz = p.2 - a.2;
+        return (dx * dx + dy * dy + dz * dz).sqrt();
+    }
+    let t = ((wx * vx + wy * vy + wz * vz) / vv).clamp(0.0, 1.0);
+    let projection_x = a.0 + t * vx;
+    let projection_y = a.1 + t * vy;
+    let projection_z = a.2 + t * vz;
+    let dx = p.0 - projection_x;
+    let dy = p.1 - projection_y;
+    let dz = p.2 - projection_z;
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// The position of a point of the route in the local space of the route.
+fn to_normalized_local_3d(
+    sample: &FlightSample,
+    origin: &FlightSample,
+    horizontal_tolerance_nm: f64,
+    vertical_tolerance_ft: f64,
+) -> (f64, f64, f64) {
+    let mean_lat = ((sample.lat + origin.lat) * 0.5).to_radians();
+    let x = (sample.lon - origin.lon) * 60.0 * mean_lat.cos() / horizontal_tolerance_nm;
+    let y = (sample.lat - origin.lat) * 60.0 / horizontal_tolerance_nm;
+    let z = (sample.alt_ft - origin.alt_ft) / vertical_tolerance_ft;
+    (x, y, z)
+}
+
+/// The response of `GET /efbx/flights/current`.
+///
+/// The original answers the flight that it follows and the state of the
+/// tracker in the field `activelyTracking`. The query `includeSamples=false`
+/// leaves the samples of the route out.
+pub(crate) async fn current_flight(
+    State(state): State<AppState>,
+    method: Method,
+    request: Request,
+) -> Response {
+    if method != Method::GET {
+        return super::frontend_api::unknown_post_endpoint("/efbx/flights/current");
+    }
+
+    let include_samples = !query_is_false(request.uri().query().unwrap_or(""), "includeSamples");
+    let value = state.flight_tracker.current_flight(include_samples);
+    json_response(value, "application/json; charset=utf-8", "no-store")
+}
+
+/// The response of `GET /efbx/flights/current/track`.
+///
+/// The original answers the track of the flight with the tag of the revision
+/// and the difference of the points when the frontend asks for it.
+pub(crate) async fn current_flight_track(
+    State(state): State<AppState>,
+    method: Method,
+    request: Request,
+) -> Response {
+    if method != Method::GET {
+        return super::frontend_api::unknown_post_endpoint("/efbx/flights/current/track");
+    }
+
+    let query = request.uri().query().unwrap_or("");
+    if query_is_one(query, "delta") {
+        let flight_id = query_value(query, "flightId");
+        let base_revision = query_value(query, "baseRevision");
+        let value = state
+            .flight_tracker
+            .track_update(flight_id.as_deref(), base_revision.as_deref());
+        return json_response(value, "application/json", "no-store");
+    }
+
+    let track = state.flight_tracker.track();
+    let etag = format!("\"{}\"", sha256_hex_uppercase(track.revision.as_bytes()));
+    let mut response = json_response(
+        serde_json::to_value(&track).unwrap_or_else(|_| json!({})),
+        "application/json",
+        "no-cache, must-revalidate",
+    );
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        response.headers_mut().insert(header::ETAG, value);
+    }
+    let if_none_match = request
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok());
+    if if_none_match == Some(etag.as_str()) {
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        let body = std::mem::replace(response.body_mut(), Body::empty());
+        drop(body);
+    }
+    response
+}
+
+/// Whether a query of the request holds a value that the original reads.
+fn query_value(query: &str, name: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        if key.eq_ignore_ascii_case(name) {
+            Some(crate::percent_decode(value))
+        } else {
+            None
+        }
+    })
+}
+
+/// Whether the query of the request holds the value `1` for a name.
+fn query_is_one(query: &str, name: &str) -> bool {
+    query_value(query, name).is_some_and(|value| value == "1")
+}
+
+/// Whether the query of the request holds the value `false` for a name.
+fn query_is_false(query: &str, name: &str) -> bool {
+    query_value(query, name).is_some_and(|value| value.eq_ignore_ascii_case("false"))
+}
+
+/// A JSON response of the original connector.
+fn json_response(
+    value: Value,
+    content_type: &'static str,
+    cache_control: &'static str,
+) -> Response {
+    let body = serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec());
+    let mut response = Response::new(Body::from(body));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    response
+}
+
+/// The digest of a value in the uppercase hexadecimal notation.
+fn sha256_hex_uppercase(value: &[u8]) -> String {
+    let digest = Sha256::digest(value);
+    digest.iter().map(|byte| format!("{byte:02X}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        airborne_phase, compact_utc, great_circle_distance_nm, prepare_route_for_output,
+        sanitize_id_part, FlightSample,
+    };
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn sample(lat: f64, lon: f64, alt_ft: f64, on_ground: bool) -> FlightSample {
+        FlightSample {
+            utc: "2024-05-04T12:00:00.0000000Z".to_owned(),
+            lat,
+            lon,
+            alt_ft,
+            ground_speed_kt: 250.0,
+            on_ground,
+            vs_fpm: 0.0,
+        }
+    }
+
+    #[test]
+    fn names_the_phase_of_the_flight_after_the_vertical_speed() {
+        assert_eq!(airborne_phase(600.0), "climbing");
+        assert_eq!(airborne_phase(-600.0), "descending");
+        assert_eq!(airborne_phase(0.0), "cruising");
+    }
+
+    #[test]
+    fn cleans_the_title_of_the_aircraft_for_the_identifier() {
+        assert_eq!(sanitize_id_part("PMDG 737-800"), "pmdg-737-800");
+        assert_eq!(sanitize_id_part("   "), "item");
+        assert_eq!(sanitize_id_part("A320 (test)"), "a320-test");
+    }
+
+    #[test]
+    fn writes_the_moment_of_the_identifier() {
+        let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert_eq!(compact_utc(time), "20231114_221320");
+    }
+
+    #[test]
+    fn measures_the_distance_between_two_positions() {
+        let distance = great_circle_distance_nm(51.47, -0.4543, 51.5, -0.4543);
+        assert!((distance - 1.8).abs() < 0.05);
+        assert_eq!(
+            great_circle_distance_nm(51.47, -0.4543, 51.47, -0.4543),
+            0.0
+        );
+    }
+
+    #[test]
+    fn removes_the_points_of_the_route_that_repeat() {
+        let samples = vec![
+            sample(51.47, -0.4543, 0.0, true),
+            sample(51.47, -0.4543, 0.0, true),
+            sample(51.48, -0.4553, 1000.0, false),
+            sample(51.48, -0.4553, 1000.0, false),
+        ];
+        let route = prepare_route_for_output(&samples, None, true);
+        assert_eq!(route.len(), 2);
+    }
+
+    #[test]
+    fn keeps_the_transitions_of_the_ground_in_the_route() {
+        let samples = vec![
+            sample(51.47, -0.4543, 0.0, true),
+            sample(51.47, -0.4543, 0.0, false),
+            sample(51.48, -0.4553, 1000.0, false),
+        ];
+        let route = prepare_route_for_output(&samples, None, true);
+        assert_eq!(route.len(), 3);
+    }
+}

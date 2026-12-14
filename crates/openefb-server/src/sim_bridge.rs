@@ -119,6 +119,7 @@ pub fn start<T: SimConnectTransport + 'static>(
     store: Arc<crate::sim_state::SimStateStore>,
     lifecycle: Arc<Lifecycle>,
     launchpad: Option<Arc<crate::launcher::Launchpad>>,
+    tracker: Arc<crate::flight_tracker::FlightTracker>,
 ) -> (SimulatorHandle, AircraftCommandSender) {
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
@@ -128,7 +129,14 @@ pub fn start<T: SimConnectTransport + 'static>(
     let thread = std::thread::Builder::new()
         .name("openefb-simconnect".to_owned())
         .spawn(move || {
-            run(adapter, store, thread_stop, command_receiver, launchpad);
+            run(
+                adapter,
+                store,
+                thread_stop,
+                command_receiver,
+                launchpad,
+                tracker,
+            );
         })
         .ok();
 
@@ -145,6 +153,7 @@ fn run<T: SimConnectTransport>(
     stop: Arc<AtomicBool>,
     commands: std::sync::mpsc::Receiver<AircraftCommand>,
     launchpad: Option<Arc<crate::launcher::Launchpad>>,
+    tracker: Arc<crate::flight_tracker::FlightTracker>,
 ) {
     let mut consecutive_failures: u32 = 0;
     let mut loaded_aircraft = String::new();
@@ -161,6 +170,9 @@ fn run<T: SimConnectTransport>(
         }
 
         if !adapter.lifecycle().is_connected() {
+            // The original breaks the flight of the pilot when the session of
+            // the simulator ends.
+            tracker.connection_dropped(now);
             adapter.disconnect();
             loaded_aircraft.clear();
             if !simulator_running {
@@ -193,8 +205,9 @@ fn run<T: SimConnectTransport>(
             }
         }
 
-        if let Err(error) = poll_once(&mut adapter, &store) {
+        if let Err(error) = poll_once(&mut adapter, &store, &tracker) {
             tracing::warn!(%error, "the SimConnect poll failed");
+            tracker.connection_dropped(SystemTime::now());
             adapter.lifecycle().request_reconnect(
                 adapter.lifecycle().session_number(),
                 RecoveryReason::OperationTransportFailure,
@@ -374,6 +387,7 @@ const EVENT_FLAG_GROUPID_IS_PRIORITY: u32 = 1;
 fn poll_once<T: SimConnectTransport>(
     adapter: &mut Adapter<T>,
     store: &Arc<crate::sim_state::SimStateStore>,
+    tracker: &Arc<crate::flight_tracker::FlightTracker>,
 ) -> Result<(), TransportError> {
     adapter.poll()?;
 
@@ -384,7 +398,11 @@ fn poll_once<T: SimConnectTransport>(
 
     let telemetry = adapter.telemetry();
     if telemetry.title != "None" {
-        store.publish(state_from_telemetry(&telemetry));
+        let state = state_from_telemetry(&telemetry);
+        // The original hands every snapshot of the simulator to the tracker
+        // of the flight of the pilot.
+        tracker.observe(&state);
+        store.publish(state);
     }
     Ok(())
 }
@@ -447,6 +465,15 @@ pub fn state_from_telemetry(telemetry: &Telemetry) -> SimState {
         engines_running: telemetry.engines_running.to_vec(),
         fuel_tanks: fuel_tanks(telemetry),
     };
+
+    // The original keeps the wind and the position of the last touchdown out
+    // of the payload of the simulator and reads them only for the landing
+    // events of the flight.
+    state.ambient_wind_direction_deg_true = telemetry.ambient_wind_direction_deg_true;
+    state.ambient_wind_speed_kt = telemetry.ambient_wind_speed_kt;
+    state.touchdown_latitude_deg = telemetry.touchdown_latitude_deg;
+    state.touchdown_longitude_deg = telemetry.touchdown_longitude_deg;
+    state.touchdown_normal_velocity_fps = telemetry.touchdown_normal_velocity_fps;
 
     state
 }

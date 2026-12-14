@@ -29,6 +29,7 @@ mod door_api;
 mod door_core;
 mod endpoint_policy;
 mod fenix;
+mod flight_tracker;
 mod frontend_api;
 mod fuel_api;
 mod fuel_core;
@@ -108,6 +109,8 @@ pub struct ServerHandle {
     device_identity: Arc<std::sync::RwLock<Option<String>>>,
     session_authenticated: Arc<AtomicBool>,
     sim_state: Arc<sim_state::SimStateStore>,
+    /// The tracker of the flight of the pilot.
+    flight_tracker: Arc<flight_tracker::FlightTracker>,
     account_status: Arc<std::sync::RwLock<sim_state::AccountStatus>>,
     nav_packs: Arc<nav_pack::NavPackStore>,
     simulator: Option<sim_bridge::SimulatorHandle>,
@@ -211,6 +214,9 @@ impl ServerHandle {
     /// `Location` class. The simulator adapter of the Rust connector
     /// publishes the same values here.
     pub fn publish_sim_state(&self, state: SimState) {
+        // The original hands every snapshot of the simulator to the tracker
+        // of the flight, so the port does the same.
+        self.flight_tracker.observe(&state);
         self.sim_state.publish(state);
     }
 
@@ -249,6 +255,7 @@ impl ServerHandle {
                 Arc::clone(&self.sim_state),
                 Arc::clone(&self.simulator_lifecycle),
                 Some(launchpad),
+                Arc::clone(&self.flight_tracker),
             );
             // The original writes to the simulator from the thread that
             // owns the SimConnect session, so the port hands the commands
@@ -635,6 +642,10 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let session_authenticated = Arc::new(AtomicBool::new(false));
     let sim_data = Arc::new(frontend_api::SimDataStore::default());
     let sim_state = Arc::new(sim_state::SimStateStore::default());
+    // The original follows the flight of the pilot in the static
+    // `FlightTracker`, so the port keeps the tracker in the state of the
+    // server.
+    let flight_tracker = Arc::new(flight_tracker::FlightTracker::default());
     let account_status = Arc::new(std::sync::RwLock::new(sim_state::AccountStatus::default()));
     let nav_packs = Arc::new(nav_pack::default_store(config.frontend_root.clone()));
     // The original keeps the lifecycle of the connector in the process, so it
@@ -687,6 +698,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         session_authenticated: Arc::clone(&session_authenticated),
         sim_data,
         sim_state: Arc::clone(&sim_state),
+        flight_tracker: Arc::clone(&flight_tracker),
         account_status: Arc::clone(&account_status),
         nav_packs: Arc::clone(&nav_packs),
         simulator_control: Arc::clone(&simulator_control),
@@ -753,6 +765,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         device_identity,
         session_authenticated,
         sim_state,
+        flight_tracker,
         account_status,
         nav_packs,
         simulator: None,
@@ -835,6 +848,12 @@ async fn dispatch(
         }
         "/efbx/vpilot/status" => vpilot::status(State(state), method).await,
         "/efbx/vpilot/events" => vpilot::events(State(state), method).await,
+        "/efbx/flights/current" => {
+            flight_tracker::current_flight(State(state), method, request).await
+        }
+        "/efbx/flights/current/track" => {
+            flight_tracker::current_flight_track(State(state), method, request).await
+        }
         "/efbx/flights/logbook" => logbook::logbook(State(state), method).await,
         "/efbx/flights/logbook/revision" => logbook::revision(State(state), method).await,
         "/efbx/flights/logbook/import/status" => logbook::import_status(State(state), method).await,
@@ -1015,6 +1034,8 @@ struct AppState {
     vpilot: Arc<vpilot::VpilotBridge>,
     /// The logbook of the account.
     logbook: Arc<logbook::LogbookStore>,
+    /// The tracker of the flight of the pilot.
+    flight_tracker: Arc<flight_tracker::FlightTracker>,
     /// The state of the installation of an application.
     install_state: installer::SharedInstallState,
     /// Whether the fuel of the aircraft runs in the background.

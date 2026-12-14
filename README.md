@@ -68,6 +68,7 @@ and backend target are documented in the
 - [The vPilot bridge](docs/reverse-engineering/vpilot-bridge.md)
 - [The logbook routes](docs/reverse-engineering/logbook-routes.md)
 - [The repair of the logbook](docs/reverse-engineering/logbook-repair.md)
+- [The tracked flight of the pilot](docs/reverse-engineering/tracked-flights.md)
 - [The manual routes](docs/reverse-engineering/manuals.md)
 - [The launcher, the Launchpad and the local installer routes](docs/reverse-engineering/launcher-and-installer.md)
 - [The fuel and payload routes](docs/reverse-engineering/fuel-and-payload-routes.md)

@@ -96,7 +96,11 @@ are defined in the [backend specification](backend-spec.md).
 - [ ] The visited countries of the logbook.
 - [ ] The import of the logbook of another application.
 - [x] The repair of the logbook (`POST /efbx/flights/logbook/repair`).
-- [ ] The tracked flights of the logbook.
+- [x] The tracked flights of the logbook.
+  - [x] `GET /efbx/flights/current` reports the flight that the connector
+        follows.
+  - [x] `GET /efbx/flights/current/track` reports the live track of the route
+        of the flight and the difference of its points.
 - [ ] Charts.
 - [x] The manuals of the account (`/efbx/manuals/get`,
       `/efbx/manuals/render`, `/efbx/manuals/upload`,
