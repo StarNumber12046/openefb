@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-14T10:03:16+01:00",
+  "generated_at": "2026-12-14T10:08:01+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -1220,10 +1220,10 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-14T10:03:16+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "8f389c9fb86a9e70d68ae380098d001a084a82e9",
+      "short": "8f389c9",
+      "date": "2026-12-14T10:07:58+01:00",
+      "subject": "Port the charts of the connector",
       "done": 57,
       "total": 70,
       "percent": 81.4,
