@@ -47,7 +47,8 @@ health/status, frontend delivery, account and settings persistence, airports
 and navigation, simulator status, installed aircraft, fuel, payload, doors,
 ground equipment, the boot-adjacent store/billing/background/settings-stream
 routes, the vPilot bridge, the logbook of the account and its repair, the
-manuals of the account, the local chart routes, and the in-progress GSX routes. The compatibility baseline
+manuals of the account, the local chart routes, the public weather relays, and
+the in-progress GSX routes. The compatibility baseline
 and backend target are documented in the
 [backend specification](docs/porting/backend-spec.md).
 
@@ -74,6 +75,7 @@ and backend target are documented in the
 - [The manual routes](docs/reverse-engineering/manuals.md)
 - [The launcher, the Launchpad and the local installer routes](docs/reverse-engineering/launcher-and-installer.md)
 - [The chart routes](docs/reverse-engineering/charts.md)
+- [The weather routes](docs/reverse-engineering/weather.md)
 - [The fuel and payload routes](docs/reverse-engineering/fuel-and-payload-routes.md)
 - [The door and ground-equipment routes](docs/reverse-engineering/door-and-ground-equipment-routes.md)
 - [The GSX Remote API v2](docs/reverse-engineering/gsx-remote-api.md)

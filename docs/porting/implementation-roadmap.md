@@ -125,5 +125,15 @@ are defined in the [backend specification](backend-spec.md).
       `/efbx/manuals/createfolder`, `/efbx/manuals/rename`,
       `/efbx/manuals/delete`, `/efbx/manuals/move`).
 - [ ] Weather.
+  - [x] `GET /efbx/weather/vatsim-atis` relays the ATIS of every airport of
+        VATSIM.
+  - [x] `GET /efbx/weather/daylight` relays the sunrise and the sunset of a
+        place.
+  - [x] `GET /efbx/weather/faa-atis` relays the ATIS of an airport of the
+        FAA.
+  - [ ] `POST /efbx/weather/metar` relays the weather of the airports to the
+        origin. It waits for the replacement of the origin.
+  - [ ] `GET /efbx/weather/precipitation/*` proxies the tiles of the rain of
+        the origin. It waits for the replacement of the origin.
 - [ ] Performance.
 - [ ] Screenshots and electronic briefing.

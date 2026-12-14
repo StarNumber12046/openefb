@@ -65,6 +65,7 @@ mod version_api;
 mod visited_countries;
 mod volanta_import;
 mod vpilot;
+mod weather;
 
 pub use account_session::{
     default_app_data_root, AccountSessionConfig, AccountSessionService, AuthenticatedSession,
@@ -135,6 +136,8 @@ pub struct ServerHandle {
     gsx: Arc<gsx::GsxService>,
     /// The client and the endpoints of the efbX backend.
     cloud: Arc<cloud_api::CloudService>,
+    /// The client and the endpoints of the services of the weather.
+    weather: Arc<weather::WeatherService>,
     /// The callsign of the flight plan of the operator.
     simbrief_callsign: Arc<std::sync::RwLock<String>>,
 }
@@ -578,6 +581,22 @@ impl ServerHandle {
         self.cloud.set_billing_summary_url(billing_summary_url);
     }
 
+    /// Selects the endpoints of the services of the weather.
+    ///
+    /// The original relays the ATIS of VATSIM, the daylight of a place and
+    /// the ATIS of the FAA to the frontend. The endpoints default to the
+    /// public services of the weather.
+    pub fn set_weather_endpoints(
+        &self,
+        vatsim_atis_url: Option<String>,
+        daylight_url: Option<String>,
+        faa_atis_url: Option<String>,
+    ) {
+        self.weather.set_vatsim_atis_url(vatsim_atis_url);
+        self.weather.set_daylight_url(daylight_url);
+        self.weather.set_faa_atis_url(faa_atis_url);
+    }
+
     /// Publishes the callsign of the flight plan of the operator.
     ///
     /// The original names the background of the airline of the callsign when
@@ -689,6 +708,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let cloud = Arc::new(
         cloud_api::CloudService::new().map_err(|error| std::io::Error::other(error.to_string()))?,
     );
+    let weather = Arc::new(
+        weather::WeatherService::new().map_err(|error| std::io::Error::other(error.to_string()))?,
+    );
     let simbrief_callsign = Arc::new(std::sync::RwLock::new(String::new()));
     let state = AppState {
         app_name: config.app_name,
@@ -724,6 +746,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         gsx_restart_gate: Arc::new(tokio::sync::Mutex::new(())),
         gsx_turnaround: Arc::new(gsx::Turnaround::new()),
         cloud: Arc::clone(&cloud),
+        weather: Arc::clone(&weather),
         backgrounds: Arc::new(backgrounds::BackgroundSync::default()),
         settings_events: settings_events::SettingsEvents::default(),
         simbrief_callsign: Arc::clone(&simbrief_callsign),
@@ -791,6 +814,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         session_service,
         gsx,
         cloud,
+        weather,
         simbrief_callsign,
     })
 }
@@ -894,6 +918,13 @@ async fn dispatch(
         "/efbx/manuals/move" => manuals::move_document(State(state), method, request).await,
         "/efbx/charts/pdf-geometry" => charts::pdf_geometry(method, request).await,
         "/efbx/charts/theme" => charts::theme(State(state), method, headers, request).await,
+        "/efbx/weather/vatsim-atis" => weather::vatsim_atis(State(state), method).await,
+        "/efbx/weather/daylight" => {
+            weather::daylight(State(state), method, request.uri().query()).await
+        }
+        "/efbx/weather/faa-atis" => {
+            weather::faa_atis(State(state), method, request.uri().query()).await
+        }
         "/efbx/launcher" => launcher::launch(State(state), method, request).await,
         "/efbx/admin/msfslauncher" => launcher::msfs_launcher(State(state), method).await,
         "/efbx/launchpad/scan" => {
@@ -1047,6 +1078,8 @@ struct AppState {
     gsx_turnaround: Arc<gsx::Turnaround>,
     /// The client and the endpoints of the efbX backend.
     cloud: Arc<cloud_api::CloudService>,
+    /// The client and the endpoints of the services of the weather.
+    weather: Arc<weather::WeatherService>,
     /// The coordinator of the background of the home screen.
     backgrounds: Arc<backgrounds::BackgroundSync>,
     /// The broadcast of the settings events.

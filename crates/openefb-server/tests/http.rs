@@ -6688,3 +6688,265 @@ fn gives_up_on_a_chart_that_holds_annotations() {
     let _ = fs::remove_dir_all(&app_data);
     server.shutdown();
 }
+
+/// A tiny HTTP/1.1 mock of a service of the weather.
+///
+/// The mock answers every connection with the same status and body and
+/// records the requests it received, so that the test can assert on them
+/// after the route answered.
+struct MockWeather {
+    address: SocketAddr,
+    requests: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl MockWeather {
+    fn start(status: u16, body: &str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the mock service");
+        let address = listener.local_addr().expect("mock service address");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let recorded = Arc::clone(&requests);
+        let body = body.to_owned();
+        let reason = match status {
+            200 => "OK",
+            404 => "Not Found",
+            500 => "Internal Server Error",
+            _ => "Unknown",
+        };
+        std::thread::spawn(move || loop {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            loop {
+                let read = match stream.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => read,
+                    Err(_) => break,
+                };
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            if let Ok(mut recorded) = recorded.lock() {
+                recorded.push(String::from_utf8_lossy(&request).into_owned());
+            }
+            let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            let _ = stream.write_all(response.as_bytes());
+        });
+
+        Self { address, requests }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .map(|requests| requests.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The token of the shell of a test.
+fn shell_token(server: &openefb_server::ServerHandle) -> String {
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    bootstrap_token(&index)
+}
+
+#[test]
+fn relays_the_weather_of_vatsim() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockWeather::start(200, r#"[{"icao":"KJFK","information":"KJFK info"}]"#);
+    server.set_weather_endpoints(
+        Some(format!("http://{}/vatsim", service.address)),
+        None,
+        None,
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/weather/vatsim-atis",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        r#"[{"icao":"KJFK","information":"KJFK info"}]"#
+    );
+
+    // The original keeps the answer of the service for half a minute.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/weather/vatsim-atis",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(service.requests().len(), 1);
+
+    server.shutdown();
+}
+
+#[test]
+fn asks_for_the_place_of_the_daylight() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockWeather::start(200, r#"{"results":{"sunrise":"06:00:00"}}"#);
+    server.set_weather_endpoints(
+        None,
+        Some(format!("http://{}/daylight", service.address)),
+        None,
+    );
+
+    for path in [
+        "/efbx/weather/daylight",
+        "/efbx/weather/daylight?lat=51.5",
+        "/efbx/weather/daylight?lat=north&lng=0",
+        "/efbx/weather/daylight?lat=91&lng=0",
+        "/efbx/weather/daylight?lat=0&lng=181",
+    ] {
+        let response = http_request(server.local_addr, "GET", path, &[("X-EFBX-Access", &token)]);
+        assert_eq!(response.status, 400, "the answer of {path}");
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid error JSON");
+        assert_eq!(
+            body["error"],
+            serde_json::json!("invalid_daylight_coordinates")
+        );
+    }
+    assert!(service.requests().is_empty());
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/weather/daylight?lat=51.5&lng=-0.1",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        r#"{"results":{"sunrise":"06:00:00"}}"#
+    );
+    let requests = service.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /daylight?lat=51.5&lng=-0.1 "));
+
+    server.shutdown();
+}
+
+#[test]
+fn asks_for_the_airport_of_the_atis() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockWeather::start(200, r#"[{"icao":"KJFK"}]"#);
+    server.set_weather_endpoints(None, None, Some(format!("http://{}/atis", service.address)));
+
+    for path in [
+        "/efbx/weather/faa-atis",
+        "/efbx/weather/faa-atis?icao=KJF",
+        "/efbx/weather/faa-atis?icao=KJ-FK",
+    ] {
+        let response = http_request(server.local_addr, "GET", path, &[("X-EFBX-Access", &token)]);
+        assert_eq!(response.status, 400, "the answer of {path}");
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid error JSON");
+        assert_eq!(body["error"], serde_json::json!("invalid_atis_station"));
+    }
+    assert!(service.requests().is_empty());
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/weather/faa-atis?icao=kjfk",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        r#"[{"icao":"KJFK"}]"#
+    );
+    let requests = service.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /atis/KJFK "));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_failure_of_a_service_of_the_weather() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockWeather::start(500, "[]");
+    server.set_weather_endpoints(
+        Some(format!("http://{}/vatsim", service.address)),
+        None,
+        None,
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/weather/vatsim-atis",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 502);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("avwx_upstream_unavailable")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_service_that_answers_another_kind_of_json() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original expects an array of the ATIS of VATSIM.
+    let service = MockWeather::start(200, r#"{"icao":"KJFK"}"#);
+    server.set_weather_endpoints(
+        Some(format!("http://{}/vatsim", service.address)),
+        None,
+        None,
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/weather/vatsim-atis",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 502);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("avwx_upstream_unavailable")
+    );
+
+    server.shutdown();
+}
