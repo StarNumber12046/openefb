@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-14T01:57:05+01:00",
+  "generated_at": "2026-12-14T02:01:31+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -1068,10 +1068,10 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-14T01:57:05+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "6a3767ca4a2ddac52469645202b2af9185f044d2",
+      "short": "6a3767c",
+      "date": "2026-12-14T02:01:28+01:00",
+      "subject": "Port the visited countries of the logbook",
       "done": 51,
       "total": 63,
       "percent": 81.0,
