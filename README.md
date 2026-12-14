@@ -76,6 +76,7 @@ and backend target are documented in the
 - [The launcher, the Launchpad and the local installer routes](docs/reverse-engineering/launcher-and-installer.md)
 - [The chart routes](docs/reverse-engineering/charts.md)
 - [The weather routes](docs/reverse-engineering/weather.md)
+- [The performance routes](docs/reverse-engineering/performance.md)
 - [The fuel and payload routes](docs/reverse-engineering/fuel-and-payload-routes.md)
 - [The door and ground-equipment routes](docs/reverse-engineering/door-and-ground-equipment-routes.md)
 - [The GSX Remote API v2](docs/reverse-engineering/gsx-remote-api.md)

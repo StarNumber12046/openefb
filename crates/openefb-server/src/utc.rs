@@ -3,7 +3,7 @@
 //! Newtonsoft serialises a UTC `DateTime` with seven fractional digits and
 //! the `Z` suffix, so the port formats the moments the same way.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Formats a moment the way Newtonsoft formats a UTC `DateTime`.
 ///
@@ -16,6 +16,50 @@ pub(crate) fn format_utc(value: Option<SystemTime>) -> Option<String> {
         let (year, month, day, hour, minute, second) = civil_from_seconds(seconds as i64);
         format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{ticks:07}Z")
     })
+}
+
+/// Reads a moment that [`format_utc`] wrote.
+///
+/// The original reads the moments of the cache of the account, so the port
+/// reads them back with the same shape.
+pub(crate) fn parse_utc(value: &str) -> Option<SystemTime> {
+    let value = value.trim();
+    let (date, time) = value.split_once('T')?;
+    if !time.ends_with('Z') {
+        return None;
+    }
+    let time = &time[..time.len() - 1];
+    let (clock, fraction) = match time.split_once('.') {
+        Some((clock, fraction)) => (clock, fraction),
+        None => (time, ""),
+    };
+    if !fraction.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut date_parts = date.split('-');
+    let year: i64 = date_parts.next()?.parse().ok()?;
+    let month: u32 = date_parts.next()?.parse().ok()?;
+    let day: u32 = date_parts.next()?.parse().ok()?;
+    if date_parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut clock_parts = clock.split(':');
+    let hour: u64 = clock_parts.next()?.parse().ok()?;
+    let minute: u64 = clock_parts.next()?.parse().ok()?;
+    let second: u64 = clock_parts.next()?.parse().ok()?;
+    if clock_parts.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let ticks: u32 = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse::<u32>().ok()?
+    };
+    let seconds = days_from_civil(year, month, day) * 86_400
+        + hour as i64 * 3_600
+        + minute as i64 * 60
+        + second as i64;
+    Some(UNIX_EPOCH + Duration::new(seconds as u64, ticks * 100))
 }
 
 /// Turns a number of seconds since the Unix epoch into its calendar parts.
@@ -64,7 +108,7 @@ pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{civil_from_seconds, days_from_civil, format_utc};
+    use super::{civil_from_seconds, days_from_civil, format_utc, parse_utc};
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
@@ -87,6 +131,15 @@ mod tests {
     #[test]
     fn omits_a_missing_moment() {
         assert_eq!(format_utc(None), None);
+    }
+
+    #[test]
+    fn reads_a_moment_again() {
+        let time = UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_700);
+        let formatted = format_utc(Some(time)).expect("the moment");
+        assert_eq!(parse_utc(&formatted), Some(time));
+        assert!(parse_utc("2026-12-14T12:00:00.0000000Z").is_some());
+        assert_eq!(parse_utc("not a moment"), None);
     }
 
     #[test]

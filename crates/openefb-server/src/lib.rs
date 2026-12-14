@@ -48,8 +48,12 @@ mod logbook_repair;
 mod manuals;
 mod nav_api;
 mod nav_pack;
+mod navigraph;
 mod oauth;
 mod payload_api;
+mod runway_intersections;
+mod runways;
+mod runways_api;
 mod session_api;
 mod settings_events;
 mod settings_file;
@@ -81,6 +85,7 @@ pub use app_catalogue::AppCatalogueEntry;
 pub use connector_api::ApiAccountError;
 pub use installed_version::installed_efbx_version;
 pub use oauth::OAuthConfig;
+pub use runways::{Runway, RunwayCache, RunwayDataset};
 pub use sim_state::{AccountStatus, Location, PayloadStation, SimState};
 pub use verified_session::VerifiedSession;
 
@@ -129,6 +134,13 @@ pub struct ServerHandle {
     verified_session: Arc<verified_session::VerifiedSessionStore>,
     airports: Arc<airports::AirportStore>,
     airport_cache: Arc<std::sync::RwLock<Option<airports::AirportCache>>>,
+    /// The runway dataset of the connector.
+    runways: Arc<runways::RunwayStore>,
+    runway_cache: Arc<std::sync::RwLock<Option<runways::RunwayCache>>>,
+    /// The service of the intersections of the runways.
+    intersections: Arc<runway_intersections::IntersectionService>,
+    /// The store of the credentials of the connection of Navigraph.
+    navigraph: Arc<navigraph::NavigraphStore>,
     loaded_shell_stream: Arc<std::sync::RwLock<Option<String>>>,
     installed_version: Arc<std::sync::RwLock<Option<String>>>,
     session: Arc<std::sync::RwLock<Option<AuthenticatedSession>>>,
@@ -502,6 +514,54 @@ impl ServerHandle {
         });
     }
 
+    /// Publishes the runway dataset.
+    ///
+    /// The original builds the dataset from the cached file and publishes it
+    /// in `/efbx/runways`. The seam exists for the tests and for ports that
+    /// manage the dataset themselves.
+    pub fn set_runway_dataset(&self, rows: Vec<Runway>) {
+        let mut rows = rows;
+        let changed = runways::apply_runway_overrides(&mut rows);
+        let json = runways::write_runway_json(&rows, !changed);
+        self.runways.publish(runways::RunwayDataset { rows, json });
+    }
+
+    /// Selects the cache of the runway dataset.
+    ///
+    /// The original keeps the runway dataset of OurAirports below
+    /// `%APPDATA%\efbX\cache`.
+    pub fn set_runway_cache(&self, cache: RunwayCache) {
+        if let Ok(mut configured) = self.runway_cache.write() {
+            *configured = Some(cache);
+        }
+    }
+
+    /// Loads the runway dataset in the background.
+    ///
+    /// The original downloads the runway dataset when the cache is missing
+    /// or when it belongs to an older AIRAC cycle.
+    pub fn start_runway_load(&self) {
+        let Some(cache) = self
+            .runway_cache
+            .read()
+            .ok()
+            .and_then(|cache| cache.clone())
+        else {
+            return;
+        };
+
+        let store = Arc::clone(&self.runways);
+        std::thread::spawn(move || match load_runway_dataset(&cache) {
+            Ok(dataset) => {
+                info!(count = dataset.rows.len(), "The runway dataset is ready");
+                store.publish(dataset);
+            }
+            Err(error) => {
+                error!(%error, "The runway dataset could not be loaded");
+            }
+        });
+    }
+
     /// Waits until the airport lookup is ready.
     ///
     /// The original waits for the airport data before it shows the frontend,
@@ -527,6 +587,10 @@ impl ServerHandle {
         self.app_data.set_root(root.clone());
         if let Some(root) = root {
             settings_file::SettingsFile::ensure_healthy_on_startup(&root.join("Settings.json"));
+            // The original keeps the answers of the airports of the runways
+            // below the cache of the account.
+            self.intersections
+                .set_cache_directory(root.join("cache").join("intersections"));
         }
     }
 
@@ -550,9 +614,11 @@ impl ServerHandle {
     }
 
     /// Selects the root containing the original per-account `Users`
-    /// directories. VATSIM OAuth credentials are stored below this root.
+    /// directories. VATSIM OAuth credentials and the credentials of the
+    /// connection of Navigraph are stored below this root.
     pub fn set_oauth_user_data_root(&self, root: Option<std::path::PathBuf>) {
-        self.oauth.set_user_data_root(root);
+        self.oauth.set_user_data_root(root.clone());
+        self.navigraph.set_users_root(root);
     }
 
     /// Installs the Base64-encoded AES key returned by the authenticated
@@ -595,6 +661,14 @@ impl ServerHandle {
         self.weather.set_vatsim_atis_url(vatsim_atis_url);
         self.weather.set_daylight_url(daylight_url);
         self.weather.set_faa_atis_url(faa_atis_url);
+    }
+
+    /// Selects the metadata of the tiles of the map.
+    ///
+    /// The original reads the geometry of the taxiways of an airport from the
+    /// tiles of OpenFreeMap. The seam exists for the tests.
+    pub fn set_intersection_metadata_url(&self, url: &str) {
+        self.intersections.set_metadata_url(url);
     }
 
     /// Publishes the callsign of the flight plan of the operator.
@@ -694,6 +768,10 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let verified_session = Arc::new(verified_session::VerifiedSessionStore::default());
     let airports = Arc::new(airports::AirportStore::default());
     let airport_cache = Arc::new(std::sync::RwLock::new(None));
+    let runways = Arc::new(runways::RunwayStore::default());
+    let runway_cache = Arc::new(std::sync::RwLock::new(None));
+    let intersections = Arc::new(runway_intersections::IntersectionService::new());
+    let navigraph = Arc::new(navigraph::NavigraphStore::new());
     let loaded_shell_stream = Arc::new(std::sync::RwLock::new(None));
     let installed_version = Arc::new(std::sync::RwLock::new(None));
     let session = Arc::new(std::sync::RwLock::new(None));
@@ -735,6 +813,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         installed_aircraft: Arc::clone(&installed_aircraft),
         verified_session: Arc::clone(&verified_session),
         airports: Arc::clone(&airports),
+        runways: Arc::clone(&runways),
+        intersections: Arc::clone(&intersections),
+        navigraph: Arc::clone(&navigraph),
         loaded_shell_stream: Arc::clone(&loaded_shell_stream),
         installed_version: Arc::clone(&installed_version),
         session: Arc::clone(&session),
@@ -808,6 +889,10 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         verified_session,
         airports,
         airport_cache,
+        runways,
+        runway_cache,
+        intersections,
+        navigraph,
         loaded_shell_stream,
         installed_version,
         session,
@@ -919,6 +1004,14 @@ async fn dispatch(
         "/efbx/charts/pdf-geometry" => charts::pdf_geometry(method, request).await,
         "/efbx/charts/theme" => charts::theme(State(state), method, headers, request).await,
         "/efbx/weather/vatsim-atis" => weather::vatsim_atis(State(state), method).await,
+        "/efbx/runways" | "/efbx/runways/" => {
+            runways_api::runways(State(state), method, request.uri().query()).await
+        }
+        "/efbx/runways/intersections" => {
+            runways_api::intersections(State(state), method, request.uri().query()).await
+        }
+        "/efbx/navigraph/session" => navigraph::session(State(state), method).await,
+        "/efbx/navigraph/disconnect" => navigraph::disconnect(State(state), method).await,
         "/efbx/weather/daylight" => {
             weather::daylight(State(state), method, request.uri().query()).await
         }
@@ -1060,6 +1153,12 @@ struct AppState {
     installed_aircraft: Arc<installed_aircraft::InstalledAircraftStore>,
     verified_session: Arc<verified_session::VerifiedSessionStore>,
     airports: Arc<airports::AirportStore>,
+    /// The runway dataset of the connector.
+    runways: Arc<runways::RunwayStore>,
+    /// The service of the intersections of the runways.
+    intersections: Arc<runway_intersections::IntersectionService>,
+    /// The store of the credentials of the connection of Navigraph.
+    navigraph: Arc<navigraph::NavigraphStore>,
     loaded_shell_stream: Arc<std::sync::RwLock<Option<String>>>,
     installed_version: Arc<std::sync::RwLock<Option<String>>>,
     session: Arc<std::sync::RwLock<Option<AuthenticatedSession>>>,
@@ -1352,7 +1451,8 @@ impl AppState {
         let vatsim = account
             .as_deref()
             .and_then(|account| self.oauth.connection_for(account));
-        frontend_api::client_safe_settings(&self.app_data, vatsim.as_ref()).ok()
+        let navigraph = self.navigraph.connection_for(account.as_deref());
+        frontend_api::client_safe_settings(&self.app_data, vatsim.as_ref(), navigraph.as_ref()).ok()
     }
 
     /// Caches the summary of the billing account in the settings.
@@ -1669,6 +1769,83 @@ fn load_airport_lookup(
         .map_err(|error| error.to_string())?;
 
     Ok(airports::build_airport_lookup_from_csv(&text))
+}
+
+/// Loads the runway dataset of the original connector.
+///
+/// The original reads the cached dataset when it belongs to the current
+/// AIRAC cycle and downloads it otherwise. It applies the overrides of the
+/// assembly to the dataset, whether it read it or downloaded it.
+fn load_runway_dataset(cache: &runways::RunwayCache) -> Result<runways::RunwayDataset, String> {
+    let cycle = airports::current_airac_cycle(std::time::SystemTime::now());
+    let cached_cycle = airports::read_airac_cycle_state(&cache.cycle_state)
+        .as_ref()
+        .and_then(|state| state.get("runways"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+
+    let cached_json = if cached_cycle == cycle && cache.dataset.is_file() {
+        let bytes = std::fs::read(&cache.dataset).map_err(|error| error.to_string())?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    } else {
+        None
+    };
+
+    let json = match cached_json {
+        Some(json) => json,
+        None => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())?;
+            let text = runtime.block_on(async {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(120))
+                    .build()
+                    .map_err(|error| error.to_string())?;
+                let response = client
+                    .get(runways::RUNWAYS_DATA_URL)
+                    .send()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if !response.status().is_success() {
+                    return Err(format!(
+                        "the runway dataset answered HTTP {}",
+                        response.status().as_u16()
+                    ));
+                }
+                response.text().await.map_err(|error| error.to_string())
+            })?;
+
+            let rows = runways::build_runways_from_csv(&text);
+            if rows.is_empty() {
+                return Err("the runway dataset is empty".to_owned());
+            }
+            // The original keeps the dataset of the download without the
+            // overrides of the assembly.
+            let json = runways::write_runway_json(&rows, true);
+            if let Some(parent) = cache.dataset.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(&cache.dataset, json.as_bytes()).map_err(|error| error.to_string())?;
+            airports::record_runway_cycle(&cache.cycle_state, &cycle)
+                .map_err(|error| error.to_string())?;
+            json
+        }
+    };
+
+    // The original reads the rows of the dataset again when it applies the
+    // overrides of the assembly.
+    let mut rows: Vec<runways::Runway> = serde_json::from_str(&json).unwrap_or_default();
+    let changed = runways::apply_runway_overrides(&mut rows);
+    let json = if changed {
+        runways::write_runway_json(&rows, false)
+    } else {
+        json
+    };
+
+    Ok(runways::RunwayDataset { rows, json })
 }
 
 async fn status(State(state): State<AppState>) -> Json<serde_json::Value> {

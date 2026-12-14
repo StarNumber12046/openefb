@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -6946,6 +6946,623 @@ fn refuses_a_service_that_answers_another_kind_of_json() {
     assert_eq!(
         body["error"],
         serde_json::json!("avwx_upstream_unavailable")
+    );
+
+    server.shutdown();
+}
+
+/// Builds a runway of the test dataset.
+fn test_runway(ident: &str, low: &str, high: &str) -> openefb_server::Runway {
+    openefb_server::Runway {
+        id: 269,
+        airport_ref: 31874,
+        airport_ident: ident.to_owned(),
+        length_ft: Some(14511),
+        width_ft: Some(200),
+        surface: "ASP".to_owned(),
+        lighted: 1,
+        closed: 0,
+        le_ident: low.to_owned(),
+        le_latitude_deg: Some(40.6323),
+        le_longitude_deg: Some(-73.7714),
+        le_elevation_ft: Some(13.0),
+        le_heading_deg_t: Some(43.4),
+        le_displaced_threshold_ft: None,
+        he_ident: high.to_owned(),
+        he_latitude_deg: Some(40.6614),
+        he_longitude_deg: Some(-73.8064),
+        he_elevation_ft: Some(13.0),
+        he_heading_deg_t: Some(223.4),
+        he_displaced_threshold_ft: None,
+    }
+}
+
+#[test]
+fn answers_the_runways_of_an_airport() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    server.set_runway_dataset(vec![
+        test_runway("KJFK", "04L", "22R"),
+        test_runway("KJFK", "04R", "22L"),
+        test_runway("EGLL", "09L", "27R"),
+    ]);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/runways?icao=KJFK",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid runway JSON");
+    assert_eq!(body.as_array().map(Vec::len), Some(2));
+    assert_eq!(body[0]["airport_ident"], serde_json::json!("KJFK"));
+    assert_eq!(body[0]["le_ident"], serde_json::json!("04L"));
+    assert_eq!(body[0]["length_ft"], serde_json::json!(14511));
+    assert_eq!(body[1]["he_ident"], serde_json::json!("22L"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_an_airport_that_the_original_refuses() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    server.set_runway_dataset(vec![test_runway("KJFK", "04L", "22R")]);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/runways?icao=KJ%20FK",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("invalid airport identifier")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_runways_that_are_not_ready() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/runways?icao=KJFK",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 503);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("runway data is not ready"));
+
+    server.shutdown();
+}
+
+/// A tiny HTTP/1.1 mock of the tiles of the map.
+///
+/// The mock answers the metadata of the tiles and the tiles themselves, so
+/// that the route of the intersections can be tested without the network.
+struct MockTiles {
+    address: SocketAddr,
+    requests: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl MockTiles {
+    fn start(tile: Vec<u8>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the mock service");
+        let address = listener.local_addr().expect("mock service address");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let recorded = Arc::clone(&requests);
+        std::thread::spawn(move || loop {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            loop {
+                let read = match stream.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => read,
+                    Err(_) => break,
+                };
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&request).into_owned();
+            if let Ok(mut recorded) = recorded.lock() {
+                recorded.push(text.clone());
+            }
+            let (body, content_type) = if text.starts_with("GET /planet ") {
+                (
+                    format!(
+                        "{{\"tiles\":[\"http://{address}/tiles/{{z}}/{{x}}/{{y}}.pbf\"],\"maxzoom\":14,\"scheme\":\"xyz\"}}"
+                    )
+                    .into_bytes(),
+                    "application/json",
+                )
+            } else {
+                (tile.clone(), "application/x-protobuf")
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        });
+
+        Self { address, requests }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .map(|requests| requests.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// Writes a number of the protocol buffers into a tile.
+fn push_varint(buffer: &mut Vec<u8>, field: u32, value: u64) {
+    push_key(buffer, field, 0);
+    push_value(buffer, value);
+}
+
+/// Writes a text of the protocol buffers into a tile.
+fn push_bytes(buffer: &mut Vec<u8>, field: u32, value: &[u8]) {
+    push_key(buffer, field, 2);
+    push_value(buffer, value.len() as u64);
+    buffer.extend_from_slice(value);
+}
+
+/// Writes a list of numbers of the protocol buffers into a tile.
+fn push_packed(buffer: &mut Vec<u8>, field: u32, values: &[u64]) {
+    let mut packed = Vec::new();
+    for value in values {
+        push_value(&mut packed, *value);
+    }
+    push_bytes(buffer, field, &packed);
+}
+
+/// Writes a text of the dictionary of the tags into a tile.
+fn push_value_text(buffer: &mut Vec<u8>, field: u32, text: &[u8]) {
+    let mut value = Vec::new();
+    push_bytes(&mut value, 1, text);
+    push_bytes(buffer, field, &value);
+}
+
+/// Writes the name of a field of the protocol buffers into a tile.
+fn push_key(buffer: &mut Vec<u8>, field: u32, wire: u32) {
+    push_value(buffer, ((field as u64) << 3) | wire as u64);
+}
+
+/// Writes a number of the protocol buffers into a tile.
+fn push_value(buffer: &mut Vec<u8>, value: u64) {
+    let mut value = value;
+    loop {
+        let byte = (value & 0x7F) as u8;
+        value >>= 7;
+        if value == 0 {
+            buffer.push(byte);
+            return;
+        }
+        buffer.push(byte | 0x80);
+    }
+}
+
+/// Builds a tile of the map with one taxiway.
+fn mock_tile() -> Vec<u8> {
+    let mut layer = Vec::new();
+    push_bytes(&mut layer, 1, b"aeroway");
+    push_bytes(&mut layer, 3, b"class");
+    push_bytes(&mut layer, 3, b"ref");
+    push_value_text(&mut layer, 4, b"taxiway");
+    push_value_text(&mut layer, 4, b"A");
+    push_varint(&mut layer, 5, 4096);
+
+    let mut feature = Vec::new();
+    push_varint(&mut feature, 1, 7);
+    // The tags and the geometry of a feature of a tile are packed.
+    push_packed(&mut feature, 2, &[0, 0, 1, 1]);
+    push_varint(&mut feature, 3, 2);
+    // A line of two points: a move to and a line to.
+    push_packed(&mut feature, 4, &[9, 0, 0, 10, 200, 200]);
+    push_bytes(&mut layer, 2, &feature);
+
+    let mut tile = Vec::new();
+    push_bytes(&mut tile, 3, &layer);
+    tile
+}
+
+#[test]
+fn answers_the_intersections_of_an_airport() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let tiles = MockTiles::start(mock_tile());
+    server.set_intersection_metadata_url(&format!("http://{}/planet", tiles.address));
+    server.set_runway_dataset(vec![test_runway("KJFK", "04L", "22R")]);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/runways/intersections?icao=KJFK",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["icao"], serde_json::json!("KJFK"));
+    assert_eq!(body["airportName"], serde_json::json!(""));
+    assert_eq!(
+        body["source"],
+        serde_json::json!("OpenFreeMap / OpenStreetMap")
+    );
+    assert_eq!(body["estimated"], serde_json::json!(true));
+    assert_eq!(
+        body["distanceReference"],
+        serde_json::json!("physical_runway_end")
+    );
+    assert_eq!(body["stale"], serde_json::json!(false));
+    assert!(body["generatedUtc"].is_string());
+    assert!(body["geometryRevision"].is_string());
+    let runways = body["runways"]
+        .as_array()
+        .expect("the runways of the airport");
+    assert_eq!(runways.len(), 2);
+    assert_eq!(runways[0]["runway"], serde_json::json!("04L"));
+    assert_eq!(runways[0]["reciprocalRunway"], serde_json::json!("22R"));
+    assert_eq!(runways[0]["intersectionCount"], serde_json::json!(0));
+    assert_eq!(runways[1]["runway"], serde_json::json!("22R"));
+
+    // The original reads the metadata of the tiles and the tiles themselves.
+    let requests = tiles.requests();
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("GET /planet ")));
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("GET /tiles/14/")));
+
+    server.shutdown();
+}
+
+#[test]
+fn answers_the_intersections_of_one_runway() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let tiles = MockTiles::start(mock_tile());
+    server.set_intersection_metadata_url(&format!("http://{}/planet", tiles.address));
+    server.set_runway_dataset(vec![test_runway("KJFK", "04L", "22R")]);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/runways/intersections?icao=KJFK&runway=04L",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["runway"], serde_json::json!("04L"));
+    assert_eq!(body["reciprocalRunway"], serde_json::json!("22R"));
+    assert!(body["lengthM"].is_i64());
+    assert!(body["headingDeg"].is_f64());
+    assert!(body["intersections"].is_array());
+    assert_eq!(body["intersectionCount"], serde_json::json!(0));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_intersections_without_an_airport() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/runways/intersections",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("missing_icao"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_airport_that_the_original_refuses() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let tiles = MockTiles::start(mock_tile());
+    server.set_intersection_metadata_url(&format!("http://{}/planet", tiles.address));
+    server.set_runway_dataset(vec![test_runway("KJFK", "04L", "22R")]);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/runways/intersections?icao=KJ-FK",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_icao"));
+    assert_eq!(body["icao"], serde_json::json!("KJ-FK"));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_intersections_of_an_airport_that_is_not_ready() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/runways/intersections?icao=KJFK",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 503);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("runway_data_not_ready"));
+
+    server.shutdown();
+}
+
+/// Writes the credentials of the connection of Navigraph of an account.
+fn write_navigraph_credentials(users_root: &Path, folder: &str, owner: &str) -> PathBuf {
+    let folder = users_root.join(folder);
+    fs::create_dir_all(&folder).expect("create the folder of the account");
+    let path = folder.join("Navigraph.json");
+    fs::write(
+        &path,
+        format!(
+            r#"{{"version":1,"ownerUserId":"{owner}","simbrief_access_token":"access","simbrief_refresh_token":"refresh","simbrief_token_type":"Bearer","simbrief_expires_in":"3600"}}"#
+        ),
+    )
+    .expect("write the credentials of Navigraph");
+    path
+}
+
+#[test]
+fn publishes_the_session_of_navigraph() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let users_root = test_app_data();
+    server.set_oauth_user_data_root(Some(users_root.clone()));
+    server.bind_account("12345").expect("bind the test account");
+    write_navigraph_credentials(&users_root, "12345", "12345");
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/navigraph/session",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["connected"], serde_json::json!(true));
+    assert_eq!(body["refresh_token_available"], serde_json::json!(true));
+    assert_eq!(body["access_token"], serde_json::json!("access"));
+    assert_eq!(body["expires_in"], serde_json::json!("3600"));
+    assert_eq!(body["token_type"], serde_json::json!("Bearer"));
+
+    let _ = fs::remove_dir_all(&users_root);
+    server.shutdown();
+}
+
+#[test]
+fn reports_no_session_of_navigraph() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let users_root = test_app_data();
+    server.set_oauth_user_data_root(Some(users_root.clone()));
+    server.bind_account("12345").expect("bind the test account");
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/navigraph/session",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["connected"], serde_json::json!(false));
+    assert_eq!(body["refresh_token_available"], serde_json::json!(false));
+    assert_eq!(body["access_token"], serde_json::json!(""));
+    assert_eq!(body["expires_in"], serde_json::json!(""));
+    assert_eq!(body["token_type"], serde_json::json!(""));
+
+    let _ = fs::remove_dir_all(&users_root);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_session_of_navigraph_of_another_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let users_root = test_app_data();
+    server.set_oauth_user_data_root(Some(users_root.clone()));
+    // The original refuses the credentials that another account owns.
+    write_navigraph_credentials(&users_root, "12345", "67890");
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/navigraph/session",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["connected"], serde_json::json!(false));
+    assert_eq!(body["access_token"], serde_json::json!(""));
+
+    let _ = fs::remove_dir_all(&users_root);
+    server.shutdown();
+}
+
+#[test]
+fn removes_the_connection_of_navigraph() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let users_root = test_app_data();
+    server.set_oauth_user_data_root(Some(users_root.clone()));
+    server.bind_account("12345").expect("bind the test account");
+    let path = write_navigraph_credentials(&users_root, "12345", "12345");
+
+    let response = http_request(
+        server.local_addr,
+        "POST",
+        "/efbx/navigraph/disconnect",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["connected"], serde_json::json!(false));
+    assert!(!path.exists());
+
+    let _ = fs::remove_dir_all(&users_root);
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_connection_of_navigraph_in_the_settings() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let users_root = test_app_data();
+    server.set_oauth_user_data_root(Some(users_root.clone()));
+    write_navigraph_credentials(&users_root, "12345", "12345");
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/settings/get",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid settings JSON");
+    assert_eq!(
+        body["root"]["simbrief_access_token"],
+        serde_json::json!("access")
+    );
+    assert_eq!(
+        body["root"]["simbrief_expires_in"],
+        serde_json::json!("3600")
+    );
+    assert_eq!(
+        body["root"]["simbrief_token_type"],
+        serde_json::json!("Bearer")
+    );
+    assert_eq!(
+        body["root"]["simbrief_refresh_token_available"],
+        serde_json::json!(true)
+    );
+
+    let _ = fs::remove_dir_all(&users_root);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_to_remove_the_connection_of_navigraph_without_an_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "POST",
+        "/efbx/navigraph/disconnect",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 500);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("disconnect_failed"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_wrong_method_of_the_routes_of_navigraph() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original registers the session only for the method `GET`, so the
+    // access policy denies the request before the switch of the connector
+    // answers it.
+    let response = http_request(
+        server.local_addr,
+        "POST",
+        "/efbx/navigraph/session",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(
+        response.header("x-efbx-access-error"),
+        Some("page_not_allowed")
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/navigraph/disconnect",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(
+        response.header("x-efbx-access-error"),
+        Some("page_not_allowed")
     );
 
     server.shutdown();

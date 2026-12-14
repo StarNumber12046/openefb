@@ -106,6 +106,7 @@ impl SimDataStore {
 pub(crate) fn client_safe_settings(
     paths: &AppDataPaths,
     vatsim: Option<&Map<String, Value>>,
+    navigraph: Option<&super::navigraph::NavigraphCredentials>,
 ) -> Result<Value, SettingsError> {
     let mut document = match paths.settings_path() {
         Some(path) => SettingsFile::read(&path)?,
@@ -118,7 +119,7 @@ pub(crate) fn client_safe_settings(
     settings_file::remove_root_connection_values(&mut document);
 
     apply_vatsim_connection(&mut document, vatsim);
-    apply_navigraph_connection(&mut document);
+    apply_navigraph_connection(&mut document, navigraph);
 
     Ok(Value::Object(document))
 }
@@ -175,18 +176,41 @@ fn apply_vatsim_connection(settings: &mut Map<String, Value>, vatsim: Option<&Ma
 
 /// Applies the account-owned Navigraph connection to the client settings.
 ///
-/// The Navigraph connection is not linked yet, so the original reports that
-/// no refresh token is available.
-fn apply_navigraph_connection(settings: &mut Map<String, Value>) {
+/// The original publishes the token of the connection and the time that it
+/// remains valid when the account owns a refresh token.
+fn apply_navigraph_connection(
+    settings: &mut Map<String, Value>,
+    connection: Option<&super::navigraph::NavigraphCredentials>,
+) {
     let root = settings
         .entry("root".to_owned())
         .or_insert_with(|| Value::Object(Map::new()));
     if !root.is_object() {
         *root = Value::Object(Map::new());
     }
-    root.as_object_mut().expect("an object").insert(
+    let root = root.as_object_mut().expect("an object");
+
+    root.remove("simbrief_access_token");
+    root.remove("simbrief_expires_in");
+    root.remove("simbrief_token_type");
+
+    if let Some(connection) = connection {
+        root.insert(
+            "simbrief_access_token".to_owned(),
+            Value::String(connection.access_token.clone()),
+        );
+        root.insert(
+            "simbrief_expires_in".to_owned(),
+            Value::String(connection.expires_in.clone()),
+        );
+        root.insert(
+            "simbrief_token_type".to_owned(),
+            Value::String(connection.token_type.clone()),
+        );
+    }
+    root.insert(
         "simbrief_refresh_token_available".to_owned(),
-        Value::Bool(false),
+        Value::Bool(connection.is_some()),
     );
 }
 
@@ -200,8 +224,9 @@ pub(crate) async fn settings_get(State(state): State<AppState>, method: Method) 
     let vatsim = account
         .as_deref()
         .and_then(|account| state.oauth.connection_for(account));
+    let navigraph = state.navigraph.connection_for(account.as_deref());
 
-    match client_safe_settings(&state.app_data, vatsim.as_ref()) {
+    match client_safe_settings(&state.app_data, vatsim.as_ref(), navigraph.as_ref()) {
         Ok(settings) => json_response(settings),
         Err(SettingsError::InvalidStored) | Err(SettingsError::InvalidRequest) => {
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -862,11 +887,35 @@ mod tests {
     #[test]
     fn reports_that_no_navigraph_refresh_token_is_available() {
         let mut settings = Map::new();
-        apply_navigraph_connection(&mut settings);
+        apply_navigraph_connection(&mut settings, None);
 
         assert_eq!(
             settings["root"]["simbrief_refresh_token_available"],
             Value::Bool(false)
+        );
+    }
+
+    #[test]
+    fn applies_the_account_owned_navigraph_connection() {
+        let mut settings = json!({ "root": { "simbrief_access_token": "stale" } })
+            .as_object()
+            .cloned()
+            .expect("an object");
+        let connection = crate::navigraph::NavigraphCredentials {
+            access_token: "fresh".to_owned(),
+            refresh_token: "refresh".to_owned(),
+            token_type: "Bearer".to_owned(),
+            expires_in: "3600".to_owned(),
+        };
+
+        apply_navigraph_connection(&mut settings, Some(&connection));
+
+        assert_eq!(settings["root"]["simbrief_access_token"], json!("fresh"));
+        assert_eq!(settings["root"]["simbrief_expires_in"], json!("3600"));
+        assert_eq!(settings["root"]["simbrief_token_type"], json!("Bearer"));
+        assert_eq!(
+            settings["root"]["simbrief_refresh_token_available"],
+            Value::Bool(true)
         );
     }
 
@@ -898,7 +947,7 @@ mod tests {
         let paths = AppDataPaths::default();
         paths.set_root(Some(directory.clone()));
 
-        let settings = client_safe_settings(&paths, None).expect("read the settings");
+        let settings = client_safe_settings(&paths, None, None).expect("read the settings");
         assert_eq!(settings["root"]["accessCode"], json!("secret"));
         assert!(settings["root"].get("refreshToken").is_none());
         assert_eq!(

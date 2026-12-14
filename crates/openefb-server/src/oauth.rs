@@ -469,7 +469,7 @@ fn query_values(query: &str) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
-fn safe_user_folder_name(user_id: &str) -> String {
+pub(crate) fn safe_user_folder_name(user_id: &str) -> String {
     if (1..=20).contains(&user_id.len()) && user_id.bytes().all(|byte| byte.is_ascii_digit()) {
         return user_id.to_owned();
     }

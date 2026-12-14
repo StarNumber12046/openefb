@@ -260,6 +260,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     server.set_airport_cache(openefb_server::AirportCache::in_app_data(&app_data_root));
     server.start_airport_load();
 
+    // The original connector loads the runway dataset from the cache of the
+    // account and downloads it when the cache belongs to an older cycle.
+    server.set_runway_cache(openefb_server::RunwayCache::in_app_data(&app_data_root));
+    server.start_runway_load();
+
     // The original connector opens the SimConnect session as soon as it
     // starts and reconnects whenever the simulator appears.
     if let Err(error) = server.start_simulator() {

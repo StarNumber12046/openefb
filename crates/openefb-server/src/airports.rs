@@ -299,7 +299,7 @@ fn is_allowed_airport_type(airport_type: &str) -> bool {
 /// The original reads the document with a `StringReader`, which ends a line
 /// at a line feed, a carriage return or a carriage return followed by a line
 /// feed.
-fn csv_lines(text: &str) -> Vec<&str> {
+pub(crate) fn csv_lines(text: &str) -> Vec<&str> {
     let bytes = text.as_bytes();
     let mut lines = Vec::new();
     let mut start = 0;
@@ -443,6 +443,31 @@ pub(crate) fn record_airport_cycle(path: &Path, cycle: &str) -> std::io::Result<
 
     if let Some(object) = state.as_object_mut() {
         object.insert("airports".to_owned(), Value::String(cycle.to_owned()));
+    }
+    write_airac_cycle_state(path, &state)
+}
+
+/// Records the cycle of the runway dataset in the AIRAC state.
+pub(crate) fn record_runway_cycle(path: &Path, cycle: &str) -> std::io::Result<()> {
+    let mut state = read_airac_cycle_state(path).unwrap_or_else(|| {
+        let mut document = serde_json::Map::new();
+        document.insert("runways".to_owned(), Value::String(String::new()));
+        document.insert("airports".to_owned(), Value::String(String::new()));
+        document.insert("airspaces".to_owned(), Value::String(String::new()));
+        document.insert("airspacesSha256".to_owned(), Value::String(String::new()));
+        document.insert(
+            "airspacePacks".to_owned(),
+            Value::Object(serde_json::Map::new()),
+        );
+        document.insert(
+            "airspacePackFilterVersions".to_owned(),
+            Value::Object(serde_json::Map::new()),
+        );
+        Value::Object(document)
+    });
+
+    if let Some(object) = state.as_object_mut() {
+        object.insert("runways".to_owned(), Value::String(cycle.to_owned()));
     }
     write_airac_cycle_state(path, &state)
 }
