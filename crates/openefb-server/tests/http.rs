@@ -6352,3 +6352,339 @@ fn serves_the_map_of_the_visited_countries() {
     let _ = fs::remove_dir_all(&app_data);
     server.shutdown();
 }
+
+/// Builds a chart with one page that holds the given content.
+fn chart_pdf(content: &str, annotations: bool) -> Vec<u8> {
+    use lopdf::{Dictionary, Document, Object, Stream};
+
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let page_id = document.new_object_id();
+    let content_id = document.new_object_id();
+
+    let mut resources = Dictionary::new();
+    resources.set(
+        b"ProcSet",
+        Object::Array(vec![Object::Name(b"PDF".to_vec())]),
+    );
+    let resources_id = document.add_object(resources);
+
+    let mut page = Dictionary::new();
+    page.set(b"Type", Object::Name(b"Page".to_vec()));
+    page.set(b"Parent", Object::Reference(pages_id));
+    page.set(
+        b"MediaBox",
+        Object::Array(vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(200),
+            Object::Integer(100),
+        ]),
+    );
+    page.set(b"Resources", Object::Reference(resources_id));
+    page.set(b"Contents", Object::Reference(content_id));
+    if annotations {
+        page.set(
+            b"Annots",
+            Object::Array(vec![Object::Reference(document.new_object_id())]),
+        );
+    }
+    document.objects.insert(page_id, Object::Dictionary(page));
+
+    let mut pages = Dictionary::new();
+    pages.set(b"Type", Object::Name(b"Pages".to_vec()));
+    pages.set(b"Kids", Object::Array(vec![Object::Reference(page_id)]));
+    pages.set(b"Count", Object::Integer(1));
+    document.objects.insert(pages_id, Object::Dictionary(pages));
+
+    let mut catalog = Dictionary::new();
+    catalog.set(b"Type", Object::Name(b"Catalog".to_vec()));
+    catalog.set(b"Pages", Object::Reference(pages_id));
+    let catalog_id = document.add_object(catalog);
+
+    document.objects.insert(
+        content_id,
+        Object::Stream(Stream::new(Dictionary::new(), content.as_bytes().to_vec())),
+    );
+    document.trailer.set(b"Root", Object::Reference(catalog_id));
+
+    let mut bytes = Vec::new();
+    document
+        .save_to(&mut bytes)
+        .expect("write the chart of the test");
+    bytes
+}
+
+#[test]
+fn reads_the_geometry_of_a_chart() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let chart = chart_pdf("0 0 1 RG 2 w 10 20 m 110 20 l S\n", false);
+    let response = http_post(
+        server.local_addr,
+        "/efbx/charts/pdf-geometry?page=1",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/pdf"),
+        ],
+        &chart,
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid geometry JSON");
+    assert_eq!(body["ok"], serde_json::json!(true));
+    assert_eq!(body["source"], serde_json::json!("connector-pdfpig-v1"));
+    assert_eq!(body["page"], serde_json::json!(1));
+    assert_eq!(body["width"], serde_json::json!(200.0));
+    assert_eq!(body["height"], serde_json::json!(100.0));
+    assert_eq!(
+        body["segments"],
+        serde_json::json!([[10.0, 20.0, 110.0, 20.0]])
+    );
+    let fingerprint = body["fingerprint"].as_str().expect("the fingerprint");
+    assert!(fingerprint.ends_with(":1"));
+    assert_eq!(fingerprint.len(), 64 + 2);
+
+    server.shutdown();
+}
+
+#[test]
+fn asks_for_a_page_and_a_chart_of_the_geometry() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/charts/pdf-geometry",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/pdf"),
+        ],
+        b"%PDF-1.7\n",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["ok"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("A positive PDF page number is required.")
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/charts/pdf-geometry?page=0",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/pdf"),
+        ],
+        b"%PDF-1.7\n",
+    );
+    assert_eq!(response.status, 400);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/charts/pdf-geometry?page=1",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/pdf"),
+        ],
+        b"not a chart",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("A PDF request body is required.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn gives_up_on_a_page_that_the_chart_does_not_hold() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let chart = chart_pdf("0 0 1 RG 10 20 m 110 20 l S\n", false);
+    let response = http_post(
+        server.local_addr,
+        "/efbx/charts/pdf-geometry?page=4",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/pdf"),
+        ],
+        &chart,
+    );
+    assert_eq!(response.status, 422);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("The connector could not extract this PDF page.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn answers_the_chart_of_the_night() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let chart = chart_pdf("0 0 1 RG 10 20 m 110 20 l S\n", false);
+    let response = http_post(
+        server.local_addr,
+        "/efbx/charts/theme",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/pdf"),
+        ],
+        &chart,
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/pdf"));
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        response.header("x-efbx-chart-theme"),
+        Some("night-vector-v1")
+    );
+    assert_eq!(response.header("x-efbx-chart-cache"), Some("Miss"));
+    assert!(response.body.starts_with(b"%PDF-"));
+
+    // The original keeps the answer of the chart for half an hour.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/charts/theme",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/pdf"),
+        ],
+        &chart,
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("x-efbx-chart-cache"), Some("Hit"));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn asks_for_the_account_and_the_kind_of_the_chart_of_the_night() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let chart = chart_pdf("0 0 1 RG 10 20 m 110 20 l S\n", false);
+    let response = http_post(
+        server.local_addr,
+        "/efbx/charts/theme",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/pdf"),
+        ],
+        &chart,
+    );
+    assert_eq!(response.status, 401);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Signed-in user unavailable")
+    );
+
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/charts/theme",
+        &[("X-EFBX-Access", &token), ("Content-Type", "text/plain")],
+        &chart,
+    );
+    assert_eq!(response.status, 415);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("Expected application/pdf"));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn gives_up_on_a_chart_that_holds_annotations() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let chart = chart_pdf("0 0 1 RG 10 20 m 110 20 l S\n", true);
+    let response = http_post(
+        server.local_addr,
+        "/efbx/charts/theme",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "application/pdf"),
+        ],
+        &chart,
+    );
+    assert_eq!(response.status, 422);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Chart vector conversion failed")
+    );
+    assert_eq!(
+        body["exceptionType"],
+        serde_json::json!("NotSupportedException")
+    );
+    assert_eq!(
+        body["detail"],
+        serde_json::json!("PDF annotations require the original viewer.")
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}

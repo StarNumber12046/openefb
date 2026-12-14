@@ -16,6 +16,7 @@ futures-util.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 iana-time-zone.workspace = true
+lopdf.workspace = true
 openefb-core.path = "../openefb-core"
 openefb-simconnect.path = "../openefb-simconnect"
 reqwest.workspace = true
@@ -37,5 +38,6 @@ windows = { workspace = true, features = ["Win32_NetworkManagement_IpHelper", "W
 aes-gcm.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
+lopdf.workspace = true
 openefb-appbin.path = "../openefb-appbin"
 tokio-tungstenite.workspace = true

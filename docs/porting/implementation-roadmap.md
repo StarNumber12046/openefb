@@ -113,6 +113,13 @@ are defined in the [backend specification](backend-spec.md).
   - [x] `GET /efbx/flights/current/track` reports the live track of the route
         of the flight and the difference of its points.
 - [ ] Charts.
+  - [x] `POST /efbx/charts/pdf-geometry` reads the straight lines of a page of a
+        chart for the viewer of PDF.
+  - [x] `POST /efbx/charts/theme` returns a chart in the colours of the night.
+  - [ ] `GET /efbx/charts` answers the list of the charts of the origin. It
+        waits for the replacement of the origin.
+  - [ ] `GET /efbx/tiles/*` and `GET /efbx/sigwx/*` proxy the tiles and the
+        weather of the origin. They wait for the replacement of the origin.
 - [x] The manuals of the account (`/efbx/manuals/get`,
       `/efbx/manuals/render`, `/efbx/manuals/upload`,
       `/efbx/manuals/createfolder`, `/efbx/manuals/rename`,

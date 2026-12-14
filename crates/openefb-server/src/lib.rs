@@ -21,6 +21,10 @@ mod airports_api;
 mod app_archive;
 mod app_catalogue;
 mod backgrounds;
+mod chart_geometry;
+mod chart_pdf;
+mod chart_theme;
+mod charts;
 mod cloud_api;
 mod connector_api;
 mod connector_http;
@@ -888,6 +892,8 @@ async fn dispatch(
         "/efbx/manuals/rename" => manuals::rename(State(state), method, request).await,
         "/efbx/manuals/delete" => manuals::delete(State(state), method, request).await,
         "/efbx/manuals/move" => manuals::move_document(State(state), method, request).await,
+        "/efbx/charts/pdf-geometry" => charts::pdf_geometry(method, request).await,
+        "/efbx/charts/theme" => charts::theme(State(state), method, headers, request).await,
         "/efbx/launcher" => launcher::launch(State(state), method, request).await,
         "/efbx/admin/msfslauncher" => launcher::msfs_launcher(State(state), method).await,
         "/efbx/launchpad/scan" => {
