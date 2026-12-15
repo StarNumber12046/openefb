@@ -220,3 +220,16 @@ are defined in the [backend specification](backend-spec.md).
         `GET /efbx/wf2024/vatsim-history/chunks/*` publish the history of
         VATSIM. The origin of the history is a setting of the server, because
         the service of efbX is to be replaced.
+- [x] The local preferences of the connector.
+  - [x] `GET` and `POST /efbx/settings/windows-startup` read and change the
+        preference of the start of Windows and the registration of the
+        current user.
+  - [x] `GET` and `POST /efbx/settings/backups` publish the folders of the
+        backups and remember the folder that the pilot chose.
+  - [x] `GET` and `POST /efbx/scratchpad` serve the drawing board of the
+        frontend and keep its state on the disk.
+  - [x] `GET` and `POST /efbx/privacy` serve and change the consent of the
+        privacy, which only the connector itself may read and change.
+  - [x] `POST /efbx/admin/path/exists` and `POST /efbx/admin/folderpicker`
+        check a path of the machine of the pilot and ask the dialog of the
+        file system for a folder.

@@ -11615,3 +11615,581 @@ fn reports_the_failure_of_the_hidden_electronic_flight_bag() {
 
     server.shutdown();
 }
+
+/// A registration of the start of Windows that only records its calls.
+#[derive(Default)]
+struct RecordedStartup {
+    calls: std::sync::Mutex<Vec<Option<String>>>,
+}
+
+impl RecordedStartup {
+    fn commands(&self) -> Vec<Option<String>> {
+        self.calls.lock().expect("the recorded calls").clone()
+    }
+}
+
+impl openefb_server::WindowsStartup for RecordedStartup {
+    fn register(&self, command: Option<&str>) -> Result<(), String> {
+        self.calls
+            .lock()
+            .expect("the recorded calls")
+            .push(command.map(str::to_owned));
+        Ok(())
+    }
+}
+
+/// A dialog that always chooses the same folder.
+struct FixedPathPicker {
+    answer: Option<PathBuf>,
+}
+
+impl openefb_server::PathPicker for FixedPathPicker {
+    fn pick_folder<'a>(
+        &'a self,
+        _current: Option<&'a Path>,
+        _title: &'a str,
+        _key: &'a str,
+    ) -> openefb_server::PathPickerAnswer<'a> {
+        let answer = self.answer.clone();
+        Box::pin(async move { Ok(answer) })
+    }
+}
+
+#[test]
+fn serves_the_preference_of_the_start_of_windows() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let startup = Arc::new(RecordedStartup::default());
+    server.set_windows_startup(Arc::clone(&startup) as Arc<dyn openefb_server::WindowsStartup>);
+    let token = shell_token(&server);
+
+    let read = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/settings/windows-startup",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(read.status, 200);
+    assert_eq!(read.header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&read.body).expect("valid startup JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["preference"], serde_json::json!("none"));
+
+    let invalid = http_post(
+        server.local_addr,
+        "/efbx/settings/windows-startup",
+        &[("X-EFBX-Access", &token)],
+        br#"{"preference":"sometimes"}"#,
+    );
+    assert_eq!(invalid.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&invalid.body).expect("valid startup JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("The Windows startup preference must be none, windowed, or host.")
+    );
+    assert!(startup.commands().is_empty());
+
+    let malformed = http_post(
+        server.local_addr,
+        "/efbx/settings/windows-startup",
+        &[("X-EFBX-Access", &token)],
+        b"not json",
+    );
+    assert_eq!(malformed.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&malformed.body).expect("valid startup JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_json"));
+
+    let changed = http_post(
+        server.local_addr,
+        "/efbx/settings/windows-startup",
+        &[("X-EFBX-Access", &token)],
+        br#"{"preference":"windowed"}"#,
+    );
+    assert_eq!(changed.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&changed.body).expect("valid startup JSON");
+    assert_eq!(body["preference"], serde_json::json!("windowed"));
+
+    // The registration of Windows points at the executable of the port and
+    // carries the argument of the window.
+    let commands = startup.commands();
+    assert_eq!(commands.len(), 1);
+    let command = commands[0].as_deref().expect("a registered command");
+    assert!(command.contains("--efbx-windows-startup-windowed"));
+    assert!(command.starts_with('"'));
+
+    // The preference is remembered in the settings file of the installation.
+    let settings: serde_json::Value = serde_json::from_slice(
+        &fs::read(app_data.join("Settings.json")).expect("read the settings file"),
+    )
+    .expect("valid settings JSON");
+    assert_eq!(
+        settings["root"]["windowsStartupPreference"],
+        serde_json::json!("windowed")
+    );
+
+    let read = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/settings/windows-startup",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value = serde_json::from_slice(&read.body).expect("valid startup JSON");
+    assert_eq!(body["preference"], serde_json::json!("windowed"));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_settings_of_the_backups() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let read = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/settings/backups",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(read.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&read.body).expect("valid backup JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["custom"], serde_json::json!(false));
+    assert_eq!(body["location"], serde_json::json!(""));
+    assert_eq!(
+        body["settingsMirrorFolder"],
+        serde_json::json!("Not enabled")
+    );
+    assert_eq!(
+        body["logbookMirrorFolder"],
+        serde_json::json!("Not enabled")
+    );
+    assert_eq!(
+        body["settingsBackupFolder"],
+        serde_json::json!(app_data.to_string_lossy())
+    );
+
+    let invalid = http_post(
+        server.local_addr,
+        "/efbx/settings/backups",
+        &[("X-EFBX-Access", &token)],
+        br#"{"action":"rename"}"#,
+    );
+    assert_eq!(invalid.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&invalid.body).expect("valid backup JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_action"));
+
+    // The port has no window of its own, so the dialog of the file system is
+    // not available until the shell provides it.
+    let unavailable = http_post(
+        server.local_addr,
+        "/efbx/settings/backups",
+        &[("X-EFBX-Access", &token)],
+        br#"{"action":"select"}"#,
+    );
+    assert_eq!(unavailable.status, 503);
+    let body: serde_json::Value =
+        serde_json::from_slice(&unavailable.body).expect("valid backup JSON");
+    assert_eq!(body["error"], serde_json::json!("gui_not_available"));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn remembers_the_folder_of_the_backups() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    let backups = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_path_picker(Arc::new(FixedPathPicker {
+        answer: Some(backups.clone()),
+    }) as Arc<dyn openefb_server::PathPicker>);
+    let token = shell_token(&server);
+
+    let selected = http_post(
+        server.local_addr,
+        "/efbx/settings/backups",
+        &[("X-EFBX-Access", &token)],
+        br#"{"action":"select"}"#,
+    );
+    assert_eq!(selected.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&selected.body).expect("valid backup JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["custom"], serde_json::json!(true));
+    assert_eq!(
+        body["location"],
+        serde_json::json!(backups.to_string_lossy())
+    );
+
+    // The original creates the folders of the mirrors and remembers the
+    // choice in the preferences of the installation.
+    assert!(backups.join("Settings").join("History").is_dir());
+    let preferences: serde_json::Value = serde_json::from_slice(
+        &fs::read(app_data.join("BackupPreferences.json")).expect("read the preferences"),
+    )
+    .expect("valid preferences JSON");
+    assert_eq!(preferences["version"], serde_json::json!(1));
+    assert_eq!(
+        preferences["root"],
+        serde_json::json!(backups.to_string_lossy())
+    );
+    assert!(preferences["updatedUtc"].is_string());
+
+    let read = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/settings/backups",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value = serde_json::from_slice(&read.body).expect("valid backup JSON");
+    assert_eq!(body["custom"], serde_json::json!(true));
+    assert_eq!(
+        body["settingsMirrorFolder"],
+        serde_json::json!(backups.join("Settings").to_string_lossy())
+    );
+
+    let reset = http_post(
+        server.local_addr,
+        "/efbx/settings/backups",
+        &[("X-EFBX-Access", &token)],
+        br#"{"action":"reset"}"#,
+    );
+    assert_eq!(reset.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&reset.body).expect("valid backup JSON");
+    assert_eq!(body["custom"], serde_json::json!(false));
+    assert_eq!(body["location"], serde_json::json!(""));
+    assert!(!app_data.join("BackupPreferences.json").exists());
+
+    let _ = fs::remove_dir_all(&app_data);
+    let _ = fs::remove_dir_all(&backups);
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_scratchpad_of_the_frontend() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let read = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/scratchpad",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(read.status, 200);
+    assert_eq!(
+        read.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&read.body).expect("valid scratchpad JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["changed"], serde_json::json!(false));
+    assert_eq!(body["version"], serde_json::json!(1));
+    assert_eq!(body["revision"], serde_json::json!(0));
+    assert_eq!(body["pads"], serde_json::json!({}));
+
+    let invalid = http_post(
+        server.local_addr,
+        "/efbx/scratchpad",
+        &[("X-EFBX-Access", &token)],
+        br#"{"padId":"other","imageDataUrl":"","width":10,"height":10}"#,
+    );
+    assert_eq!(invalid.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&invalid.body).expect("valid scratchpad JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_scratchpad_pad"));
+
+    let invalid_image = http_post(
+        server.local_addr,
+        "/efbx/scratchpad",
+        &[("X-EFBX-Access", &token)],
+        br#"{"padId":"main","imageDataUrl":"data:text/plain;base64,AA==","width":10,"height":10}"#,
+    );
+    assert_eq!(invalid_image.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&invalid_image.body).expect("valid scratchpad JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_scratchpad_image"));
+
+    let malformed = http_post(
+        server.local_addr,
+        "/efbx/scratchpad",
+        &[("X-EFBX-Access", &token)],
+        b"{",
+    );
+    assert_eq!(malformed.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&malformed.body).expect("valid scratchpad JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_json"));
+
+    let stored = http_post(
+        server.local_addr,
+        "/efbx/scratchpad",
+        &[("X-EFBX-Access", &token)],
+        br#"{"padId":"main","imageDataUrl":"data:image/png;base64,AA==","width":800,"height":600,"knownRevision":0}"#,
+    );
+    assert_eq!(stored.status, 200);
+    assert_eq!(stored.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&stored.body).expect("valid scratchpad JSON");
+    assert_eq!(body["padId"], serde_json::json!("main"));
+    assert_eq!(body["padRevision"], serde_json::json!(1));
+
+    let read = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/scratchpad",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&read.body).expect("valid scratchpad JSON");
+    assert_eq!(body["changed"], serde_json::json!(true));
+    assert_eq!(body["revision"], serde_json::json!(1));
+    assert_eq!(body["pads"]["main"]["width"], serde_json::json!(800));
+    assert_eq!(body["pads"]["main"]["height"], serde_json::json!(600));
+
+    // The frontend that already knows the revision receives no pad.
+    let known = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/scratchpad?since=1",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&known.body).expect("valid scratchpad JSON");
+    assert_eq!(body["changed"], serde_json::json!(false));
+    assert_eq!(body["pads"], serde_json::json!({}));
+
+    // The original keeps the pad of the main panel only.
+    let state: serde_json::Value = serde_json::from_slice(
+        &fs::read(app_data.join("scratchpad.json")).expect("read the scratchpad"),
+    )
+    .expect("valid scratchpad JSON");
+    assert_eq!(state["Version"], serde_json::json!(1));
+    assert_eq!(state["Revision"], serde_json::json!(1));
+    assert_eq!(state["Pads"]["main"]["Width"], serde_json::json!(800));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_consent_of_the_privacy() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+    let origin = format!("http://{}", server.local_addr);
+
+    // The original only serves the privacy to a request of the connector.
+    let foreign = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/privacy",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(foreign.status, 403);
+    assert_eq!(foreign.header("cache-control"), Some("no-store"));
+    assert_eq!(foreign.header("pragma"), Some("no-cache"));
+    assert_eq!(foreign.header("access-control-allow-origin"), None);
+    let body: serde_json::Value =
+        serde_json::from_slice(&foreign.body).expect("valid privacy JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("same_origin_request_required")
+    );
+
+    let read = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/privacy",
+        &[("X-EFBX-Access", &token), ("Origin", &origin)],
+    );
+    assert_eq!(read.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&read.body).expect("valid privacy JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["privacy"]["aggregateUsage"], serde_json::json!(false));
+    assert_eq!(
+        body["privacy"]["crashDiagnostics"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        body["required"]["essentialStorage"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        body["required"]["localConnectorCommunication"],
+        serde_json::json!(true)
+    );
+
+    // The original only changes the privacy when the request carries the
+    // marker of the privacy.
+    let unmarked = http_post(
+        server.local_addr,
+        "/efbx/privacy",
+        &[("X-EFBX-Access", &token), ("Origin", &origin)],
+        br#"{"aggregateUsage":true}"#,
+    );
+    assert_eq!(unmarked.status, 403);
+    let body: serde_json::Value =
+        serde_json::from_slice(&unmarked.body).expect("valid privacy JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("same_origin_request_required")
+    );
+
+    let invalid = http_post(
+        server.local_addr,
+        "/efbx/privacy",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", &origin),
+            ("X-EFBX-Privacy", "1"),
+        ],
+        br#"{"aggregateUsage":"yes"}"#,
+    );
+    assert_eq!(invalid.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&invalid.body).expect("valid privacy JSON");
+    assert_eq!(body["error"], serde_json::json!("boolean_required"));
+    assert_eq!(body["field"], serde_json::json!("aggregateUsage"));
+
+    let stored = http_post(
+        server.local_addr,
+        "/efbx/privacy",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", &origin),
+            ("X-EFBX-Privacy", "1"),
+        ],
+        br#"{"aggregateUsage":true,"crashDiagnostics":false}"#,
+    );
+    assert_eq!(stored.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&stored.body).expect("valid privacy JSON");
+    assert_eq!(body["privacy"]["aggregateUsage"], serde_json::json!(true));
+
+    let consent: serde_json::Value = serde_json::from_slice(
+        &fs::read(app_data.join("PrivacyConsent.json")).expect("read the consent"),
+    )
+    .expect("valid consent JSON");
+    assert_eq!(consent["privacyConsentVersion"], serde_json::json!("1.0"));
+    assert_eq!(consent["aggregateUsage"], serde_json::json!(true));
+    assert_eq!(consent["essentialStorage"], serde_json::json!(true));
+    assert_eq!(consent["licenceChecks"], serde_json::json!(true));
+    assert_eq!(consent["updateChecks"], serde_json::json!(true));
+    assert_eq!(
+        consent["localConnectorCommunication"],
+        serde_json::json!(true)
+    );
+    assert!(consent["acceptedAtUtc"].is_string());
+    assert!(consent["updatedAtUtc"].is_string());
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn checks_a_path_of_the_machine_of_the_pilot() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let missing = http_post(
+        server.local_addr,
+        "/efbx/admin/path/exists",
+        &[("X-EFBX-Access", &token)],
+        br#"{"path":"   "}"#,
+    );
+    assert_eq!(missing.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&missing.body).expect("valid path JSON");
+    assert_eq!(body["error"], serde_json::json!("missing_path"));
+    assert_eq!(body["exists"], serde_json::json!(false));
+
+    let malformed = http_post(
+        server.local_addr,
+        "/efbx/admin/path/exists",
+        &[("X-EFBX-Access", &token)],
+        b"not json",
+    );
+    assert_eq!(malformed.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&malformed.body).expect("valid path JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_json"));
+
+    // The original expects a folder when the key of the setting does not name
+    // an executable.
+    let folder = http_post(
+        server.local_addr,
+        "/efbx/admin/path/exists",
+        &[("X-EFBX-Access", &token)],
+        br#"{"path":"%TEMP%"}"#,
+    );
+    assert_eq!(folder.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&folder.body).expect("valid path JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["kind"], serde_json::json!("directory"));
+    assert_eq!(body["expectedExtension"], serde_json::json!(""));
+    assert!(!body["path"].as_str().unwrap_or_default().contains("%TEMP%"));
+
+    // The original expects an executable when the key of the setting names
+    // one, and it compares the extension of the file.
+    let executable = http_post(
+        server.local_addr,
+        "/efbx/admin/path/exists",
+        &[("X-EFBX-Access", &token)],
+        br#"{"path":"%TEMP%","pathKey":"launch.exePath"}"#,
+    );
+    assert_eq!(executable.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&executable.body).expect("valid path JSON");
+    assert_eq!(body["kind"], serde_json::json!("file"));
+    assert_eq!(body["expectedExtension"], serde_json::json!(".exe"));
+    assert_eq!(body["exists"], serde_json::json!(false));
+    assert_eq!(
+        body["message"],
+        serde_json::json!("The selected file could not be found.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn asks_the_dialog_of_the_file_system_for_a_folder() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let backups = test_app_data();
+    server.set_path_picker(Arc::new(FixedPathPicker {
+        answer: Some(backups.clone()),
+    }) as Arc<dyn openefb_server::PathPicker>);
+    let token = shell_token(&server);
+
+    let chosen = http_post(
+        server.local_addr,
+        "/efbx/admin/folderpicker",
+        &[("X-EFBX-Access", &token)],
+        br#"{"requestID":"pick-1","options":{"pathKey":"simPath","simKey":"msfs"}}"#,
+    );
+    assert_eq!(chosen.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&chosen.body).expect("valid picker JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["requestID"], serde_json::json!("pick-1"));
+    assert_eq!(body["cancelled"], serde_json::json!(false));
+    assert_eq!(body["path"], serde_json::json!(backups.to_string_lossy()));
+
+    let _ = fs::remove_dir_all(&backups);
+    server.shutdown();
+}

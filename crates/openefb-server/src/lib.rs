@@ -49,6 +49,7 @@ mod installed_version;
 mod installer;
 mod jetway;
 mod launcher;
+mod local_preferences;
 mod local_time;
 mod logbook;
 mod logbook_repair;
@@ -100,6 +101,7 @@ pub use connector_api::ApiAccountError;
 pub use fenix_efb::{FenixEfbError, FenixEfbImporter, FenixEfbSlot};
 pub use installed_version::installed_efbx_version;
 pub use jetway::{JetwayContext, NativeJetway, NativeParking};
+pub use local_preferences::{PathPicker, PathPickerAnswer, WindowsStartup};
 pub use oauth::OAuthConfig;
 pub use pmdg_cdu::{PmdgCduKey, PmdgCduScreen};
 pub use runways::{Runway, RunwayCache, RunwayDataset};
@@ -185,6 +187,8 @@ pub struct ServerHandle {
     wf2024: Arc<wf2024::Wf2024Store>,
     /// The cache of the history of VATSIM.
     vatsim_history: Arc<vatsim_history::VatsimHistoryCache>,
+    /// The seams of the routes of the local preferences.
+    local_preferences: local_preferences::LocalPreferences,
 }
 
 impl ServerHandle {
@@ -740,6 +744,31 @@ impl ServerHandle {
         self.vatsim_history.set_directory(directory);
     }
 
+    /// Selects the registration of efbX in the start of Windows.
+    ///
+    /// The original writes the registration into the registry of the current
+    /// user. The seam exists so that the tests do not change the registration
+    /// of the machine of the pilot.
+    pub fn set_windows_startup(&self, startup: Arc<dyn local_preferences::WindowsStartup>) {
+        self.local_preferences.set_windows_startup(startup);
+    }
+
+    /// Selects the dialog that asks the pilot for a folder.
+    ///
+    /// The original opens the dialog of the file system in the window of the
+    /// connector. The shell of the port provides the dialog.
+    pub fn set_path_picker(&self, picker: Arc<dyn local_preferences::PathPicker>) {
+        self.local_preferences.set_path_picker(picker);
+    }
+
+    /// Selects the executable that the start of Windows launches.
+    ///
+    /// The original registers its launcher. The port registers the
+    /// executable of the shell until the launcher of the port is packaged.
+    pub fn set_startup_executable(&self, executable: Option<std::path::PathBuf>) {
+        self.local_preferences.set_startup_executable(executable);
+    }
+
     /// Selects the address of the GraphQL service of the Fenix aircraft.
     ///
     /// The original talks to the service that the simulator of the Fenix
@@ -932,6 +961,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let vatsim_history = Arc::new(vatsim_history::VatsimHistoryCache::new(
         vatsim_history::VatsimHistoryCache::default_directory(),
     ));
+    // The original registers efbX in the start of Windows and asks the
+    // window of the connector for a folder.
+    let local_preferences = local_preferences::LocalPreferences::default();
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -992,6 +1024,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         manual_door_commands: Arc::new(AtomicI64::new(0)),
         wf2024: Arc::clone(&wf2024),
         vatsim_history: Arc::clone(&vatsim_history),
+        local_preferences: local_preferences.clone(),
     };
     let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1059,6 +1092,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         fslabs: Some(Arc::clone(&fslabs)),
         wf2024: Arc::clone(&wf2024),
         vatsim_history: Arc::clone(&vatsim_history),
+        local_preferences: local_preferences.clone(),
     })
 }
 
@@ -1110,6 +1144,20 @@ async fn dispatch(
         }
         "/efbx/settings/get" => frontend_api::settings_get(State(state), method).await,
         "/efbx/settings/store" => frontend_api::settings_store(State(state), method, request).await,
+        "/efbx/scratchpad" => local_preferences::scratchpad(State(state), method, request).await,
+        "/efbx/privacy" => local_preferences::privacy(State(state), method, headers, request).await,
+        "/efbx/settings/windows-startup" => {
+            local_preferences::windows_startup(State(state), method, connect_info, request).await
+        }
+        "/efbx/settings/backups" => {
+            local_preferences::backup_settings(State(state), method, request).await
+        }
+        "/efbx/admin/path/exists" => {
+            local_preferences::path_exists(State(state), method, request).await
+        }
+        "/efbx/admin/folderpicker" => {
+            local_preferences::folder_picker(State(state), method, request).await
+        }
         "/efbx/settings/apps" => frontend_api::app_catalogue(State(state), method).await,
         "/efbx/settings/appids" => frontend_api::app_ids(State(state), method).await,
         "/efbx/settings/user" => frontend_api::sync_user_apps(State(state), method, request).await,
@@ -1440,6 +1488,8 @@ struct AppState {
     wf2024: Arc<wf2024::Wf2024Store>,
     /// The cache of the history of VATSIM.
     vatsim_history: Arc<vatsim_history::VatsimHistoryCache>,
+    /// The seams of the routes of the local preferences.
+    local_preferences: local_preferences::LocalPreferences,
 }
 
 impl AppState {

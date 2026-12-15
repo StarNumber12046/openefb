@@ -259,6 +259,38 @@ fn restore_session(installed_version: Option<&str>) -> Option<RestoredSession> {
     })
 }
 
+/// The way that Windows started efbX.
+///
+/// The original registers two commands in the start of Windows: one opens the
+/// window of efbX and the other keeps the connector in the tray of Windows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartupMode {
+    /// The pilot started efbX himself.
+    Interactive,
+    /// Windows started efbX with the argument of the window.
+    Windowed,
+    /// Windows started efbX with the argument of the host.
+    Host,
+}
+
+impl StartupMode {
+    /// Reads the mode from the arguments of the process.
+    fn from_arguments<I>(arguments: I) -> Self
+    where
+        I: IntoIterator<Item = String>,
+    {
+        let mut mode = Self::Interactive;
+        for argument in arguments {
+            match argument.as_str() {
+                "--efbx-windows-startup-host" => mode = Self::Host,
+                "--efbx-windows-startup-windowed" => mode = Self::Windowed,
+                _ => {}
+            }
+        }
+        mode
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -347,6 +379,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let update_report = Rc::new(update_report);
 
+    // The original starts without a window when Windows starts efbX in the
+    // host mode. The port keeps the connector alive and serves the frontend
+    // of the pilot without opening a window of its own.
+    let startup_mode = StartupMode::from_arguments(std::env::args().skip(1));
+    if startup_mode == StartupMode::Host {
+        info!("OpenEFB started in the host mode; no window was opened");
+    }
+
     // The original connector loads the aircraft profiles when it starts.
     // The catalogue decides which route the fuel and the payload adapters
     // use for the loaded aircraft.
@@ -360,6 +400,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let server_addr = Rc::new(server.local_addr.to_string());
 
     application().run(move |cx| {
+        if startup_mode == StartupMode::Host {
+            // The host mode of the original keeps the connector running in
+            // the tray of Windows without opening the window of efbX.
+            return;
+        }
         let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
         let update_report = Rc::clone(&update_report);
         cx.open_window(

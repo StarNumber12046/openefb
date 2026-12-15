@@ -79,8 +79,28 @@ impl AppDataPaths {
         self.root().map(|root| root.join("Screenshots"))
     }
 
-    fn privacy_consent_path(&self) -> Option<PathBuf> {
+    /// The file that holds the consent of the privacy.
+    ///
+    /// The original keeps the consent of the privacy next to its settings
+    /// file, because the consent belongs to the installation and not to the
+    /// account.
+    pub(crate) fn privacy_consent_path(&self) -> Option<PathBuf> {
         self.root().map(|root| root.join("PrivacyConsent.json"))
+    }
+
+    /// The file that holds the scratchpad of the frontend.
+    ///
+    /// The original keeps the scratchpad with the data of the account, because
+    /// the pad belongs to the pilot and not to the installation.
+    pub(crate) fn scratchpad_path(&self) -> Option<PathBuf> {
+        self.root().map(|root| root.join("scratchpad.json"))
+    }
+
+    /// The file that holds the folder of the backups.
+    ///
+    /// The original keeps the choice of the pilot next to its settings file.
+    pub(crate) fn backup_preferences_path(&self) -> Option<PathBuf> {
+        self.root().map(|root| root.join("BackupPreferences.json"))
     }
 
     fn private_app_data(&self) -> Option<PathBuf> {
