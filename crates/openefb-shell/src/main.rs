@@ -523,8 +523,14 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     info!(address = %server.local_addr, "OpenEFB server listening");
     let server_addr = Rc::new(server.local_addr.to_string());
+    // The connector and the window of efbX live in different threads, so the
+    // commands of the window travel through a shared control that the shell
+    // of the port polls.
+    let gui = server.gui_control();
 
     application().run(move |cx| {
+        poll_gui_commands(cx, gui.clone());
+
         if startup_mode == StartupMode::Host {
             // The host mode of the original keeps the connector running in
             // the tray of Windows without opening the window of efbX.
@@ -572,4 +578,51 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
 
     Ok(())
+}
+
+/// The time that the shell waits between two polls of the commands of the
+/// connector.
+const GUI_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Polls the commands that the connector of efbX sends to the window.
+///
+/// The original connector owns the window of efbX and closes it itself when
+/// the frontend asks for it. The port splits the connector and the window, so
+/// the shell carries the commands out:
+///
+/// - The window closes and the connector keeps running, like the host mode of
+///   the original.
+/// - The application starts again and this instance leaves, like the restart
+///   of the original.
+fn poll_gui_commands(cx: &mut gpui::App, gui: openefb_server::GuiControl) {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(GUI_POLL_INTERVAL).await;
+            let Some(command) = gui.take() else {
+                continue;
+            };
+            match command {
+                openefb_server::GuiCommand::KillGui => {
+                    info!("The window of efbX was closed through the API of the connector");
+                    cx.update(|app| {
+                        // The original keeps the connector in its host mode
+                        // after the window closes, so the port keeps the
+                        // process alive as well.
+                        app.set_quit_mode(gpui::QuitMode::Explicit);
+                        for window in app.windows() {
+                            let _ = window.update(&mut *app, |_, window, _| window.remove_window());
+                        }
+                    });
+                }
+                openefb_server::GuiCommand::Restart => {
+                    info!("efbX is starting again after a request of the frontend");
+                    if let Err(error) = update::restart_after_request() {
+                        tracing::error!(%error, "efbX could not start itself again");
+                    }
+                    cx.update(|app| app.quit());
+                }
+            }
+        }
+    })
+    .detach();
 }

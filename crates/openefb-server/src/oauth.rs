@@ -269,6 +269,34 @@ impl OAuthService {
         Ok(body)
     }
 
+    /// Clears the VATSIM connection of an account.
+    ///
+    /// The original clears the connection of the account when the pilot logs
+    /// out, so that the application of efbX never shows the connection of a
+    /// session that ended.
+    pub(crate) fn clear_connection(&self, account: Option<&str>) {
+        let Some(account) = account.map(str::trim).filter(|account| !account.is_empty()) else {
+            return;
+        };
+        let Some(root) = self
+            .user_data_root
+            .read()
+            .ok()
+            .and_then(|root| root.as_deref().map(Path::to_path_buf))
+        else {
+            return;
+        };
+        let path = root
+            .join(safe_user_folder_name(account))
+            .join("Vatsim.json");
+        let _ = std::fs::remove_file(path);
+        // The original forgets the state of the authorization that waits for
+        // its answer.
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = None;
+        }
+    }
+
     fn save_connection(
         &self,
         account: Option<&str>,

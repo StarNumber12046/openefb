@@ -27,6 +27,8 @@ pub const PARENT_ARGUMENT_PREFIX: &str = "--efbx-update-parent=";
 pub const READY_ARGUMENT_PREFIX: &str = "--efbx-update-ready=";
 /// The argument that tells the application that it starts after an update.
 pub const AFTER_UPDATE_ARGUMENT: &str = "--efbx-after-update";
+/// The argument that tells the application that a launcher started it.
+pub const LAUNCHED_BY_LAUNCHER_ARGUMENT: &str = "--efbx-launched-by-launcher";
 /// The prefix of the argument that carries the process that the application
 /// waits for before it starts.
 pub const RESTART_WAIT_ARGUMENT_PREFIX: &str = "--efbx-restart-wait=";
@@ -284,6 +286,29 @@ pub fn restart_application(startup_mode: Option<&str>) -> Result<(), UpdateError
     if let Some(mode) = startup_mode {
         command.arg(mode);
     }
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    hide_console(&mut command);
+    command.spawn()?;
+    Ok(())
+}
+
+/// Starts the application again after a request of the frontend.
+///
+/// The original connector starts itself again with the arguments
+/// `--efbx-launched-by-launcher` and `--efbx-restart-wait=<the process>` and
+/// leaves. The new process waits for the process to leave before it takes the
+/// mutex of the single instance, so that the two processes never write the
+/// same files at the same time.
+pub fn restart_after_request() -> Result<(), UpdateError> {
+    let executable = std::env::current_exe()?;
+    let mut command = std::process::Command::new(executable);
+    command.arg(LAUNCHED_BY_LAUNCHER_ARGUMENT).arg(format!(
+        "{RESTART_WAIT_ARGUMENT_PREFIX}{}",
+        std::process::id()
+    ));
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

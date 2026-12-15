@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 use tracing::{error, info};
 
 mod account_session;
+mod admin_api;
 mod aircraft_adapters;
 mod aircraft_context;
 mod aircraft_fuel;
@@ -48,11 +49,13 @@ mod fslabs;
 mod fuel_api;
 mod fuel_core;
 mod gsx;
+mod gui_control;
 mod installed_aircraft;
 mod installed_version;
 mod installer;
 mod jetway;
 mod launcher;
+mod local_ipv4;
 mod local_preferences;
 mod local_time;
 mod logbook;
@@ -106,6 +109,7 @@ pub use app_archive::ArchiveKeyError;
 pub use app_catalogue::AppCatalogueEntry;
 pub use connector_api::ApiAccountError;
 pub use fenix_efb::{FenixEfbError, FenixEfbImporter, FenixEfbSlot};
+pub use gui_control::{GuiCommand, GuiControl};
 pub use installed_version::installed_efbx_version;
 pub use jetway::{JetwayContext, NativeJetway, NativeParking};
 pub use local_preferences::{PathPicker, PathPickerAnswer, WindowsStartup};
@@ -204,9 +208,33 @@ pub struct ServerHandle {
     local_preferences: local_preferences::LocalPreferences,
     /// The relays of the services of efbX and of its partners.
     origin_proxy: Arc<origin_proxy::OriginProxy>,
+    /// The commands that the connector sends to the window of efbX.
+    gui: Arc<gui_control::GuiControl>,
 }
 
 impl ServerHandle {
+    /// The command that the window of efbX has to carry out.
+    ///
+    /// The original closes its own window and starts itself again. The port
+    /// splits the connector and the window, so the shell of the port takes
+    /// the command and carries it out.
+    pub fn take_gui_command(&self) -> Option<GuiCommand> {
+        self.gui.take()
+    }
+
+    /// Whether the connector waits for the window of efbX to carry out a
+    /// command.
+    pub fn has_gui_command(&self) -> bool {
+        self.gui.is_pending()
+    }
+
+    /// The shared control of the window of efbX.
+    ///
+    /// The shell of the port polls the control, because the window of efbX
+    /// and the connector of efbX live in different threads.
+    pub fn gui_control(&self) -> GuiControl {
+        (*self.gui).clone()
+    }
     /// Binds the verified account used when signing frontend API requests.
     pub fn bind_account(&self, account: &str) -> Result<(), ApiAccountError> {
         self.api_access.bind_account(account)
@@ -1142,6 +1170,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // addresses are configurable, because the services of efbX are to be
     // replaced.
     let origin_proxy = Arc::new(origin_proxy::OriginProxy::new());
+    // The connector and the window of efbX live in different threads, so the
+    // commands of the window travel through a shared object.
+    let gui = Arc::new(gui_control::GuiControl::new());
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -1208,6 +1239,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         vatsim_history: Arc::clone(&vatsim_history),
         local_preferences: local_preferences.clone(),
         origin_proxy: Arc::clone(&origin_proxy),
+        gui: Arc::clone(&gui),
+        session_id: generate_session_id(),
     };
     let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1280,7 +1313,31 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         vatsim_history: Arc::clone(&vatsim_history),
         local_preferences: local_preferences.clone(),
         origin_proxy: Arc::clone(&origin_proxy),
+        gui: Arc::clone(&gui),
     })
+}
+
+/// The identifier of the session of the connector.
+///
+/// The original builds the identifier from the moment of the start and six
+/// random bytes, and keeps it for the whole run of the connector.
+fn generate_session_id() -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default();
+    let mut bytes = [0_u8; 6];
+    if getrandom::fill(&mut bytes).is_err() {
+        // The original never fails, because the system always has random
+        // bytes. The port falls back to the moment of the start, so that the
+        // identifier stays unique enough for the frontend.
+        return format!("{millis}-{:012x}", millis & 0xffff_ffff_ffff);
+    }
+    let random = bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("{millis}-{random}")
 }
 
 fn router(state: AppState, api_access: Arc<connector_api::ConnectorApiAccess>) -> Router {
@@ -1345,6 +1402,15 @@ async fn dispatch(
         "/efbx/admin/folderpicker" => {
             local_preferences::folder_picker(State(state), method, request).await
         }
+        "/efbx/admin/ipv4" | "/efbx/admin/localips" => {
+            admin_api::local_ipv4(State(state), method).await
+        }
+        "/efbx/admin/sessionid" => admin_api::session_id(State(state), method).await,
+        "/efbx/admin/killgui" => admin_api::kill_gui(State(state), method).await,
+        "/efbx/user/logout" => admin_api::logout(State(state), method).await,
+        "/efbx/auth/retry" => admin_api::auth_retry(State(state), method).await,
+        "/efbx/settings/createuser" => admin_api::create_user(State(state), method, request).await,
+        "/efbx/image/get" => admin_api::image_get(State(state), method).await,
         "/efbx/settings/apps" => frontend_api::app_catalogue(State(state), method).await,
         "/efbx/settings/appids" => frontend_api::app_ids(State(state), method).await,
         "/efbx/settings/user" => frontend_api::sync_user_apps(State(state), method, request).await,
@@ -1728,9 +1794,21 @@ struct AppState {
     local_preferences: local_preferences::LocalPreferences,
     /// The relays of the services of efbX and of its partners.
     origin_proxy: Arc<origin_proxy::OriginProxy>,
+    /// The commands that the connector sends to the window of efbX.
+    gui: Arc<gui_control::GuiControl>,
+    /// The identifier of the session of the connector.
+    ///
+    /// The original keeps the same identifier for the whole run of the
+    /// connector.
+    session_id: String,
 }
 
 impl AppState {
+    /// The identifier of the session of the connector.
+    fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
     /// The path of the logbook of the account.
     fn logbook_path(&self) -> Option<std::path::PathBuf> {
         self.app_data

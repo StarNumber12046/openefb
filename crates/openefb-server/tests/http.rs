@@ -14903,3 +14903,289 @@ fn reports_the_share_of_a_screenshot_that_the_service_refuses() {
     let _ = fs::remove_dir_all(&app_data);
     server.shutdown();
 }
+
+#[test]
+fn publishes_the_local_addresses_of_the_machine() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    for path in ["/efbx/admin/ipv4", "/efbx/admin/localips"] {
+        let response = http_request(server.local_addr, "GET", path, &[("X-EFBX-Access", &token)]);
+        assert_eq!(response.status, 200, "the route {path} answers");
+        assert_eq!(response.header("content-type"), Some("application/json"));
+        assert_eq!(
+            response.header("cache-control"),
+            Some("no-store, no-cache, must-revalidate, max-age=0")
+        );
+        assert_eq!(response.header("pragma"), Some("no-cache"));
+
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid answer JSON");
+        assert!(body["success"].is_boolean(), "the answer names the success");
+        assert!(body["hostName"].is_string(), "the answer names the machine");
+        assert_eq!(
+            body["remoteConnAddr"], body["remoteConnAddr_BU"],
+            "the original publishes the same address twice"
+        );
+        assert!(body["count"].is_u64(), "the answer counts the addresses");
+        assert!(
+            body["addresses"].is_array(),
+            "the answer lists the addresses"
+        );
+        assert!(
+            body["interfaces"].is_array(),
+            "the answer lists the interfaces"
+        );
+        for interface in body["interfaces"]
+            .as_array()
+            .expect("the list of the interfaces")
+        {
+            assert!(interface["interfaceName"].is_string());
+            assert!(interface["description"].is_string());
+            assert!(interface["type"].is_string());
+            assert!(interface["ipv4"].is_string());
+            assert!(interface["subnetMask"].is_string());
+            assert!(interface["isPrivate"].is_boolean());
+            assert!(interface["isLinkLocal"].is_boolean());
+            assert!(interface["hasDefaultGateway"].is_boolean());
+            assert!(interface["selected"].is_boolean());
+        }
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_session_of_the_connector() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/admin/sessionid",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    let session_id = body["sessionID"]
+        .as_str()
+        .expect("the identifier of the session")
+        .to_owned();
+    assert!(session_id.contains('-'), "the identifier names the moment");
+    assert_eq!(
+        session_id.split('-').nth(1).map(str::len),
+        Some(12),
+        "the identifier ends with twelve hexadecimal characters"
+    );
+
+    // The original keeps the same identifier for the whole run of the
+    // connector.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/admin/sessionid",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["sessionID"], serde_json::json!(session_id));
+
+    server.shutdown();
+}
+
+#[test]
+fn closes_the_window_of_efbx_through_the_api() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/admin/killgui",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["guiKilled"], serde_json::json!(true));
+
+    assert_eq!(
+        server.take_gui_command(),
+        Some(openefb_server::GuiCommand::KillGui),
+        "the window of efbX closes"
+    );
+    assert_eq!(server.take_gui_command(), None, "the command is taken once");
+
+    server.shutdown();
+}
+
+#[test]
+fn restarts_efbx_after_a_logout() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/user/logout",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["message"],
+        serde_json::json!("Logging out and restarting.")
+    );
+
+    assert_eq!(
+        server.take_gui_command(),
+        Some(openefb_server::GuiCommand::Restart),
+        "efbX starts again"
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn restarts_efbx_after_a_retry_of_the_authentication() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/auth/retry",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["restarting"], serde_json::json!(true));
+
+    assert_eq!(
+        server.take_gui_command(),
+        Some(openefb_server::GuiCommand::Restart),
+        "efbX starts again"
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn creates_the_user_of_the_settings() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/settings/createuser",
+        &[("X-EFBX-Access", &token)],
+        b"54321",
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("text/plain"));
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "CreateUser data received and stored successfully."
+    );
+
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(app_data.join("Settings.json")).expect("read"))
+            .expect("valid settings JSON");
+    assert_eq!(
+        settings["54321"]["index"]["userID"],
+        serde_json::json!("54321")
+    );
+    assert_eq!(
+        settings["54321"]["index"]["username"],
+        serde_json::json!("temp")
+    );
+
+    // The original refuses a request without an identifier of the account.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/settings/createuser",
+        &[("X-EFBX-Access", &token)],
+        b"   ",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Invalid or missing user ID.")
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_custom_background_of_the_pilot() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    // The original answers the request with an error when the pilot never
+    // chose a background.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/image/get",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 404);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("custom_background_not_found")
+    );
+
+    let images = app_data.join("img");
+    fs::create_dir_all(&images).expect("create the folder of the background");
+    fs::write(
+        images.join("bg.json"),
+        r#"{"image":"data:image/png;base64,AA=="}"#,
+    )
+    .expect("write the background of the pilot");
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/image/get",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    assert_eq!(
+        response.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        r#"{"image":"data:image/png;base64,AA=="}"#
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}

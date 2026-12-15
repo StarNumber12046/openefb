@@ -39,6 +39,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The plan of SimBrief and its import into the Fenix aircraft](fenix-simbrief.md)
 - [The local data of the WF2024 application](wf2024-data.md)
 - [The local preferences of the connector](local-preferences.md)
+- [The administrative routes of the connector](admin-routes.md)
 - [The legacy fuel routes of the simulator](simdata-fuel.md)
 - [The connection of Navigraph](navigraph-auth.md)
 - [The downloads of the applications](app-downloads.md)
