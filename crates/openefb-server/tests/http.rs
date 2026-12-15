@@ -2620,6 +2620,13 @@ struct FakeAircraft {
     written_equipment: std::sync::Mutex<Vec<String>>,
     written_gpu: std::sync::Mutex<Vec<String>>,
     written_events: std::sync::Mutex<Vec<(u32, String, u32, u32)>>,
+    written_comm_bus: std::sync::Mutex<
+        Vec<(
+            String,
+            openefb_simconnect::transport::CommBusBroadcast,
+            Vec<u8>,
+        )>,
+    >,
 }
 
 impl FakeAircraft {
@@ -2657,6 +2664,7 @@ impl FakeAircraft {
             written_equipment: std::sync::Mutex::new(Vec::new()),
             written_gpu: std::sync::Mutex::new(Vec::new()),
             written_events: std::sync::Mutex::new(Vec::new()),
+            written_comm_bus: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -2679,6 +2687,20 @@ impl FakeAircraft {
     /// The events that the routes sent.
     fn events(&self) -> Vec<(u32, String, u32, u32)> {
         self.written_events
+            .lock()
+            .map(|events| events.clone())
+            .unwrap_or_default()
+    }
+
+    /// The events that the routes sent into the CommBus of the simulator.
+    fn comm_bus_events(
+        &self,
+    ) -> Vec<(
+        String,
+        openefb_simconnect::transport::CommBusBroadcast,
+        Vec<u8>,
+    )> {
+        self.written_comm_bus
             .lock()
             .map(|events| events.clone())
             .unwrap_or_default()
@@ -2822,6 +2844,20 @@ impl openefb_server::AircraftOps for FakeAircraft {
         Box::pin(async move {
             if let Ok(mut written) = self.written_events.lock() {
                 written.push((event_id, name.to_owned(), data, group_id));
+            }
+            Ok(())
+        })
+    }
+
+    fn call_comm_bus_event<'a>(
+        &'a self,
+        event_name: &'a str,
+        broadcast: openefb_simconnect::transport::CommBusBroadcast,
+        data: &'a [u8],
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if let Ok(mut written) = self.written_comm_bus.lock() {
+                written.push((event_name.to_owned(), broadcast, data.to_vec()));
             }
             Ok(())
         })
@@ -8607,6 +8643,11 @@ const TEST_ADAPTER_AIRCRAFT_PROFILES: &str = r#"{
       "name": "iniBuilds A380",
       "fuel": { "route": "inibuilds_a380_commbus", "gsxRefuelRateKgPerMinute": 1200 },
       "aircraftFolderContains": [ "ini-a380" ]
+    },
+    {
+      "name": "iniBuilds A220",
+      "fuel": { "route": "inibuilds_a220_commbus", "gsxRefuelRateKgPerMinute": 1200 },
+      "aircraftFolderContains": [ "ini-a220" ]
     }
   ]
 }"#;
@@ -9517,25 +9558,120 @@ fn refuses_the_fuel_of_the_tfdi_md11_that_does_not_fit_into_its_tanks() {
 }
 
 #[test]
-fn reports_the_commbus_of_the_inibuilds_a380_that_the_port_does_not_have_yet() {
+fn writes_the_fuel_of_the_inibuilds_a380_into_the_comm_bus_of_the_simulator() {
     let frontend = TestFrontend::create();
     let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "ini-a380-aircraft");
     let token = shell_token(&server);
 
     // The original writes the fuel of the iniBuilds A380 into the CommBus of
-    // the simulator, which the transport of the port does not carry.
+    // the simulator and lets the simulator broadcast it to every gauge.
     let response = http_post(
         server.local_addr,
         "/efbx/fuel/set",
         &[("X-EFBX-Access", &token)],
         br#"{"totalKg": 1000, "method": "instant"}"#,
     );
-    assert_eq!(response.status, 503);
-    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
-    assert_eq!(body["success"], serde_json::json!(false));
-    assert_eq!(body["error"], serde_json::json!("fuel_adapter_unavailable"));
-    assert_eq!(body["route"], serde_json::json!("inibuilds_a380_commbus"));
-    assert!(aircraft.events().is_empty());
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(
+        body["strategy"],
+        serde_json::json!("iniBuildsA380CommBusRefuelEvent")
+    );
+    assert_eq!(body["transport"], serde_json::json!("CommBus"));
+    assert_eq!(body["eventName"], serde_json::json!("RefuelEvent"));
+    assert_eq!(body["mode"], serde_json::json!("instant"));
+    assert_eq!(
+        body["commBusPayload"],
+        serde_json::json!({ "EventName": 0, "FuelAmount": 1000 })
+    );
+
+    let events = aircraft.comm_bus_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "RefuelEvent");
+    assert_eq!(
+        events[0].1,
+        openefb_simconnect::transport::CommBusBroadcast::Default
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&events[0].2),
+        r#"{"EventName":0,"FuelAmount":1000}"#
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_fuel_of_the_inibuilds_a220_into_a_fixed_message_of_the_comm_bus() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "ini-a220-aircraft");
+    let token = shell_token(&server);
+
+    // The original marshals the message of the fuel of the iniBuilds A220
+    // into thirty-two bytes, because the gauge of the aircraft expects a
+    // fixed size, and broadcasts it to the WASM gauges.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1000, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(
+        body["strategy"],
+        serde_json::json!("iniBuildsA220CommBusFuelEvent")
+    );
+    assert_eq!(body["transport"], serde_json::json!("CommBus"));
+    assert_eq!(body["eventName"], serde_json::json!("FuelEvent"));
+    assert_eq!(
+        body["commBusPayload"],
+        serde_json::json!({ "fuelAmountInKg": 1000 })
+    );
+
+    let events = aircraft.comm_bus_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "FuelEvent");
+    assert_eq!(
+        events[0].1,
+        openefb_simconnect::transport::CommBusBroadcast::Wasm
+    );
+    assert_eq!(events[0].2.len(), 32);
+    let payload = String::from_utf8_lossy(&events[0].2);
+    assert!(payload.starts_with(r#"{"fuelAmountInKg":1000}"#));
+    assert!(payload[23..].chars().all(|character| character == ' '));
+
+    server.shutdown();
+}
+
+#[test]
+fn rounds_the_fuel_of_the_comm_bus_away_from_zero() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "ini-a380-aircraft");
+    let token = shell_token(&server);
+
+    // The original rounds the amount of the fuel away from zero, while the
+    // rest of the connector rounds to the nearest even number.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1000.5, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(
+        body["commBusPayload"],
+        serde_json::json!({ "EventName": 0, "FuelAmount": 1001 })
+    );
+
+    let events = aircraft.comm_bus_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        String::from_utf8_lossy(&events[0].2),
+        r#"{"EventName":0,"FuelAmount":1001}"#
+    );
 
     server.shutdown();
 }

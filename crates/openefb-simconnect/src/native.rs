@@ -18,6 +18,9 @@
 //! HRESULT SimConnect_CallDispatch(HANDLE hSimConnect,
 //!                                 void (*pfnCallDispatch)(SIMCONNECT_RECV *, DWORD, void *),
 //!                                 void *pContext);
+//! HRESULT SimConnect_CallCommBusEvent(HANDLE hSimConnect, const char * EventName,
+//!                                     SIMCONNECT_COMM_BUS_BROADCAST_TO BroadcastTo,
+//!                                     DWORD BufferSize, const char * Data);
 //! HRESULT SimConnect_Close(HANDLE hSimConnect);
 //! ```
 //!
@@ -33,8 +36,8 @@ use std::os::windows::ffi::OsStrExt;
 
 use crate::definition::Field;
 use crate::transport::{
-    native_data_type, ObjectRequest, ObjectType, SimConnectTransport, SimEvent, TransportError,
-    CONFIG_INDEX_LOCAL, CONNECTOR_NAME,
+    native_data_type, CommBusBroadcast, ObjectRequest, ObjectType, SimConnectTransport, SimEvent,
+    TransportError, CONFIG_INDEX_LOCAL, CONNECTOR_NAME,
 };
 
 /// The value of the native `SIMCONNECT_UNUSED` constant.
@@ -89,6 +92,13 @@ type ClearDataDefinitionFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
 type MapClientEventToSimEventFn = unsafe extern "system" fn(*mut c_void, u32, *const c_char) -> i32;
 type TransmitClientEventFn = unsafe extern "system" fn(*mut c_void, u32, u32, u32, u32, u32) -> i32;
 
+// The native call of `SimConnect_CallCommBusEvent` takes the payload of the
+// event as a pointer and as its size in bytes. The managed wrapper of
+// SimConnect hands the string of the event over the same way, so the port
+// does the same.
+type CallCommBusEventFn =
+    unsafe extern "system" fn(*mut c_void, *const c_char, u32, u32, *const u8) -> i32;
+
 // The native call of `SimConnect_SetDataOnSimObject` is a C variadic
 // function. The original registers a structure with a single double and
 // passes that double, so the port declares the same shape and passes the
@@ -108,6 +118,10 @@ struct NativeLibrary {
     set_data_on_sim_object: SetDataOnSimObjectFn,
     map_client_event_to_sim_event: MapClientEventToSimEventFn,
     transmit_client_event: TransmitClientEventFn,
+    // The CommBus of the simulator only exists in the library of Microsoft
+    // Flight Simulator 2024. An older library keeps the rest of the
+    // transport working and only refuses the events of the CommBus.
+    call_comm_bus_event: Option<CallCommBusEventFn>,
 }
 
 // The library handle is only used to resolve the exports. The library itself
@@ -151,6 +165,8 @@ impl NativeLibrary {
             )?;
             let transmit_client_event =
                 resolve::<TransmitClientEventFn>(module, "SimConnect_TransmitClientEvent")?;
+            let call_comm_bus_event =
+                resolve_optional::<CallCommBusEventFn>(module, "SimConnect_CallCommBusEvent");
             Ok(Self {
                 module,
                 open,
@@ -163,6 +179,7 @@ impl NativeLibrary {
                 set_data_on_sim_object,
                 map_client_event_to_sim_event,
                 transmit_client_event,
+                call_comm_bus_event,
             })
         }
     }
@@ -183,6 +200,23 @@ unsafe fn resolve<T: Copy>(
     let address = unsafe { GetProcAddress(module, PCSTR::from_raw(terminated.as_ptr().cast())) }
         .ok_or(TransportError::MissingExport(name))?;
     Ok(unsafe { std::mem::transmute_copy(&address) })
+}
+
+/// Resolves one export that an older library may not have.
+///
+/// The CommBus of the simulator only exists in the library of Microsoft
+/// Flight Simulator 2024, so the port keeps working with an older library
+/// and only refuses the events of the CommBus.
+unsafe fn resolve_optional<T: Copy>(
+    module: windows::Win32::Foundation::HMODULE,
+    name: &'static str,
+) -> Option<T> {
+    use windows::core::PCSTR;
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
+
+    let terminated = CString::new(name).ok()?;
+    let address = unsafe { GetProcAddress(module, PCSTR::from_raw(terminated.as_ptr().cast())) }?;
+    Some(unsafe { std::mem::transmute_copy(&address) })
 }
 
 /// The transport that talks to the native library.
@@ -492,6 +526,47 @@ impl SimConnectTransport for NativeTransport {
         if result < 0 {
             return Err(TransportError::Native {
                 operation: "SimConnect_TransmitClientEvent",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn call_comm_bus_event(
+        &mut self,
+        event_name: &str,
+        broadcast: CommBusBroadcast,
+        data: &[u8],
+    ) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let Some(call) = self.library.call_comm_bus_event else {
+            return Err(TransportError::MissingExport("SimConnect_CallCommBusEvent"));
+        };
+        let name = CString::new(event_name).map_err(|_| TransportError::Native {
+            operation: "SimConnect_CallCommBusEvent",
+            hresult: -1,
+        })?;
+        // The native call takes the size of the payload in bytes, so the
+        // payload does not need a terminator.
+        let payload = if data.is_empty() {
+            ptr::null()
+        } else {
+            data.as_ptr()
+        };
+        let result = unsafe {
+            (call)(
+                self.session,
+                name.as_ptr(),
+                broadcast.native_value(),
+                data.len() as u32,
+                payload,
+            )
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_CallCommBusEvent",
                 hresult: result,
             });
         }

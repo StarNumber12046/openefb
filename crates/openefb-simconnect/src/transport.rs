@@ -133,6 +133,41 @@ impl ObjectType {
     }
 }
 
+/// The place where the simulator broadcasts an event of the CommBus.
+///
+/// The original names the members of the native enumeration
+/// `SIMCONNECT_COMM_BUS_BROADCAST_TO`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommBusBroadcast {
+    /// Every JavaScript gauge, every WASM gauge and every SimConnect client
+    /// except the connector itself.
+    ///
+    /// The original broadcasts the fuel of the iniBuilds A380 this way.
+    Default,
+    /// Every WASM gauge.
+    ///
+    /// The original broadcasts the fuel of the iniBuilds A220 this way.
+    Wasm,
+    /// Every JavaScript gauge.
+    Js,
+    /// Every SimConnect client except the connector itself.
+    SimConnect,
+}
+
+impl CommBusBroadcast {
+    /// The value of the native `SIMCONNECT_COMM_BUS_BROADCAST_TO`
+    /// enumeration.
+    pub const fn native_value(self) -> u32 {
+        match self {
+            Self::Js => 1,
+            Self::Wasm => 2,
+            Self::SimConnect => 8,
+            // The default is the union of the three places above.
+            Self::Default => 11,
+        }
+    }
+}
+
 /// The identity of the simulator, as the open event reports it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenInfo {
@@ -288,6 +323,19 @@ pub trait SimConnectTransport: Send {
         group_id: u32,
         flags: u32,
     ) -> Result<(), TransportError>;
+
+    /// Sends an event into the CommBus of the simulator.
+    ///
+    /// The original writes the fuel of the iniBuilds A380 and the fuel of the
+    /// iniBuilds A220 into the CommBus of the simulator. The managed wrapper
+    /// of SimConnect hands the payload of the event to the native library as
+    /// a pointer and as its size in bytes.
+    fn call_comm_bus_event(
+        &mut self,
+        event_name: &str,
+        broadcast: CommBusBroadcast,
+        data: &[u8],
+    ) -> Result<(), TransportError>;
 }
 
 /// The value of the native `SIMCONNECT_DATATYPE` enumeration.
@@ -407,12 +455,21 @@ impl SimConnectTransport for UnavailableTransport {
     ) -> Result<(), TransportError> {
         Ok(())
     }
+
+    fn call_comm_bus_event(
+        &mut self,
+        _event_name: &str,
+        _broadcast: CommBusBroadcast,
+        _data: &[u8],
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        native_data_type, ObjectRequest, ObjectType, Period, SimConnectTransport,
+        native_data_type, CommBusBroadcast, ObjectRequest, ObjectType, Period, SimConnectTransport,
         UnavailableTransport,
     };
     use crate::definition::{DataType, Field};
@@ -458,5 +515,15 @@ mod tests {
             .is_ok());
         assert!(transport.call_dispatch().expect("no events").is_empty());
         transport.close();
+    }
+
+    #[test]
+    fn maps_the_places_of_the_comm_bus_to_the_native_values() {
+        // The original broadcasts the fuel of the iniBuilds A380 to every
+        // place and the fuel of the iniBuilds A220 to the WASM gauges.
+        assert_eq!(CommBusBroadcast::Default.native_value(), 11);
+        assert_eq!(CommBusBroadcast::Wasm.native_value(), 2);
+        assert_eq!(CommBusBroadcast::Js.native_value(), 1);
+        assert_eq!(CommBusBroadcast::SimConnect.native_value(), 8);
     }
 }

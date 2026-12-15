@@ -37,5 +37,6 @@ pub use telemetry::{
     Telemetry,
 };
 pub use transport::{
-    ObjectType, Period, SimConnectTransport, SimEvent, TransportError, CONNECTOR_NAME,
+    CommBusBroadcast, ObjectType, Period, SimConnectTransport, SimEvent, TransportError,
+    CONNECTOR_NAME,
 };

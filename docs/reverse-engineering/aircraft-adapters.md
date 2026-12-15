@@ -73,6 +73,35 @@ The A380 broadcasts to the default receivers of the CommBus and falls back
 to the mask `11`, the A220 broadcasts to the WASM receivers and falls back to
 the mask `2`.
 
+The amount of the fuel is rounded away from zero, while the rest of the
+connector rounds to the nearest even number.
+
+The original calls the managed wrapper of SimConnect, which offers the method
+`CallCommBusEvent(string EventName, SIMCONNECT_COMM_BUS_BROADCAST_TO
+BroadcastTo, object Data)`. The wrapper marshals the payload into a pointer
+and a size: a string becomes its own bytes and its number of characters, a
+structure becomes its own size. The native call of the library is
+
+```c
+HRESULT SimConnect_CallCommBusEvent(HANDLE hSimConnect, const char * EventName,
+                                    SIMCONNECT_COMM_BUS_BROADCAST_TO BroadcastTo,
+                                    DWORD BufferSize, const char * Data);
+```
+
+The enumeration of the places of the broadcast holds the values `1` for the
+JavaScript gauges, `2` for the WASM gauges, `8` for the SimConnect clients
+and `11` for the default, which is the union of the three places.
+
+The original asks the managed wrapper for the name of the place of the
+broadcast and falls back to the mask, when the wrapper does not know the
+name. The managed enumeration names its members `JS`, `WASM`, `SIMCONNECT`
+and `DEFAULT`, so the name of the native enumeration never matches and the
+original always uses the mask: `11` for the A380 and `2` for the A220.
+
+After the write, the original reads the fuel of the aircraft a quarter of a
+second, three quarters of a second and two seconds later and writes the
+values into its log.
+
 ### The FlyByWire aircraft
 
 The original writes the amount of the fuel into the local variables of the
@@ -332,12 +361,19 @@ and the client of the service of the FS Labs aircraft lives in
 
 The port keeps the validation chain, the answers and the names of the
 adapters of the original. It writes the fuel of the BlueBird 757, the
-iniBuilds aircraft, the FlyByWire aircraft, the FS Labs aircraft, the Fenix
-aircraft and the TFDi MD-11.
+iniBuilds aircraft, the iniBuilds A380, the iniBuilds A220, the FlyByWire
+aircraft, the FS Labs aircraft, the Fenix aircraft and the TFDi MD-11.
 
-The port does not speak the CommBus of the simulator yet, so the iniBuilds
-A380 and the iniBuilds A220 report that honestly. It does not speak the FS
-Actions tool, so the PMDG aircraft report that honestly.
+The port does not speak the FS Actions tool, so the PMDG aircraft report that
+honestly.
+
+The port speaks the CommBus of the simulator through the native call of the
+library of Microsoft Flight Simulator 2024. The export of the call is
+optional, so an older library keeps the rest of the transport working and
+only refuses the events of the CommBus. The port sends the message of the
+A380 with the size of its own bytes and the message of the A220 with the
+size of its fixed payload of thirty-two bytes, the way the managed wrapper
+of the original hands the payload over.
 
 The port reads a local variable of the simulator through the same seam that
 writes it: the SimConnect adapter asks the simulator for the data of the user

@@ -398,6 +398,15 @@ impl openefb_server::AircraftOps for FakeAircraft {
         Box::pin(async move { Ok(()) })
     }
 
+    fn call_comm_bus_event<'a>(
+        &'a self,
+        _event_name: &'a str,
+        _broadcast: openefb_simconnect::transport::CommBusBroadcast,
+        _data: &'a [u8],
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move { Ok(()) })
+    }
+
     fn set_door_state<'a>(
         &'a self,
         _route: &'a str,

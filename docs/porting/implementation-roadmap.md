@@ -65,8 +65,8 @@ are defined in the [backend specification](backend-spec.md).
   - [x] `POST /ini/setfuel` writes the total fuel of the BlueBird 757 and
         sends the event of the iniBuilds aircraft.
   - [x] `POST /efbx/fuel/set` writes the fuel of the BlueBird 757, the
-        iniBuilds aircraft, the FlyByWire aircraft, the FS Labs aircraft and
-        the Fenix aircraft.
+        iniBuilds aircraft, the FlyByWire aircraft, the FS Labs aircraft,
+        the Fenix aircraft and the TFDi MD-11.
   - [x] `GET /efbx/fenix/fuel/capacity` reads the capacity of the fuel of
         the Fenix aircraft.
   - [x] `POST /efbx/fenix/fuel/planned` writes the planned fuel of the
@@ -79,8 +79,8 @@ are defined in the [backend specification](backend-spec.md).
   - [x] The fuel of the TFDi MD-11 writes the register of the fuel of the
         electronic flight bag of the aircraft, reads it back and writes the
         direct tanks of the aircraft.
-  - [ ] The fuel of the iniBuilds A380 and the iniBuilds A220 needs the
-        CommBus of the simulator.
+  - [x] The fuel of the iniBuilds A380 and the iniBuilds A220 writes a
+        message into the CommBus of the simulator.
   - [ ] `POST /efbx/fenix/simbrief/apply` and
         `POST /efbx/fenix/simbrief/import` need the hidden window that drives
         the electronic flight bag of the Fenix aircraft.

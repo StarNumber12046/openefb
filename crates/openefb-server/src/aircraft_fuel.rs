@@ -6,6 +6,8 @@
 //!
 //! - the BlueBird 757 writes the total fuel into a local variable,
 //! - the iniBuilds aircraft send an event of the simulator,
+//! - the iniBuilds A380 and the iniBuilds A220 write a message into the
+//!   CommBus of the simulator,
 //! - the FlyByWire aircraft write the local variables of their electronic
 //!   flight bag,
 //! - the FS Labs aircraft write their fuel through the service that runs on
@@ -25,6 +27,7 @@
 
 use std::sync::Arc;
 
+use openefb_simconnect::transport::CommBusBroadcast;
 use serde_json::{json, Value};
 
 use crate::aircraft_ops::{AircraftOps, FuelTankStatus};
@@ -81,6 +84,24 @@ const INIB_SET_FUEL_NAME: &str = "INIB.SET_FUEL";
 
 /// The group of the events of the iniBuilds aircraft.
 const INI_EVENTS_GROUP: u32 = 0;
+
+/// The event of the CommBus that the iniBuilds A380 listens to.
+///
+/// The original sends the fuel of the iniBuilds A380 into the CommBus of the
+/// simulator with this name.
+const INIB_A380_REFUEL_EVENT: &str = "RefuelEvent";
+
+/// The event of the CommBus that the iniBuilds A220 listens to.
+///
+/// The original sends the fuel of the iniBuilds A220 into the CommBus of the
+/// simulator with this name.
+const INIB_A220_FUEL_EVENT: &str = "FuelEvent";
+
+/// The size of the payload of the fuel of the iniBuilds A220.
+///
+/// The original marshals the payload into a structure of thirty-two bytes,
+/// because the gauge of the aircraft expects a fixed size.
+const INIB_A220_PAYLOAD_SIZE: usize = 32;
 
 /// The number of pounds in one kilogram.
 pub(crate) const POUNDS_PER_KILOGRAM: f64 = 2.204_622_621_85;
@@ -459,8 +480,7 @@ pub(crate) fn spawn_tfdi_md11_progressive_fuel(
 /// The original writes the total fuel of the BlueBird 757 into a local
 /// variable, sends an event of the simulator to the iniBuilds aircraft and
 /// writes a message into the CommBus of the simulator for the iniBuilds A380
-/// and the iniBuilds A220. The transport of the port does not carry the
-/// CommBus of the simulator, so the port reports that honestly.
+/// and the iniBuilds A220.
 pub(crate) async fn write_total_fuel_target(
     ops: &Arc<dyn AircraftOps>,
     route: &str,
@@ -485,15 +505,57 @@ pub(crate) async fn write_total_fuel_target(
             .await
         }
         INIBUILDS_A380_FUEL_ROUTE => {
-            Err("The CommBus of the iniBuilds A380 is not available to the port yet.".to_owned())
+            // The original sends the amount of the fuel as a message of the
+            // CommBus, rounded away from zero, and lets the simulator
+            // broadcast it to every gauge.
+            let payload = format!(
+                "{{\"EventName\":0,\"FuelAmount\":{}}}",
+                rounded_fuel_kg(total_kg)?
+            );
+            ops.call_comm_bus_event(
+                INIB_A380_REFUEL_EVENT,
+                CommBusBroadcast::Default,
+                payload.as_bytes(),
+            )
+            .await
         }
         INIBUILDS_A220_FUEL_ROUTE => {
-            Err("The CommBus of the iniBuilds A220 is not available to the port yet.".to_owned())
+            // The original marshals the message of the fuel into a structure
+            // of thirty-two bytes, because the gauge of the aircraft expects
+            // a fixed size. The rest of the structure holds spaces.
+            let payload = format!("{{\"fuelAmountInKg\":{}}}", rounded_fuel_kg(total_kg)?);
+            let mut buffer = [b' '; INIB_A220_PAYLOAD_SIZE];
+            let bytes = payload.as_bytes();
+            if bytes.len() > buffer.len() {
+                return Err(format!(
+                    "iniBuilds A220 FuelEvent payload is {} bytes; the fixed CommBus payload can hold at most {} bytes.",
+                    bytes.len(),
+                    buffer.len()
+                ));
+            }
+            buffer[..bytes.len()].copy_from_slice(bytes);
+            ops.call_comm_bus_event(INIB_A220_FUEL_EVENT, CommBusBroadcast::Wasm, &buffer)
+                .await
         }
         other => Err(format!(
             "The fuel adapter of the route '{other}' is not available yet."
         )),
     }
+}
+
+/// Rounds the amount of the fuel the way the original sends it.
+///
+/// The original rounds the amount of the fuel away from zero and casts the
+/// result into a whole number of kilograms.
+fn rounded_fuel_kg(total_kg: f64) -> Result<i64, String> {
+    if !total_kg.is_finite() || total_kg < 0.0 {
+        return Err("The amount of the fuel must be a number of zero or more.".to_owned());
+    }
+    let rounded = crate::fuel_core::round_away_from_zero(total_kg);
+    if rounded > i32::MAX as f64 {
+        return Err("The amount of the fuel is too large.".to_owned());
+    }
+    Ok(rounded as i64)
 }
 
 /// Writes the fuel of the aircraft with the adapter of its route.
@@ -510,7 +572,8 @@ pub(crate) async fn apply_fuel_adapter(
     delivery: &FuelDeliverySelection,
 ) -> Result<Value, FuelFailure> {
     match route {
-        BBS_757_FUEL_ROUTE | INIBUILDS_FUEL_ROUTE => {
+        BBS_757_FUEL_ROUTE | INIBUILDS_FUEL_ROUTE | INIBUILDS_A380_FUEL_ROUTE
+        | INIBUILDS_A220_FUEL_ROUTE => {
             apply_total_target_fuel(
                 ops,
                 route,
@@ -520,14 +583,6 @@ pub(crate) async fn apply_fuel_adapter(
             )
             .await
         }
-        INIBUILDS_A380_FUEL_ROUTE => Err(unavailable_adapter(
-            route,
-            "The CommBus of the iniBuilds A380 is not available to the port yet.",
-        )),
-        INIBUILDS_A220_FUEL_ROUTE => Err(unavailable_adapter(
-            route,
-            "The CommBus of the iniBuilds A220 is not available to the port yet.",
-        )),
         FBW_A32NX_FUEL_ROUTE | FBW_A380X_FUEL_ROUTE => {
             apply_fbw_fuel(ops, route, requested_total_kg, current_fuel_kg, delivery).await
         }
@@ -619,9 +674,20 @@ async fn apply_total_target_fuel(
                 if write_total_fuel_target(&ops, &route, step).await.is_err() {
                     return;
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                if comm_bus_aircraft_name(&route).is_some() {
+                    // The original reads the fuel of the aircraft a quarter
+                    // of a second after the write, writes the values into
+                    // its log and waits the rest of the second before the
+                    // next step.
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    log_comm_bus_tick_readback(&ops, &route, tick, ticks, start, step);
+                    tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+                } else {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
             }
             let _ = write_total_fuel_target(&ops, &route, target).await;
+            log_comm_bus_fuel_readback(&ops, &route, start, target);
         });
     } else if let Err(detail) = write_total_fuel_target(ops, route, requested_total_kg).await {
         return Err(failure_value(
@@ -632,6 +698,8 @@ async fn apply_total_target_fuel(
                 "detail": detail,
             }),
         ));
+    } else {
+        log_comm_bus_fuel_readback(ops, route, current_fuel_kg, requested_total_kg);
     }
 
     let mut document = json!({
@@ -657,13 +725,37 @@ async fn apply_total_target_fuel(
             comm_bus_payload_shape(route),
         );
     } else {
-        object.insert("commBusPayload".to_owned(), comm_bus_payload(route));
+        object.insert(
+            "commBusPayload".to_owned(),
+            comm_bus_payload(route, requested_total_kg),
+        );
     }
     Ok(document)
 }
 
 /// The message that the original sends into the CommBus of the simulator.
-fn comm_bus_payload(route: &str) -> Value {
+///
+/// The original names the amount of the fuel of the iniBuilds A380 with the
+/// field `FuelAmount` and the amount of the fuel of the iniBuilds A220 with
+/// the field `fuelAmountInKg`. It rounds the amount away from zero.
+fn comm_bus_payload(route: &str, total_kg: f64) -> Value {
+    match route {
+        INIBUILDS_A380_FUEL_ROUTE => json!({
+            "EventName": 0,
+            "FuelAmount": rounded_fuel_kg(total_kg).unwrap_or_default(),
+        }),
+        INIBUILDS_A220_FUEL_ROUTE => json!({
+            "fuelAmountInKg": rounded_fuel_kg(total_kg).unwrap_or_default(),
+        }),
+        _ => Value::Null,
+    }
+}
+
+/// The shape of the message of the CommBus for an order with a duration.
+///
+/// The original names the place of the amount of the fuel in the message of
+/// the CommBus, because the amount changes with every step of the order.
+fn comm_bus_payload_shape(route: &str) -> Value {
     match route {
         INIBUILDS_A380_FUEL_ROUTE => json!({
             "EventName": 0,
@@ -676,9 +768,83 @@ fn comm_bus_payload(route: &str) -> Value {
     }
 }
 
-/// The shape of the message of the CommBus for an order with a duration.
-fn comm_bus_payload_shape(route: &str) -> Value {
-    comm_bus_payload(route)
+/// Logs the fuel that the aircraft reports after a write into the CommBus.
+///
+/// The original reads the fuel of the aircraft a quarter of a second, three
+/// quarters of a second and two seconds after the write and writes the
+/// values into its log. Only the iniBuilds aircraft that listen to the
+/// CommBus get this diagnostic.
+fn log_comm_bus_fuel_readback(
+    ops: &Arc<dyn AircraftOps>,
+    route: &str,
+    before_fuel_kg: f64,
+    target_fuel_kg: f64,
+) {
+    let Some(aircraft) = comm_bus_aircraft_name(route) else {
+        return;
+    };
+    let ops = Arc::clone(ops);
+    tokio::spawn(async move {
+        let mut elapsed_ms = 0;
+        for delay_ms in [250_u64, 750, 2000] {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            elapsed_ms += delay_ms;
+            let observed_fuel_kg = current_fuel_kg(&ops);
+            tracing::info!(
+                aircraft,
+                elapsed_ms,
+                before_kg = before_fuel_kg,
+                target_kg = target_fuel_kg,
+                observed_kg = observed_fuel_kg,
+                "the fuel of the aircraft after the write into the CommBus"
+            );
+        }
+    });
+}
+
+/// Logs the fuel that the aircraft reports after one step of an order that
+/// carries a duration.
+///
+/// The original reads the fuel of the aircraft a quarter of a second after
+/// the write of the step and writes the values into its log.
+fn log_comm_bus_tick_readback(
+    ops: &Arc<dyn AircraftOps>,
+    route: &str,
+    tick: i32,
+    ticks: i32,
+    start_fuel_kg: f64,
+    target_fuel_kg: f64,
+) {
+    let Some(aircraft) = comm_bus_aircraft_name(route) else {
+        return;
+    };
+    let observed_fuel_kg = current_fuel_kg(ops);
+    tracing::info!(
+        aircraft,
+        tick,
+        ticks,
+        start_kg = start_fuel_kg,
+        target_kg = target_fuel_kg,
+        observed_kg = observed_fuel_kg,
+        "the fuel of the aircraft after a step of the write into the CommBus"
+    );
+}
+
+/// The amount of the fuel that the aircraft carries.
+fn current_fuel_kg(ops: &Arc<dyn AircraftOps>) -> f64 {
+    ops.fuel_tanks()
+        .iter()
+        .map(|tank| tank.level_kg.max(0.0))
+        .sum::<f64>()
+}
+
+/// The name that the original gives the aircraft in its log.
+fn comm_bus_aircraft_name(route: &str) -> Option<&'static str> {
+    match route {
+        INIBUILDS_A380_FUEL_ROUTE => Some("iniBuilds A380"),
+        INIBUILDS_A220_FUEL_ROUTE => Some("iniBuilds/Synaptic A220"),
+        _ => None,
+    }
 }
 
 /// Writes the fuel of a FlyByWire aircraft.
@@ -1291,13 +1457,14 @@ pub(crate) fn csharp_double_to_u32(value: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_fbw_fuel_plan, build_tfdi_md11_fuel_plan, clamp_fbw_fuel_kg, csharp_double_to_u32,
-        fill_fbw_pair_gallons, kg_to_us_gallons, total_target_adapter, us_gallons_to_kg,
-        BBS_757_FUEL_ROUTE, INIBUILDS_A220_FUEL_ROUTE, INIBUILDS_A380_FUEL_ROUTE,
-        INIBUILDS_FUEL_ROUTE,
+        build_fbw_fuel_plan, build_tfdi_md11_fuel_plan, clamp_fbw_fuel_kg, comm_bus_payload,
+        comm_bus_payload_shape, csharp_double_to_u32, fill_fbw_pair_gallons, kg_to_us_gallons,
+        rounded_fuel_kg, total_target_adapter, us_gallons_to_kg, BBS_757_FUEL_ROUTE,
+        INIBUILDS_A220_FUEL_ROUTE, INIBUILDS_A380_FUEL_ROUTE, INIBUILDS_FUEL_ROUTE,
     };
     use crate::aircraft_ops::FuelTankStatus;
     use crate::sim_state::round_to_even;
+    use serde_json::{json, Value};
 
     fn tank(name: &'static str, capacity_kg: f64) -> FuelTankStatus {
         FuelTankStatus {
@@ -1335,6 +1502,43 @@ mod tests {
         assert_eq!(us_gallons_to_kg(1.0), 3.028_328);
         assert_eq!(kg_to_us_gallons(0.0), 0.0);
         assert_eq!(kg_to_us_gallons(-5.0), 0.0);
+    }
+
+    #[test]
+    fn rounds_the_amount_of_the_fuel_of_the_comm_bus_away_from_zero() {
+        // The original rounds the amount of the fuel of the iniBuilds
+        // aircraft away from zero, while the rest of the connector rounds to
+        // the nearest even number.
+        assert_eq!(rounded_fuel_kg(1000.4).expect("the amount"), 1000);
+        assert_eq!(rounded_fuel_kg(1000.5).expect("the amount"), 1001);
+        assert_eq!(rounded_fuel_kg(1001.5).expect("the amount"), 1002);
+        assert_eq!(rounded_fuel_kg(0.0).expect("the amount"), 0);
+        assert!(rounded_fuel_kg(-1.0).is_err());
+        assert!(rounded_fuel_kg(f64::NAN).is_err());
+    }
+
+    #[test]
+    fn names_the_message_of_the_comm_bus_of_the_inibuilds_aircraft() {
+        assert_eq!(
+            comm_bus_payload(INIBUILDS_A380_FUEL_ROUTE, 1000.5),
+            json!({ "EventName": 0, "FuelAmount": 1001 })
+        );
+        assert_eq!(
+            comm_bus_payload(INIBUILDS_A220_FUEL_ROUTE, 1000.5),
+            json!({ "fuelAmountInKg": 1001 })
+        );
+        assert_eq!(comm_bus_payload(BBS_757_FUEL_ROUTE, 1000.5), Value::Null);
+
+        // The original names the place of the amount of the fuel in the
+        // message of an order with a duration.
+        assert_eq!(
+            comm_bus_payload_shape(INIBUILDS_A380_FUEL_ROUTE),
+            json!({ "EventName": 0, "FuelAmount": "<total kg at this step>" })
+        );
+        assert_eq!(
+            comm_bus_payload_shape(INIBUILDS_A220_FUEL_ROUTE),
+            json!({ "fuelAmountInKg": "<total kg at this step>" })
+        );
     }
 
     #[test]

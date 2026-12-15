@@ -302,6 +302,19 @@ fn apply_command<T: SimConnectTransport>(adapter: &mut Adapter<T>, command: Airc
             };
             let _ = reply.send(result);
         }
+        AircraftCommand::CallCommBusEvent {
+            event_name,
+            broadcast,
+            data,
+            reply,
+        } => {
+            // The original writes the fuel of the iniBuilds A380 and the fuel
+            // of the iniBuilds A220 into the CommBus of the simulator.
+            let result = adapter
+                .call_comm_bus_event(&event_name, broadcast, &data)
+                .map_err(|error| error.to_string());
+            let _ = reply.send(result);
+        }
         AircraftCommand::SetDoor {
             route,
             control,

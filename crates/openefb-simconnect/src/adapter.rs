@@ -14,8 +14,8 @@ use crate::definition::{aircraft_status, DefinitionSet, ENGINE_COUNT};
 use crate::lifecycle::{Lifecycle, RecoveryReason};
 use crate::telemetry::{decode_aircraft_status, map_sample, AircraftStatusSample, Telemetry};
 use crate::transport::{
-    ObjectRequest, ObjectType, Period, SimConnectTransport, SimEvent, TransportError,
-    CONNECTOR_NAME,
+    CommBusBroadcast, ObjectRequest, ObjectType, Period, SimConnectTransport, SimEvent,
+    TransportError, CONNECTOR_NAME,
 };
 
 /// The id of the data definition of the aircraft status.
@@ -544,6 +544,22 @@ impl<T: SimConnectTransport> Adapter<T> {
         self.transport
             .transmit_client_event(object_id, event_id, event_data, group_id, flags)
     }
+
+    /// Sends an event into the CommBus of the simulator.
+    ///
+    /// The original writes the fuel of the iniBuilds A380 and the fuel of the
+    /// iniBuilds A220 into the CommBus of the simulator. The managed wrapper
+    /// of SimConnect hands the payload of the event over as a pointer and as
+    /// its size in bytes.
+    pub fn call_comm_bus_event(
+        &mut self,
+        event_name: &str,
+        broadcast: CommBusBroadcast,
+        data: &[u8],
+    ) -> Result<(), TransportError> {
+        self.transport
+            .call_comm_bus_event(event_name, broadcast, data)
+    }
 }
 
 /// The first event that the port maps for an aircraft profile.
@@ -607,7 +623,7 @@ mod tests {
     };
     use crate::definition::{aircraft_status, DataType};
     use crate::transport::{
-        ObjectRequest, ObjectType, SimConnectTransport, SimEvent, TransportError,
+        CommBusBroadcast, ObjectRequest, ObjectType, SimConnectTransport, SimEvent, TransportError,
     };
     use std::cell::RefCell;
 
@@ -618,6 +634,7 @@ mod tests {
         definitions: RefCell<Vec<(u32, String)>>,
         requests: RefCell<Vec<(u32, u32)>>,
         events: RefCell<Vec<Vec<SimEvent>>>,
+        comm_bus: RefCell<Vec<(String, CommBusBroadcast, Vec<u8>)>>,
         fail_open: bool,
     }
 
@@ -704,6 +721,18 @@ mod tests {
             _group_id: u32,
             _flags: u32,
         ) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn call_comm_bus_event(
+            &mut self,
+            event_name: &str,
+            broadcast: CommBusBroadcast,
+            data: &[u8],
+        ) -> Result<(), TransportError> {
+            self.comm_bus
+                .borrow_mut()
+                .push((event_name.to_owned(), broadcast, data.to_vec()));
             Ok(())
         }
     }
@@ -847,6 +876,24 @@ mod tests {
         assert_eq!(adapter.lifecycle().session_number(), 0);
     }
 
+    #[test]
+    fn sends_an_event_into_the_comm_bus_of_the_simulator() {
+        let transport = FakeTransport::default();
+        let mut adapter = Adapter::new(transport);
+        adapter
+            .call_comm_bus_event(
+                "RefuelEvent",
+                CommBusBroadcast::Default,
+                b"{\"EventName\":0}",
+            )
+            .expect("the event of the CommBus");
+        let events = adapter.transport_comm_bus();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "RefuelEvent");
+        assert_eq!(events[0].1, CommBusBroadcast::Default);
+        assert_eq!(events[0].2, b"{\"EventName\":0}");
+    }
+
     // The helper keeps the borrow checker happy in the tests above.
     impl Adapter<FakeTransport> {
         fn transport_definitions(&self) -> Vec<(u32, String)> {
@@ -855,6 +902,10 @@ mod tests {
 
         fn transport_requests(&self) -> Vec<(u32, u32)> {
             self.transport.requests.borrow().clone()
+        }
+
+        fn transport_comm_bus(&self) -> Vec<(String, CommBusBroadcast, Vec<u8>)> {
+            self.transport.comm_bus.borrow().clone()
         }
     }
 }

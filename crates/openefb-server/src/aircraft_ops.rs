@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 use tokio::sync::oneshot;
 
+use openefb_simconnect::transport::CommBusBroadcast;
+
 use crate::sim_state::SimStateStore;
 
 pub use crate::aircraft_profiles::DoorControl;
@@ -96,6 +98,20 @@ pub enum AircraftCommand {
         data: u32,
         /// The group of the event.
         group_id: u32,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Sends an event into the CommBus of the simulator.
+    ///
+    /// The original writes the fuel of the iniBuilds A380 and the fuel of the
+    /// iniBuilds A220 into the CommBus of the simulator.
+    CallCommBusEvent {
+        /// The name of the event.
+        event_name: String,
+        /// The place where the simulator broadcasts the event.
+        broadcast: CommBusBroadcast,
+        /// The payload of the event.
+        data: Vec<u8>,
         /// The answer of the simulator thread.
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -254,6 +270,17 @@ pub trait AircraftOps: Send + Sync {
         name: &'a str,
         data: u32,
         group_id: u32,
+    ) -> AircraftFuture<'a, Result<(), String>>;
+
+    /// Sends an event into the CommBus of the simulator.
+    ///
+    /// The original writes the fuel of the iniBuilds A380 and the fuel of the
+    /// iniBuilds A220 into the CommBus of the simulator.
+    fn call_comm_bus_event<'a>(
+        &'a self,
+        event_name: &'a str,
+        broadcast: CommBusBroadcast,
+        data: &'a [u8],
     ) -> AircraftFuture<'a, Result<(), String>>;
 
     /// Operates a door of the aircraft.
@@ -467,6 +494,28 @@ impl AircraftOps for SimulatorAircraftOps {
                 name: name.to_owned(),
                 data,
                 group_id,
+                reply,
+            })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn call_comm_bus_event<'a>(
+        &'a self,
+        event_name: &'a str,
+        broadcast: CommBusBroadcast,
+        data: &'a [u8],
+    ) -> AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::CallCommBusEvent {
+                event_name: event_name.to_owned(),
+                broadcast,
+                data: data.to_vec(),
                 reply,
             })?;
             wait.await
