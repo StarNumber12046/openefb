@@ -310,11 +310,88 @@ pub enum SimEvent {
         /// The raw bytes of the data.
         data: Vec<u8>,
     },
+    /// The simulator sent one item of a facility.
+    ///
+    /// The original reads the airport and the taxi parkings of an airport
+    /// this way, so that it can find the stand of the aircraft.
+    FacilityData {
+        /// The id of the request that asked for the facility.
+        request_id: u32,
+        /// The id of the unique request of the facility.
+        unique_request_id: u32,
+        /// The id of the unique request of the parent of the facility.
+        parent_unique_request_id: u32,
+        /// The kind of the facility.
+        facility_type: u32,
+        /// Whether the item is an item of a list.
+        is_list_item: u32,
+        /// The index of the item in its list.
+        item_index: u32,
+        /// The number of the items of the list.
+        list_size: u32,
+        /// The raw bytes of the item.
+        data: Vec<u8>,
+    },
+    /// The simulator finished the facility of a request.
+    FacilityDataEnd {
+        /// The id of the request that asked for the facility.
+        request_id: u32,
+    },
+    /// The simulator sent the state of the jetways of an airport.
+    ///
+    /// The original reads the state of the native jetway of the aircraft
+    /// this way.
+    JetwayData {
+        /// The id of the request that asked for the jetways.
+        request_id: u32,
+        /// The number of the jetways in the answer.
+        array_size: u32,
+        /// The index of the first jetway of the answer.
+        entry_number: u32,
+        /// The number of the jetways of the answer in total.
+        out_of: u32,
+        /// The raw bytes of the jetways.
+        data: Vec<u8>,
+    },
     /// A message that the port does not use.
     Other {
         /// The kind of the message.
         id: u32,
     },
+}
+
+/// The kind of a facility of the simulator.
+///
+/// The original names the members of the native enumeration
+/// `SIMCONNECT_FACILITY_DATA_TYPE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FacilityDataType {
+    /// The airport itself.
+    Airport,
+    /// A taxi parking of an airport.
+    TaxiParking,
+    /// A kind of facility that the port does not use.
+    Other(u32),
+}
+
+impl FacilityDataType {
+    /// The value of the native `SIMCONNECT_FACILITY_DATA_TYPE` enumeration.
+    pub const fn native_value(self) -> u32 {
+        match self {
+            Self::Airport => 0,
+            Self::TaxiParking => 15,
+            Self::Other(value) => value,
+        }
+    }
+
+    /// Reads the kind of a facility out of its native value.
+    pub const fn from_native_value(value: u32) -> Self {
+        match value {
+            0 => Self::Airport,
+            4 => Self::TaxiParking,
+            other => Self::Other(other),
+        }
+    }
 }
 
 /// The parameters of a data request on one object.
@@ -465,6 +542,40 @@ pub trait SimConnectTransport: Send {
         group_id: u32,
         event_id: u32,
         maskable: bool,
+    ) -> Result<(), TransportError>;
+
+    /// Adds one entry to a definition of a facility.
+    ///
+    /// The original reads the airport and the taxi parkings of an airport
+    /// with a definition that opens the airport, names its position and opens
+    /// the parkings of the airport.
+    fn add_to_facility_definition(
+        &mut self,
+        definition_id: u32,
+        field: &str,
+    ) -> Result<(), TransportError>;
+
+    /// Asks for the facilities of an airport.
+    ///
+    /// The original asks for the airport of the aircraft and for the taxi
+    /// parkings of that airport.
+    fn request_facility_data(
+        &mut self,
+        definition_id: u32,
+        request_id: u32,
+        icao: &str,
+        region: &str,
+    ) -> Result<(), TransportError>;
+
+    /// Asks for the state of the jetways of an airport.
+    ///
+    /// The original asks for every jetway of the airport and picks the one of
+    /// the stand of the aircraft out of the answer. An empty list of indexes
+    /// asks for every jetway of the airport.
+    fn request_jetway_data(
+        &mut self,
+        airport_icao: &str,
+        indexes: &[i32],
     ) -> Result<(), TransportError>;
 }
 
@@ -625,6 +736,32 @@ impl SimConnectTransport for UnavailableTransport {
         _group_id: u32,
         _event_id: u32,
         _maskable: bool,
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn add_to_facility_definition(
+        &mut self,
+        _definition_id: u32,
+        _field: &str,
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn request_facility_data(
+        &mut self,
+        _definition_id: u32,
+        _request_id: u32,
+        _icao: &str,
+        _region: &str,
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn request_jetway_data(
+        &mut self,
+        _airport_icao: &str,
+        _indexes: &[i32],
     ) -> Result<(), TransportError> {
         Ok(())
     }

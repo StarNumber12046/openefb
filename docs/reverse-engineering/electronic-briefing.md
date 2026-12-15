@@ -127,6 +127,8 @@ The routes read and move the jetway of the simulator.
 
 The original reads the jetways with the extension of SimConnect that answers
 the `SIMCONNECT_RECV_JETWAY_DATA` message, and it moves the jetway with the
-event `TOGGLE_JETWAY`. The port does not carry that extension yet, so it
-answers the status 500 with the error `jetway_status_failed` or
-`jetway_command_failed` when the simulator runs.
+event `TOGGLE_JETWAY`. The port carries that extension: it reads the parkings
+of the airport out of the facilities of the simulator, reads the jetway of the
+stand out of the jetway data of the simulator and sends the event of the
+jetway. The details of the protocol are in
+[the native jetway of the simulator](native-jetway.md).

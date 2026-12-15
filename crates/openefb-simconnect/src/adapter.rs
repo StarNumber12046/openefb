@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use crate::definition::{aircraft_status, DefinitionSet, ENGINE_COUNT};
+use crate::jetway::JetwayData;
 use crate::lifecycle::{Lifecycle, RecoveryReason};
 use crate::telemetry::{decode_aircraft_status, map_sample, AircraftStatusSample, Telemetry};
 use crate::transport::{
@@ -100,6 +101,15 @@ pub struct Adapter<T: SimConnectTransport> {
     client_data_areas: HashMap<String, u32>,
     /// The definitions of the client data that the port installed.
     client_data_definitions: HashMap<u32, (u32, u32)>,
+    /// The definitions of the facilities that the port installed.
+    facility_definitions: HashMap<u32, bool>,
+    /// The facilities of the airports that the port already read.
+    ///
+    /// The original keeps the parkings of an airport for ten minutes, because
+    /// the simulator answers them slowly.
+    facility_cache: HashMap<String, (std::time::Instant, Vec<FacilityItem>)>,
+    /// The next id of a request of a facility.
+    next_facility_request: u32,
     /// The events that the port added to a group of notification.
     notification_groups: HashMap<u32, u32>,
 }
@@ -132,6 +142,9 @@ impl<T: SimConnectTransport> Adapter<T> {
             next_local_variable_read: 0,
             client_data_areas: HashMap::new(),
             client_data_definitions: HashMap::new(),
+            facility_definitions: HashMap::new(),
+            facility_cache: HashMap::new(),
+            next_facility_request: FIRST_FACILITY_REQUEST,
             notification_groups: HashMap::new(),
         }
     }
@@ -184,6 +197,9 @@ impl<T: SimConnectTransport> Adapter<T> {
         self.transport.close();
         self.definitions_ready.store(false, Ordering::Release);
         self.lifecycle.on_disconnected();
+        // The original drops the parkings of the airports when the session
+        // ends, because they belong to the session that read them.
+        self.facility_cache.clear();
         if let Ok(mut state) = self.state.lock() {
             state.connected = false;
             state.running = false;
@@ -619,6 +635,24 @@ impl<T: SimConnectTransport> Adapter<T> {
         self.transport.clear_client_data_definition(definition_id)
     }
 
+    /// Installs the definition of a facility.
+    ///
+    /// The original installs the definition of the airport and of its taxi
+    /// parkings once per session of the simulator.
+    pub fn add_to_facility_definition(
+        &mut self,
+        definition_id: u32,
+        field: &str,
+    ) -> Result<(), TransportError> {
+        if self.facility_definitions.contains_key(&definition_id) {
+            return Ok(());
+        }
+        self.transport
+            .add_to_facility_definition(definition_id, field)?;
+        self.facility_definitions.insert(definition_id, true);
+        Ok(())
+    }
+
     /// Asks for the data of an area of client data.
     pub fn request_client_data(
         &mut self,
@@ -680,6 +714,152 @@ impl<T: SimConnectTransport> Adapter<T> {
             operation: "SimConnect_RequestClientData",
         })
     }
+
+    /// Reads the items of a facility of the simulator.
+    ///
+    /// The original asks the simulator for the airport and for the taxi
+    /// parkings of that airport and waits three seconds for the answer.
+    pub fn read_facility_data(
+        &mut self,
+        definition_id: u32,
+        request_id: u32,
+        icao: &str,
+        region: &str,
+        timeout: Duration,
+    ) -> Result<Vec<FacilityItem>, TransportError> {
+        self.transport
+            .request_facility_data(definition_id, request_id, icao, region)?;
+
+        let deadline = std::time::Instant::now() + timeout;
+        let mut items = Vec::new();
+        while std::time::Instant::now() < deadline {
+            let events = self.poll()?;
+            for event in &events {
+                match event {
+                    SimEvent::FacilityData {
+                        request_id: answered,
+                        facility_type,
+                        item_index,
+                        data,
+                        ..
+                    } => {
+                        if *answered != request_id {
+                            continue;
+                        }
+                        items.push(FacilityItem {
+                            facility_type: *facility_type,
+                            item_index: *item_index,
+                            data: data.clone(),
+                        });
+                    }
+                    SimEvent::FacilityDataEnd {
+                        request_id: answered,
+                    } if *answered == request_id => {
+                        return Ok(items);
+                    }
+                    _ => {}
+                }
+            }
+            std::thread::sleep(FACILITY_READ_INTERVAL);
+        }
+        Err(TransportError::Timeout {
+            operation: "SimConnect_RequestFacilityData",
+        })
+    }
+
+    /// Reads the facilities of an airport and keeps them for a while.
+    ///
+    /// The original keeps the parkings of an airport for ten minutes, because
+    /// the simulator answers them slowly and the aircraft stands at the same
+    /// stand for a long time.
+    pub fn read_airport_facility(
+        &mut self,
+        definition_id: u32,
+        icao: &str,
+        region: &str,
+        timeout: Duration,
+    ) -> Result<Vec<FacilityItem>, TransportError> {
+        let key = icao.trim().to_uppercase();
+        if let Some((read_at, items)) = self.facility_cache.get(&key) {
+            if read_at.elapsed() <= FACILITY_CACHE_LIFETIME {
+                return Ok(items.clone());
+            }
+        }
+
+        // The original counts the requests of the facilities up, so that every
+        // request has its own id.
+        self.next_facility_request = self.next_facility_request.wrapping_add(1);
+        let request_id = self.next_facility_request;
+        let items = self.read_facility_data(definition_id, request_id, &key, region, timeout)?;
+        self.facility_cache
+            .insert(key, (std::time::Instant::now(), items.clone()));
+        Ok(items)
+    }
+
+    /// Reads the state of the jetways of an airport.
+    ///
+    /// The original asks the simulator for every jetway of the airport and
+    /// keeps the jetways of the stands that the caller names. It waits three
+    /// seconds for the answer.
+    pub fn read_jetway_data(
+        &mut self,
+        airport_icao: &str,
+        parking_indices: &[i32],
+        timeout: Duration,
+    ) -> Result<Vec<JetwayData>, TransportError> {
+        // The original asks the simulator for every jetway of the airport and
+        // picks the jetway of the stand out of the answer itself.
+        self.transport.request_jetway_data(airport_icao, &[])?;
+
+        let deadline = std::time::Instant::now() + timeout;
+        let mut jetways = Vec::new();
+        while std::time::Instant::now() < deadline {
+            let events = self.poll()?;
+            for event in &events {
+                let SimEvent::JetwayData {
+                    array_size,
+                    entry_number,
+                    out_of,
+                    data,
+                    ..
+                } = event
+                else {
+                    continue;
+                };
+                jetways.extend(crate::jetway::decode_jetway_data(data));
+                // The answer of the simulator arrives in more than one piece
+                // when the airport has many jetways. The last piece names the
+                // number of the jetways of the answer in total.
+                if *out_of == 0 || *entry_number + *array_size >= *out_of {
+                    // The original keeps the jetways of the stands that the
+                    // caller names and drops the jetways of the other
+                    // stands.
+                    if parking_indices.is_empty() {
+                        return Ok(jetways);
+                    }
+                    return Ok(jetways
+                        .into_iter()
+                        .filter(|jetway| parking_indices.contains(&jetway.parking_index))
+                        .collect());
+                }
+            }
+            std::thread::sleep(FACILITY_READ_INTERVAL);
+        }
+        Err(TransportError::Timeout {
+            operation: "SimConnect_RequestJetwayData",
+        })
+    }
+}
+
+/// One item of a facility of the simulator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FacilityItem {
+    /// The kind of the facility.
+    pub facility_type: u32,
+    /// The index of the item in its list.
+    pub item_index: u32,
+    /// The raw bytes of the item.
+    pub data: Vec<u8>,
 }
 
 /// The first event that the port maps for an aircraft profile.
@@ -731,6 +911,25 @@ pub const CLIENT_DATA_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// The delay between two attempts to read the data of an area of client data.
 pub const CLIENT_DATA_READ_INTERVAL: Duration = Duration::from_millis(25);
 
+/// The timeout of a read of a facility of the simulator.
+///
+/// The original waits three seconds for the parkings of the airport.
+pub const FACILITY_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The delay between two attempts to read a facility of the simulator.
+pub const FACILITY_READ_INTERVAL: Duration = Duration::from_millis(25);
+
+/// The time that the port keeps the parkings of an airport.
+///
+/// The original names this time `AirportParkingFacilityCacheLifetime`.
+pub const FACILITY_CACHE_LIFETIME: Duration = Duration::from_secs(600);
+
+/// The first id of a request of a facility.
+///
+/// The original names this id `AirportParkingFacilityRequests.First` and
+/// counts its requests up from it.
+pub const FIRST_FACILITY_REQUEST: u32 = 1_162_887_696;
+
 /// The delay before the next poll of a connected session.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -770,6 +969,9 @@ mod tests {
         cleared_client_data: RefCell<Vec<u32>>,
         client_data_requests: RefCell<Vec<ClientDataRequest>>,
         notification_groups: RefCell<Vec<(u32, u32, bool)>>,
+        facility_definitions: RefCell<Vec<(u32, String)>>,
+        facility_requests: RefCell<Vec<(u32, u32, String, String)>>,
+        jetway_requests: RefCell<Vec<(String, Vec<i32>)>>,
         fail_open: bool,
     }
 
@@ -919,6 +1121,44 @@ mod tests {
             self.notification_groups
                 .borrow_mut()
                 .push((group_id, event_id, maskable));
+            Ok(())
+        }
+
+        fn add_to_facility_definition(
+            &mut self,
+            definition_id: u32,
+            field: &str,
+        ) -> Result<(), TransportError> {
+            self.facility_definitions
+                .borrow_mut()
+                .push((definition_id, field.to_owned()));
+            Ok(())
+        }
+
+        fn request_facility_data(
+            &mut self,
+            definition_id: u32,
+            request_id: u32,
+            icao: &str,
+            region: &str,
+        ) -> Result<(), TransportError> {
+            self.facility_requests.borrow_mut().push((
+                definition_id,
+                request_id,
+                icao.to_owned(),
+                region.to_owned(),
+            ));
+            Ok(())
+        }
+
+        fn request_jetway_data(
+            &mut self,
+            airport_icao: &str,
+            indexes: &[i32],
+        ) -> Result<(), TransportError> {
+            self.jetway_requests
+                .borrow_mut()
+                .push((airport_icao.to_owned(), indexes.to_vec()));
             Ok(())
         }
     }
@@ -1072,6 +1312,112 @@ mod tests {
             )
             .expect("the data of the client data");
         assert_eq!(data, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn reads_the_facilities_of_an_airport() {
+        let transport = FakeTransport {
+            events: RefCell::new(vec![vec![
+                SimEvent::FacilityData {
+                    request_id: 1162887696,
+                    unique_request_id: 1,
+                    parent_unique_request_id: 2,
+                    facility_type: 0,
+                    is_list_item: 0,
+                    item_index: 0,
+                    list_size: 1,
+                    data: vec![1, 2, 3],
+                },
+                SimEvent::FacilityData {
+                    request_id: 1162887696,
+                    unique_request_id: 3,
+                    parent_unique_request_id: 2,
+                    facility_type: 15,
+                    is_list_item: 1,
+                    item_index: 7,
+                    list_size: 40,
+                    data: vec![4, 5, 6],
+                },
+                SimEvent::FacilityDataEnd {
+                    request_id: 1162887696,
+                },
+            ]]),
+            ..FakeTransport::default()
+        };
+        let mut adapter = Adapter::new(transport);
+        adapter.connect().expect("a session");
+
+        let items = adapter
+            .read_facility_data(
+                1162887681,
+                1162887696,
+                "EGLL",
+                "",
+                std::time::Duration::from_secs(1),
+            )
+            .expect("the facilities of the airport");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].facility_type, 0);
+        assert_eq!(items[0].data, vec![1, 2, 3]);
+        assert_eq!(items[1].facility_type, 15);
+        assert_eq!(items[1].item_index, 7);
+        assert_eq!(items[1].data, vec![4, 5, 6]);
+    }
+
+    #[test]
+    fn reads_the_jetways_of_an_airport() {
+        let mut jetway = vec![0_u8; crate::jetway::JETWAY_DATA_SIZE];
+        jetway[..5].copy_from_slice(b"EGLL\0");
+        jetway[8..12].copy_from_slice(&12_i32.to_le_bytes());
+        let transport = FakeTransport {
+            events: RefCell::new(vec![vec![SimEvent::JetwayData {
+                request_id: 1,
+                array_size: 1,
+                entry_number: 0,
+                out_of: 1,
+                data: jetway,
+            }]]),
+            ..FakeTransport::default()
+        };
+        let mut adapter = Adapter::new(transport);
+        adapter.connect().expect("a session");
+
+        let jetways = adapter
+            .read_jetway_data("EGLL", &[], std::time::Duration::from_secs(1))
+            .expect("the jetways of the airport");
+        assert_eq!(jetways.len(), 1);
+        assert_eq!(jetways[0].airport_icao, "EGLL");
+        assert_eq!(jetways[0].parking_index, 12);
+    }
+
+    #[test]
+    fn keeps_the_jetways_of_the_named_stands() {
+        let mut first = vec![0_u8; crate::jetway::JETWAY_DATA_SIZE];
+        first[..5].copy_from_slice(b"EGLL\0");
+        first[8..12].copy_from_slice(&12_i32.to_le_bytes());
+        let mut second = vec![0_u8; crate::jetway::JETWAY_DATA_SIZE];
+        second[..5].copy_from_slice(b"EGLL\0");
+        second[8..12].copy_from_slice(&13_i32.to_le_bytes());
+        let mut data = first;
+        data.extend_from_slice(&second);
+        let transport = FakeTransport {
+            events: RefCell::new(vec![vec![SimEvent::JetwayData {
+                request_id: 1,
+                array_size: 2,
+                entry_number: 0,
+                out_of: 2,
+                data,
+            }]]),
+            ..FakeTransport::default()
+        };
+        let mut adapter = Adapter::new(transport);
+        adapter.connect().expect("a session");
+
+        let jetways = adapter
+            .read_jetway_data("EGLL", &[13], std::time::Duration::from_secs(1))
+            .expect("the jetways of the airport");
+        assert_eq!(jetways.len(), 1);
+        assert_eq!(jetways[0].parking_index, 13);
     }
 
     #[test]

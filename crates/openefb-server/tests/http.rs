@@ -2630,6 +2630,9 @@ struct FakeAircraft {
     pmdg_cdu: std::sync::Mutex<FakeCduState>,
     pmdg_keys: std::sync::Mutex<Vec<(String, u32)>>,
     pmdg_weight_unit: std::sync::Mutex<Option<bool>>,
+    native_parkings: std::sync::Mutex<Vec<openefb_server::NativeParking>>,
+    native_jetways: std::sync::Mutex<Vec<openefb_server::NativeJetway>>,
+    jetway_toggles: std::sync::Mutex<usize>,
 }
 
 impl FakeAircraft {
@@ -2671,7 +2674,32 @@ impl FakeAircraft {
             pmdg_cdu: std::sync::Mutex::new(FakeCduState::new()),
             pmdg_keys: std::sync::Mutex::new(Vec::new()),
             pmdg_weight_unit: std::sync::Mutex::new(Some(true)),
+            native_parkings: std::sync::Mutex::new(Vec::new()),
+            native_jetways: std::sync::Mutex::new(Vec::new()),
+            jetway_toggles: std::sync::Mutex::new(0),
         }
+    }
+
+    /// Publishes the parkings of the airport of the aircraft.
+    fn set_native_parkings(&self, parkings: Vec<openefb_server::NativeParking>) {
+        if let Ok(mut published) = self.native_parkings.lock() {
+            *published = parkings;
+        }
+    }
+
+    /// Publishes the jetways of the airport of the aircraft.
+    fn set_native_jetways(&self, jetways: Vec<openefb_server::NativeJetway>) {
+        if let Ok(mut published) = self.native_jetways.lock() {
+            *published = jetways;
+        }
+    }
+
+    /// The number of times that the routes moved the jetway.
+    fn jetway_toggles(&self) -> usize {
+        self.jetway_toggles
+            .lock()
+            .map(|toggles| *toggles)
+            .unwrap_or_default()
     }
 
     /// The doors that the routes wrote.
@@ -3142,6 +3170,54 @@ impl openefb_server::AircraftOps for FakeAircraft {
                 .map(|unit| *unit)
                 .map_err(|_| "The data of the aircraft is locked.".to_owned())?;
             Ok(unit)
+        })
+    }
+
+    fn native_airport_parkings<'a>(
+        &'a self,
+        _icao: &'a str,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<
+        'a,
+        Result<Vec<openefb_server::NativeParking>, String>,
+    > {
+        Box::pin(async move {
+            let parkings = self
+                .native_parkings
+                .lock()
+                .map(|parkings| parkings.clone())
+                .map_err(|_| "The data of the aircraft is locked.".to_owned())?;
+            Ok(parkings)
+        })
+    }
+
+    fn native_jetways<'a>(
+        &'a self,
+        _airport_icao: &'a str,
+        _parking_indices: &'a [i32],
+    ) -> openefb_server::aircraft_ops::AircraftFuture<
+        'a,
+        Result<Vec<openefb_server::NativeJetway>, String>,
+    > {
+        Box::pin(async move {
+            let jetways = self
+                .native_jetways
+                .lock()
+                .map(|jetways| jetways.clone())
+                .map_err(|_| "The data of the aircraft is locked.".to_owned())?;
+            Ok(jetways)
+        })
+    }
+
+    fn toggle_native_jetway<'a>(
+        &'a self,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let mut toggles = self
+                .jetway_toggles
+                .lock()
+                .map_err(|_| "The data of the aircraft is locked.".to_owned())?;
+            *toggles += 1;
+            Ok(())
         })
     }
 }
@@ -8826,6 +8902,260 @@ fn refuses_the_command_of_the_jetway_without_the_simulator() {
     assert_eq!(body["requestedDirection"], serde_json::json!("attach"));
     assert_eq!(body["toggled"], serde_json::json!(false));
     assert_eq!(body["reason"], serde_json::json!("simulator_not_connected"));
+
+    server.shutdown();
+}
+
+/// The parking of the stand that the tests use.
+fn jetway_parking() -> openefb_server::NativeParking {
+    openefb_server::NativeParking {
+        facility_index: 7,
+        parking_type: 10,
+        name: 12,
+        suffix: 0,
+        number: 42,
+        heading: 90.0,
+        radius_meters: 15.5,
+        latitude: 51.4706,
+        longitude: -0.4619,
+        gsx_name: "Gate A 42".to_owned(),
+    }
+}
+
+/// The jetway of the stand that the tests use.
+fn jetway_of_the_stand(status: i32) -> openefb_server::NativeJetway {
+    openefb_server::NativeJetway {
+        airport_icao: "EGLL".to_owned(),
+        parking_index: 7,
+        latitude: 51.4706,
+        longitude: -0.4619,
+        altitude: 120.0,
+        pitch: 0.0,
+        bank: 0.0,
+        heading: 270.0,
+        status,
+        door: 2,
+        exit_door_relative_x: 0.5,
+        exit_door_relative_y: 1.5,
+        exit_door_relative_z: 2.5,
+        jetway_object_id: 99,
+        attached_object_id: 100,
+    }
+}
+
+/// Starts a server with an aircraft that stands at the gate of an airport.
+fn start_with_jetway_aircraft(
+    frontend: &TestFrontend,
+) -> (openefb_server::ServerHandle, Arc<FakeAircraft>) {
+    let (server, aircraft) = start_with_fake_aircraft(frontend);
+    server.set_airport_lookup(vec![openefb_server::AirportLookupItem {
+        ident: "EGLL".to_owned(),
+        iata_code: Some("LHR".to_owned()),
+        name: Some("London Heathrow Airport".to_owned()),
+        municipality: Some("London".to_owned()),
+        iso_country: Some("GB".to_owned()),
+        iso_region: Some("ENG".to_owned()),
+        airport_type: Some("large_airport".to_owned()),
+        latitude_deg: 51.4706,
+        longitude_deg: -0.4619,
+    }]);
+
+    let mut state = SimState {
+        connected: true,
+        running: true,
+        title: Some("Test Aircraft".to_owned()),
+        aircraft_folder: Some("test-aircraft".to_owned()),
+        ..SimState::default()
+    };
+    state.location.on_ground = true;
+    state.location.latitude = 51.4706;
+    state.location.longitude = -0.4619;
+    state.location.ground_speed = 0.0;
+    server.publish_sim_state(state);
+    (server, aircraft)
+}
+
+#[test]
+fn publishes_the_state_of_the_native_jetway() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_jetway_aircraft(&frontend);
+    aircraft.set_native_parkings(vec![jetway_parking()]);
+    aircraft.set_native_jetways(vec![jetway_of_the_stand(7)]);
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/msfs/jetway",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["available"], serde_json::json!(true));
+    assert_eq!(body["canToggle"], serde_json::json!(true));
+    assert_eq!(body["inMotion"], serde_json::json!(false));
+    assert_eq!(body["state"], serde_json::json!("attached"));
+    assert_eq!(body["phase"], serde_json::json!("fully_attached"));
+    assert_eq!(body["statusCode"], serde_json::json!(7));
+    assert_eq!(body["airportIcao"], serde_json::json!("EGLL"));
+    assert_eq!(body["parking"]["index"], serde_json::json!(7));
+    assert_eq!(body["parking"]["name"], serde_json::json!("Gate A 42"));
+    assert_eq!(body["jetway"]["door"], serde_json::json!(2));
+    assert_eq!(body["jetway"]["objectId"], serde_json::json!(99));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_that_the_stand_has_no_jetway() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_jetway_aircraft(&frontend);
+    aircraft.set_native_parkings(vec![jetway_parking()]);
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/msfs/jetway",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["available"], serde_json::json!(false));
+    assert_eq!(body["state"], serde_json::json!("unavailable"));
+    assert_eq!(
+        body["reason"],
+        serde_json::json!("no_jetway_at_current_parking")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn moves_the_native_jetway_of_the_stand() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_jetway_aircraft(&frontend);
+    aircraft.set_native_parkings(vec![jetway_parking()]);
+    aircraft.set_native_jetways(vec![jetway_of_the_stand(7)]);
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/msfs/jetway",
+        &[("X-EFBX-Access", &token)],
+        br#"{"direction":"detach"}"#,
+    );
+    assert_eq!(response.status, 202);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["toggled"], serde_json::json!(true));
+    assert_eq!(body["reason"], serde_json::json!("toggle_requested"));
+    assert_eq!(body["requestedDirection"], serde_json::json!("detach"));
+    assert_eq!(aircraft.jetway_toggles(), 1);
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_to_move_the_jetway_of_an_attached_stand() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_jetway_aircraft(&frontend);
+    aircraft.set_native_parkings(vec![jetway_parking()]);
+    aircraft.set_native_jetways(vec![jetway_of_the_stand(7)]);
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/msfs/jetway",
+        &[("X-EFBX-Access", &token)],
+        br#"{"direction":"attach"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["toggled"], serde_json::json!(false));
+    assert_eq!(
+        body["reason"],
+        serde_json::json!("already_in_requested_state")
+    );
+    assert_eq!(aircraft.jetway_toggles(), 0);
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_movement_of_the_native_jetway() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_jetway_aircraft(&frontend);
+    aircraft.set_native_parkings(vec![jetway_parking()]);
+    aircraft.set_native_jetways(vec![jetway_of_the_stand(2)]);
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/msfs/jetway",
+        &[("X-EFBX-Access", &token)],
+        br#"{"direction":"attach"}"#,
+    );
+    assert_eq!(response.status, 202);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["toggled"], serde_json::json!(false));
+    assert_eq!(
+        body["reason"],
+        serde_json::json!("already_moving_toward_requested_state")
+    );
+    assert_eq!(body["inMotion"], serde_json::json!(true));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/msfs/jetway",
+        &[("X-EFBX-Access", &token)],
+        br#"{"direction":"detach"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["toggled"], serde_json::json!(false));
+    assert_eq!(
+        body["reason"],
+        serde_json::json!("moving_opposite_direction")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_to_move_the_jetway_of_an_aircraft_that_moves() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_jetway_aircraft(&frontend);
+    aircraft.set_native_parkings(vec![jetway_parking()]);
+    aircraft.set_native_jetways(vec![jetway_of_the_stand(7)]);
+
+    let mut state = SimState {
+        connected: true,
+        running: true,
+        title: Some("Test Aircraft".to_owned()),
+        aircraft_folder: Some("test-aircraft".to_owned()),
+        ..SimState::default()
+    };
+    state.location.on_ground = true;
+    state.location.latitude = 51.4706;
+    state.location.longitude = -0.4619;
+    state.location.ground_speed = 4.0;
+    server.publish_sim_state(state);
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/msfs/jetway",
+        &[("X-EFBX-Access", &token)],
+        br#"{"direction":"detach"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["toggled"], serde_json::json!(false));
+    assert_eq!(body["reason"], serde_json::json!("aircraft_moving"));
+    assert_eq!(body["canToggle"], serde_json::json!(false));
+    assert_eq!(aircraft.jetway_toggles(), 0);
 
     server.shutdown();
 }

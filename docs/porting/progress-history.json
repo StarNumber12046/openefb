@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-15T04:39:01+01:00",
+  "generated_at": "2026-12-15T05:51:43+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -1866,10 +1866,10 @@
       "delta_total": 1
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-15T04:39:01+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "0bb015c733df6cea871c1e9820859b3bf7f3266f",
+      "short": "0bb015c",
+      "date": "2026-12-15T04:40:38+01:00",
+      "subject": "Drive the CDU of the PMDG aircraft to write its fuel",
       "done": 87,
       "total": 104,
       "percent": 83.7,
@@ -1901,6 +1901,44 @@
       },
       "changed": true,
       "delta_done": 2,
+      "delta_total": 0
+    },
+    {
+      "commit": "working-tree",
+      "short": "working tree",
+      "date": "2026-12-15T05:51:43+01:00",
+      "subject": "Uncommitted roadmap changes",
+      "done": 88,
+      "total": 104,
+      "percent": 84.6,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 15,
+          "total": 15
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 12,
+          "total": 18
+        },
+        "Phase 6 — feature parity": {
+          "done": 31,
+          "total": 41
+        }
+      },
+      "changed": true,
+      "delta_done": 1,
       "delta_total": 0
     }
   ]

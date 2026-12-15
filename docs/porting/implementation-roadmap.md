@@ -206,6 +206,6 @@ are defined in the [backend specification](backend-spec.md).
         and the two buttons of the operator.
   - [x] `GET /efbx/disembarkation/status` publishes the offer of the
         disembarkation of the arrival.
-  - [ ] `GET /efbx/msfs/jetway` and `POST /efbx/msfs/jetway` read and move
-        the jetway of the simulator. They need the jetway data of the
-        extension of SimConnect that the original uses.
+  - [x] `GET /efbx/msfs/jetway` and `POST /efbx/msfs/jetway` read and move
+        the jetway of the simulator. They read the jetway data and the
+        facilities of the extension of SimConnect that the original uses.

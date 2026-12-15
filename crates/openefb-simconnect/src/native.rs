@@ -70,6 +70,32 @@ const RECV_ID_SIMOBJECT_DATA_BYTYPE: u32 = 9;
 /// `SIMCONNECT_RECV_CLIENT_DATA` and gives it the id sixteen.
 const RECV_ID_CLIENT_DATA: u32 = 16;
 
+/// The id of the packet of a facility.
+///
+/// The managed wrapper of SimConnect names the packet of a facility
+/// `SIMCONNECT_RECV_FACILITY_DATA` and gives it the id twenty-nine.
+const RECV_ID_FACILITY_DATA: u32 = 29;
+
+/// The id of the packet that ends the facilities of a request.
+const RECV_ID_FACILITY_DATA_END: u32 = 30;
+
+/// The id of the packet of the jetways.
+///
+/// The managed wrapper of SimConnect names the packet of the jetways
+/// `SIMCONNECT_RECV_JETWAY_DATA` and gives it the id thirty-one.
+const RECV_ID_JETWAY_DATA: u32 = 31;
+
+/// The size of the header of a list of items.
+///
+/// The packet of the facilities and the packet of the jetways carry four
+/// counters behind the common header.
+const RECV_LIST_HEADER_SIZE: usize = RECV_HEADER_SIZE + 16;
+
+/// The size of the header of a facility.
+///
+/// The packet of a facility carries seven counters behind the common header.
+const RECV_FACILITY_HEADER_SIZE: usize = RECV_HEADER_SIZE + 28;
+
 /// The largest number of dispatch rounds of one call.
 ///
 /// The native library dispatches the messages that are waiting in its queue.
@@ -111,6 +137,17 @@ type RequestClientDataFn =
 type AddClientEventToNotificationGroupFn =
     unsafe extern "system" fn(*mut c_void, u32, u32, u32) -> i32;
 
+// The facilities of the simulator hold the airport and the taxi parkings of
+// the airport. The jetways of the simulator hold the state of the native
+// jetway of the aircraft. Both calls only exist in a library of Microsoft
+// Flight Simulator 2024, so the port keeps working with an older library and
+// only refuses the jetways.
+type AddToFacilityDefinitionFn = unsafe extern "system" fn(*mut c_void, u32, *const c_char) -> i32;
+type RequestFacilityDataFn =
+    unsafe extern "system" fn(*mut c_void, u32, u32, *const c_char, *const c_char) -> i32;
+type RequestJetwayDataFn =
+    unsafe extern "system" fn(*mut c_void, *const c_char, u32, *const i32) -> i32;
+
 // The native call of `SimConnect_CallCommBusEvent` takes the payload of the
 // event as a pointer and as its size in bytes. The managed wrapper of
 // SimConnect hands the string of the event over the same way, so the port
@@ -146,6 +183,11 @@ struct NativeLibrary {
     // Flight Simulator 2024. An older library keeps the rest of the
     // transport working and only refuses the events of the CommBus.
     call_comm_bus_event: Option<CallCommBusEventFn>,
+    // The facilities and the jetways of the simulator only exist in the
+    // library of Microsoft Flight Simulator 2024 as well.
+    add_to_facility_definition: Option<AddToFacilityDefinitionFn>,
+    request_facility_data: Option<RequestFacilityDataFn>,
+    request_jetway_data: Option<RequestJetwayDataFn>,
 }
 
 // The library handle is only used to resolve the exports. The library itself
@@ -208,6 +250,14 @@ impl NativeLibrary {
                 )?;
             let call_comm_bus_event =
                 resolve_optional::<CallCommBusEventFn>(module, "SimConnect_CallCommBusEvent");
+            let add_to_facility_definition = resolve_optional::<AddToFacilityDefinitionFn>(
+                module,
+                "SimConnect_AddToFacilityDefinition",
+            );
+            let request_facility_data =
+                resolve_optional::<RequestFacilityDataFn>(module, "SimConnect_RequestFacilityData");
+            let request_jetway_data =
+                resolve_optional::<RequestJetwayDataFn>(module, "SimConnect_RequestJetwayData");
             Ok(Self {
                 module,
                 open,
@@ -226,6 +276,9 @@ impl NativeLibrary {
                 request_client_data,
                 add_client_event_to_notification_group,
                 call_comm_bus_event,
+                add_to_facility_definition,
+                request_facility_data,
+                request_jetway_data,
             })
         }
     }
@@ -737,6 +790,110 @@ impl SimConnectTransport for NativeTransport {
         }
         Ok(())
     }
+
+    fn add_to_facility_definition(
+        &mut self,
+        definition_id: u32,
+        field: &str,
+    ) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let Some(call) = self.library.add_to_facility_definition else {
+            return Err(TransportError::MissingExport(
+                "SimConnect_AddToFacilityDefinition",
+            ));
+        };
+        let field = CString::new(field).map_err(|_| TransportError::Native {
+            operation: "SimConnect_AddToFacilityDefinition",
+            hresult: -1,
+        })?;
+        let result = unsafe { (call)(self.session, definition_id, field.as_ptr()) };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_AddToFacilityDefinition",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn request_facility_data(
+        &mut self,
+        definition_id: u32,
+        request_id: u32,
+        icao: &str,
+        region: &str,
+    ) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let Some(call) = self.library.request_facility_data else {
+            return Err(TransportError::MissingExport(
+                "SimConnect_RequestFacilityData",
+            ));
+        };
+        let icao = CString::new(icao).map_err(|_| TransportError::Native {
+            operation: "SimConnect_RequestFacilityData",
+            hresult: -1,
+        })?;
+        let region = CString::new(region).map_err(|_| TransportError::Native {
+            operation: "SimConnect_RequestFacilityData",
+            hresult: -1,
+        })?;
+        let result = unsafe {
+            (call)(
+                self.session,
+                definition_id,
+                request_id,
+                icao.as_ptr(),
+                region.as_ptr(),
+            )
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_RequestFacilityData",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn request_jetway_data(
+        &mut self,
+        airport_icao: &str,
+        indexes: &[i32],
+    ) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let Some(call) = self.library.request_jetway_data else {
+            return Err(TransportError::MissingExport(
+                "SimConnect_RequestJetwayData",
+            ));
+        };
+        let icao = CString::new(airport_icao).map_err(|_| TransportError::Native {
+            operation: "SimConnect_RequestJetwayData",
+            hresult: -1,
+        })?;
+        // The native call takes the number of the indexes before the indexes
+        // themselves. An empty list asks for every jetway of the airport, so
+        // the pointer is empty then.
+        let count = indexes.len() as u32;
+        let indexes = if indexes.is_empty() {
+            ptr::null()
+        } else {
+            indexes.as_ptr()
+        };
+        let result = unsafe { (call)(self.session, icao.as_ptr(), count, indexes) };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_RequestJetwayData",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The state that the dispatch callback fills.
@@ -824,6 +981,51 @@ fn decode_packet(bytes: &[u8]) -> Option<SimEvent> {
                     request_id: read_u32(bytes, RECV_HEADER_SIZE),
                     define_id: read_u32(bytes, RECV_HEADER_SIZE + 8),
                     data: bytes[RECV_DATA_HEADER_SIZE..].to_vec(),
+                })
+            } else {
+                None
+            }
+        }
+        RECV_ID_FACILITY_DATA => {
+            // The packet of a facility carries seven counters behind the
+            // common header and then the item itself. The layout of the item
+            // depends on the kind of the facility.
+            if bytes.len() >= RECV_FACILITY_HEADER_SIZE {
+                Some(SimEvent::FacilityData {
+                    request_id: read_u32(bytes, RECV_HEADER_SIZE),
+                    unique_request_id: read_u32(bytes, RECV_HEADER_SIZE + 4),
+                    parent_unique_request_id: read_u32(bytes, RECV_HEADER_SIZE + 8),
+                    facility_type: read_u32(bytes, RECV_HEADER_SIZE + 12),
+                    is_list_item: read_u32(bytes, RECV_HEADER_SIZE + 16),
+                    item_index: read_u32(bytes, RECV_HEADER_SIZE + 20),
+                    list_size: read_u32(bytes, RECV_HEADER_SIZE + 24),
+                    data: bytes[RECV_FACILITY_HEADER_SIZE..].to_vec(),
+                })
+            } else {
+                None
+            }
+        }
+        RECV_ID_FACILITY_DATA_END => {
+            // The packet that ends the facilities of a request carries one
+            // counter behind the common header.
+            if bytes.len() >= RECV_HEADER_SIZE + 4 {
+                Some(SimEvent::FacilityDataEnd {
+                    request_id: read_u32(bytes, RECV_HEADER_SIZE),
+                })
+            } else {
+                None
+            }
+        }
+        RECV_ID_JETWAY_DATA => {
+            // The packet of the jetways carries the four counters of a list
+            // behind the common header and then the jetways themselves.
+            if bytes.len() >= RECV_LIST_HEADER_SIZE {
+                Some(SimEvent::JetwayData {
+                    request_id: read_u32(bytes, RECV_HEADER_SIZE),
+                    array_size: read_u32(bytes, RECV_HEADER_SIZE + 4),
+                    entry_number: read_u32(bytes, RECV_HEADER_SIZE + 8),
+                    out_of: read_u32(bytes, RECV_HEADER_SIZE + 12),
+                    data: bytes[RECV_LIST_HEADER_SIZE..].to_vec(),
                 })
             } else {
                 None
@@ -1006,6 +1208,85 @@ mod tests {
         assert_eq!(request_id, 1313289025);
         assert_eq!(define_id, 1313289010);
         assert_eq!(data, vec![1, 0, 1]);
+    }
+
+    #[test]
+    fn decodes_the_packet_of_a_facility() {
+        // The packet of a facility carries seven counters behind the common
+        // header and then the item itself.
+        let mut body = vec![0_u8; 28 + 4];
+        body[0..4].copy_from_slice(&1162887696_u32.to_le_bytes());
+        body[4..8].copy_from_slice(&3_u32.to_le_bytes());
+        body[8..12].copy_from_slice(&2_u32.to_le_bytes());
+        body[12..16].copy_from_slice(&15_u32.to_le_bytes());
+        body[16..20].copy_from_slice(&1_u32.to_le_bytes());
+        body[20..24].copy_from_slice(&7_u32.to_le_bytes());
+        body[24..28].copy_from_slice(&40_u32.to_le_bytes());
+        body[28..32].copy_from_slice(&42_i32.to_le_bytes());
+
+        let Some(SimEvent::FacilityData {
+            request_id,
+            unique_request_id,
+            parent_unique_request_id,
+            facility_type,
+            is_list_item,
+            item_index,
+            list_size,
+            data,
+        }) = decode_packet(&packet(29, &body))
+        else {
+            panic!("a facility event");
+        };
+        assert_eq!(request_id, 1162887696);
+        assert_eq!(unique_request_id, 3);
+        assert_eq!(parent_unique_request_id, 2);
+        assert_eq!(facility_type, 15);
+        assert_eq!(is_list_item, 1);
+        assert_eq!(item_index, 7);
+        assert_eq!(list_size, 40);
+        assert_eq!(data, 42_i32.to_le_bytes());
+    }
+
+    #[test]
+    fn decodes_the_packet_that_ends_a_facility() {
+        let mut body = vec![0_u8; 4];
+        body[0..4].copy_from_slice(&1162887696_u32.to_le_bytes());
+
+        let Some(SimEvent::FacilityDataEnd { request_id }) = decode_packet(&packet(30, &body))
+        else {
+            panic!("a facility end event");
+        };
+        assert_eq!(request_id, 1162887696);
+    }
+
+    #[test]
+    fn decodes_the_packet_of_the_jetways() {
+        // The packet of the jetways carries the four counters of a list
+        // behind the common header and then the jetways themselves.
+        let mut body = vec![0_u8; 16 + 160];
+        body[0..4].copy_from_slice(&5_u32.to_le_bytes());
+        body[4..8].copy_from_slice(&2_u32.to_le_bytes());
+        body[8..12].copy_from_slice(&1_u32.to_le_bytes());
+        body[12..16].copy_from_slice(&3_u32.to_le_bytes());
+        body[16..21].copy_from_slice(b"EGLL\0");
+        body[24..28].copy_from_slice(&12_i32.to_le_bytes());
+
+        let Some(SimEvent::JetwayData {
+            array_size,
+            entry_number,
+            out_of,
+            data,
+            ..
+        }) = decode_packet(&packet(31, &body))
+        else {
+            panic!("a jetway event");
+        };
+        assert_eq!(array_size, 2);
+        assert_eq!(entry_number, 1);
+        assert_eq!(out_of, 3);
+        assert_eq!(data.len(), 160);
+        assert_eq!(&data[..5], b"EGLL\0");
+        assert_eq!(&data[8..12], &12_i32.to_le_bytes());
     }
 
     #[test]

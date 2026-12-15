@@ -11,7 +11,6 @@ use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use serde_json::json;
 
-use super::airports::AirportLookupItem;
 use super::frontend_api::unknown_post_endpoint;
 use super::AppState;
 
@@ -89,7 +88,8 @@ pub(crate) async fn nearest_airport(
         return response;
     };
 
-    let ident = find_nearest_airport_ident(&items, latitude, longitude, max_distance_nm);
+    let ident =
+        super::airports::find_nearest_airport_ident(&items, latitude, longitude, max_distance_nm);
     let mut response = json_response(json!({
         "success": true,
         "found": !ident.is_empty(),
@@ -101,55 +101,6 @@ pub(crate) async fn nearest_airport(
         HeaderValue::from_static("no-store, no-cache, must-revalidate, max-age=0"),
     );
     response
-}
-
-/// Names the airport that is closest to a position.
-///
-/// The original walks the whole lookup table and keeps the closest airport
-/// that is within the requested distance.
-fn find_nearest_airport_ident(
-    items: &[AirportLookupItem],
-    latitude: f64,
-    longitude: f64,
-    max_distance_nm: f64,
-) -> String {
-    let mut best: Option<&AirportLookupItem> = None;
-    let mut best_distance = f64::MAX;
-    for airport in items {
-        let distance = great_circle_distance_nm(
-            latitude,
-            longitude,
-            airport.latitude_deg,
-            airport.longitude_deg,
-        );
-        if distance < best_distance {
-            best_distance = distance;
-            best = Some(airport);
-        }
-    }
-
-    match best {
-        Some(airport) if best_distance <= max_distance_nm => airport.ident.clone(),
-        _ => String::new(),
-    }
-}
-
-/// The distance between two positions in nautical miles.
-fn great_circle_distance_nm(
-    latitude_one: f64,
-    longitude_one: f64,
-    latitude_two: f64,
-    longitude_two: f64,
-) -> f64 {
-    let to_radians = |degrees: f64| degrees * std::f64::consts::PI / 180.0;
-    let delta_latitude = to_radians(latitude_two - latitude_one);
-    let delta_longitude = to_radians(longitude_two - longitude_one);
-    let a = (delta_latitude / 2.0).sin().powi(2)
-        + to_radians(latitude_one).cos()
-            * to_radians(latitude_two).cos()
-            * (delta_longitude / 2.0).sin().powi(2);
-    let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
-    3440.065 * c
 }
 
 /// Reads the parameters of a query string.

@@ -682,8 +682,9 @@ pub(crate) async fn disembarkation_status(
 
 /// The response of `GET /efbx/msfs/jetway`.
 ///
-/// The original reads the jetways of the simulator with the extension of
-/// SimConnect that the connector of the port does not carry yet.
+/// The original reads the stand of the aircraft out of the facilities of the
+/// simulator and the state of the native jetway out of the jetway data of
+/// the simulator.
 pub(crate) async fn native_jetway_get(State(state): State<AppState>, method: Method) -> Response {
     if method != Method::GET {
         return super::frontend_api::unknown_post_endpoint("/efbx/msfs/jetway");
@@ -699,23 +700,24 @@ pub(crate) async fn native_jetway_get(State(state): State<AppState>, method: Met
         );
     }
 
-    json_response(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        json!({
-            "success": false,
-            "error": "jetway_status_failed",
-            "detail": "the connector does not read the native jetways of the simulator yet",
-        }),
-        0,
-        SystemTime::now(),
-    )
+    let current = resolve_native_jetway_context(&state, &simulation).await;
+    let payload = crate::jetway::build_payload(
+        current.as_ref(),
+        None,
+        None,
+        None,
+        simulation.connected,
+        simulation.location.on_ground,
+        simulation.location.ground_speed,
+    );
+
+    json_response(StatusCode::OK, payload, 0, SystemTime::now())
 }
 
 /// The response of `POST /efbx/msfs/jetway`.
 ///
 /// The original asks the simulator to attach or to detach the jetway of the
-/// aircraft with the extension of SimConnect that the connector of the port
-/// does not carry yet.
+/// aircraft with the event `TOGGLE_JETWAY`.
 pub(crate) async fn native_jetway_post(
     State(state): State<AppState>,
     method: Method,
@@ -740,6 +742,10 @@ pub(crate) async fn native_jetway_post(
         );
     }
 
+    // The original keeps one command of the jetway at a time, so that two
+    // requests of the frontend cannot move the jetway twice.
+    let _guard = crate::jetway::operation_lock().lock().await;
+
     let simulation = state.sim_state.snapshot();
     if !simulation.connected {
         return json_response(
@@ -750,16 +756,173 @@ pub(crate) async fn native_jetway_post(
         );
     }
 
+    let current = resolve_native_jetway_context(&state, &simulation).await;
+    let Some(current) = current else {
+        return json_response(
+            StatusCode::CONFLICT,
+            crate::jetway::build_payload(
+                None,
+                Some(false),
+                Some(&direction),
+                None,
+                simulation.connected,
+                simulation.location.on_ground,
+                simulation.location.ground_speed,
+            ),
+            0,
+            SystemTime::now(),
+        );
+    };
+
+    let status = current.jetway.status;
+    let wants_attached = direction == "attach";
+    let payload = |toggled: Option<bool>, reason: Option<&str>| {
+        crate::jetway::build_payload(
+            Some(&current),
+            toggled,
+            Some(&direction),
+            reason,
+            simulation.connected,
+            simulation.location.on_ground,
+            simulation.location.ground_speed,
+        )
+    };
+
+    if wants_attached && status == 7 || !wants_attached && status == 0 {
+        return json_response(
+            StatusCode::OK,
+            payload(Some(false), Some("already_in_requested_state")),
+            0,
+            SystemTime::now(),
+        );
+    }
+
+    if crate::jetway::is_moving(status) {
+        let moving_toward_request = if wants_attached {
+            crate::jetway::is_attaching(status)
+        } else {
+            crate::jetway::is_detaching(status)
+        };
+        let (code, reason) = if moving_toward_request {
+            (
+                StatusCode::ACCEPTED,
+                "already_moving_toward_requested_state",
+            )
+        } else {
+            (StatusCode::CONFLICT, "moving_opposite_direction")
+        };
+        return json_response(
+            code,
+            payload(Some(false), Some(reason)),
+            0,
+            SystemTime::now(),
+        );
+    }
+
+    let settled = status == 0 || status == 7;
+    if !settled || simulation.location.ground_speed.abs() > crate::jetway::MAXIMUM_GROUND_SPEED {
+        let reason = if settled {
+            "aircraft_moving"
+        } else {
+            "jetway_state_unknown"
+        };
+        return json_response(
+            StatusCode::CONFLICT,
+            payload(Some(false), Some(reason)),
+            0,
+            SystemTime::now(),
+        );
+    }
+
+    let Some(ops) = state.aircraft_ops() else {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            payload(Some(false), Some("simconnect_unavailable")),
+            0,
+            SystemTime::now(),
+        );
+    };
+    if ops.toggle_native_jetway().await.is_err() {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            payload(Some(false), Some("simconnect_unavailable")),
+            0,
+            SystemTime::now(),
+        );
+    }
+
     json_response(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        json!({
-            "success": false,
-            "error": "jetway_command_failed",
-            "detail": "the connector does not move the native jetway of the simulator yet",
-        }),
+        StatusCode::ACCEPTED,
+        payload(Some(true), Some("toggle_requested")),
         0,
         SystemTime::now(),
     )
+}
+
+/// Finds the jetway of the stand of the aircraft.
+///
+/// The original asks for the airport that is closest to the aircraft, reads
+/// the parkings of that airport out of the facilities of the simulator, picks
+/// the parking that is closest to the aircraft and reads the jetway of that
+/// parking out of the jetway data of the simulator.
+async fn resolve_native_jetway_context(
+    state: &AppState,
+    simulation: &crate::sim_state::SimState,
+) -> Option<crate::jetway::JetwayContext> {
+    let location = &simulation.location;
+    if !simulation.connected
+        || !location.on_ground
+        || !location.latitude.is_finite()
+        || !location.longitude.is_finite()
+    {
+        return None;
+    }
+
+    let airports = state.airports.snapshot()?;
+    let airport_icao = crate::airports::find_nearest_airport_ident(
+        &airports,
+        location.latitude,
+        location.longitude,
+        crate::jetway::MAXIMUM_AIRPORT_DISTANCE_NM,
+    );
+    if airport_icao.is_empty() {
+        return None;
+    }
+
+    let ops = state.aircraft_ops()?;
+    // The original answers with no parking when the simulator does not report
+    // the airport, so a failed read ends the search here.
+    let parkings = ops.native_airport_parkings(&airport_icao).await.ok()?;
+    let nearest = parkings
+        .iter()
+        .map(|parking| {
+            (
+                parking,
+                crate::jetway::distance_meters(
+                    location.latitude,
+                    location.longitude,
+                    parking.latitude,
+                    parking.longitude,
+                ),
+            )
+        })
+        .min_by(|left, right| left.1.total_cmp(&right.1))?;
+    if nearest.1 > crate::jetway::MAXIMUM_PARKING_DISTANCE_METERS {
+        return None;
+    }
+
+    let jetways = ops
+        .native_jetways(&airport_icao, &[nearest.0.facility_index])
+        .await
+        .ok()?;
+    let jetway = crate::jetway::pick_jetway(&jetways)?;
+
+    Some(crate::jetway::JetwayContext {
+        airport_icao,
+        parking: nearest.0.clone(),
+        parking_distance_meters: nearest.1,
+        jetway: jetway.clone(),
+    })
 }
 
 /// Reads the direction of the command of the jetway.

@@ -11,9 +11,13 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
+use openefb_simconnect::jetway::{
+    decode_airport_facility, decode_taxi_parking_facility, AirportFacility,
+};
 use openefb_simconnect::lifecycle::{Lifecycle, RecoveryReason};
 use openefb_simconnect::transport::{
-    ClientDataPeriod, ClientDataRequest, ClientDataRequestFlag, SimConnectTransport, TransportError,
+    ClientDataPeriod, ClientDataRequest, ClientDataRequestFlag, FacilityDataType,
+    SimConnectTransport, TransportError,
 };
 use openefb_simconnect::{Adapter, Telemetry};
 
@@ -365,6 +369,28 @@ fn apply_command<T: SimConnectTransport>(adapter: &mut Adapter<T>, command: Airc
             let result = read_pmdg_weight_unit(adapter, &route);
             let _ = reply.send(result);
         }
+        AircraftCommand::ReadNativeAirportParkings { icao, reply } => {
+            // The original asks the simulator for the airport and for the
+            // taxi parkings of that airport.
+            let result = read_native_airport_parkings(adapter, &icao);
+            let _ = reply.send(result);
+        }
+        AircraftCommand::ReadNativeJetways {
+            airport_icao,
+            parking_indices,
+            reply,
+        } => {
+            // The original asks the simulator for the jetways of the stand of
+            // the aircraft.
+            let result = read_native_jetways(adapter, &airport_icao, &parking_indices);
+            let _ = reply.send(result);
+        }
+        AircraftCommand::ToggleNativeJetway { reply } => {
+            // The original maps the event of the jetway once and sends it
+            // with the group of the PMDG events.
+            let result = toggle_native_jetway(adapter);
+            let _ = reply.send(result);
+        }
     }
 }
 
@@ -510,6 +536,155 @@ fn read_pmdg_weight_unit<T: SimConnectTransport>(
         Err(error) => Err(error.to_string()),
     }
 }
+
+/// Reads the parkings of an airport.
+///
+/// The original installs the definition of the airport and of its taxi
+/// parkings once, asks the simulator for the airport and waits three
+/// seconds for the answer.
+fn read_native_airport_parkings<T: SimConnectTransport>(
+    adapter: &mut Adapter<T>,
+    icao: &str,
+) -> Result<Vec<crate::jetway::NativeParking>, String> {
+    let definition_id = AIRPORT_PARKING_DEFINITION;
+    for field in AIRPORT_PARKING_FIELDS {
+        adapter
+            .add_to_facility_definition(definition_id, field)
+            .map_err(|error| error.to_string())?;
+    }
+
+    let items = adapter
+        .read_airport_facility(
+            definition_id,
+            icao,
+            "",
+            openefb_simconnect::adapter::FACILITY_READ_TIMEOUT,
+        )
+        .map_err(|error| error.to_string())?;
+
+    // The original reads the position of the airport out of the first item
+    // and the parkings out of the items that follow it.
+    let mut airport: Option<AirportFacility> = None;
+    let mut parkings = Vec::new();
+    for item in items {
+        match FacilityDataType::from_native_value(item.facility_type) {
+            FacilityDataType::Airport => {
+                if airport.is_none() {
+                    airport = Some(decode_airport_facility(&item.data));
+                }
+            }
+            FacilityDataType::TaxiParking => {
+                parkings.push((item.item_index, decode_taxi_parking_facility(&item.data)));
+            }
+            FacilityDataType::Other(_) => {}
+        }
+    }
+
+    let Some(airport) = airport else {
+        // The original answers with no parking when the simulator does not
+        // report the airport.
+        return Ok(Vec::new());
+    };
+
+    Ok(parkings
+        .into_iter()
+        .map(|(index, parking)| {
+            crate::jetway::parking_from_facility(index as i32, &airport, &parking)
+        })
+        .collect())
+}
+
+/// Reads the jetways of an airport.
+///
+/// The original asks the simulator for the jetways of the stand of the
+/// aircraft and waits three seconds for the answer.
+fn read_native_jetways<T: SimConnectTransport>(
+    adapter: &mut Adapter<T>,
+    airport_icao: &str,
+    parking_indices: &[i32],
+) -> Result<Vec<crate::jetway::NativeJetway>, String> {
+    let jetways = adapter
+        .read_jetway_data(
+            airport_icao,
+            parking_indices,
+            openefb_simconnect::adapter::FACILITY_READ_TIMEOUT,
+        )
+        .map_err(|error| error.to_string())?;
+
+    Ok(jetways
+        .into_iter()
+        .map(|jetway| crate::jetway::NativeJetway {
+            airport_icao: jetway.airport_icao,
+            parking_index: jetway.parking_index,
+            latitude: jetway.position.latitude,
+            longitude: jetway.position.longitude,
+            altitude: jetway.position.altitude,
+            pitch: f64::from(jetway.orientation.pitch),
+            bank: f64::from(jetway.orientation.bank),
+            heading: f64::from(jetway.orientation.heading),
+            status: jetway.status,
+            door: jetway.door,
+            exit_door_relative_x: jetway.exit_door_relative_position.x,
+            exit_door_relative_y: jetway.exit_door_relative_position.y,
+            exit_door_relative_z: jetway.exit_door_relative_position.z,
+            jetway_object_id: jetway.jetway_object_id,
+            attached_object_id: jetway.attached_object_id,
+        })
+        .collect())
+}
+
+/// Moves the native jetway of the simulator.
+///
+/// The original maps the event of the jetway to the name `TOGGLE_JETWAY` and
+/// sends it with the group of the PMDG events and the flag that makes the
+/// group a priority.
+fn toggle_native_jetway<T: SimConnectTransport>(adapter: &mut Adapter<T>) -> Result<(), String> {
+    adapter
+        .map_client_event_to_sim_event(TOGGLE_JETWAY_EVENT, TOGGLE_JETWAY_NAME)
+        .map_err(|error| error.to_string())?;
+    adapter
+        .transmit_client_event(
+            openefb_simconnect::adapter::OBJECT_ID_USER,
+            TOGGLE_JETWAY_EVENT,
+            0,
+            PMDG_NG3_EVENT_GROUP,
+            EVENT_FLAG_GROUPID_IS_PRIORITY,
+        )
+        .map_err(|error| error.to_string())
+}
+
+/// The definition of the airport and of its taxi parkings.
+///
+/// The original installs this definition once per session of the simulator.
+const AIRPORT_PARKING_DEFINITION: u32 = 1_162_887_681;
+
+/// The fields of the definition of the airport and of its taxi parkings.
+///
+/// The original opens the airport, names its position, opens the parkings
+/// of the airport and names their fields.
+const AIRPORT_PARKING_FIELDS: [&str; 15] = [
+    "OPEN AIRPORT",
+    "LATITUDE",
+    "LONGITUDE",
+    "ICAO",
+    "OPEN TAXI_PARKING",
+    "TYPE",
+    "NAME",
+    "SUFFIX",
+    "NUMBER",
+    "HEADING",
+    "RADIUS",
+    "BIAS_X",
+    "BIAS_Z",
+    "CLOSE TAXI_PARKING",
+    "CLOSE AIRPORT",
+];
+
+/// The event of the simulator that moves the native jetway.
+const TOGGLE_JETWAY_EVENT: u32 = 52;
+
+/// The name of the event of the simulator that moves the native jetway.
+const TOGGLE_JETWAY_NAME: &str = "TOGGLE_JETWAY";
 
 /// The state that a request asks for.
 ///

@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 
 use openefb_simconnect::transport::CommBusBroadcast;
 
+use crate::jetway::{NativeJetway, NativeParking};
 use crate::pmdg_cdu::PmdgCduScreen;
 use crate::sim_state::SimStateStore;
 
@@ -179,6 +180,35 @@ pub enum AircraftCommand {
         route: String,
         /// The answer of the simulator thread.
         reply: oneshot::Sender<Result<Option<bool>, String>>,
+    },
+    /// Reads the parkings of an airport.
+    ///
+    /// The original reads the facilities of the simulator, so that it can
+    /// find the stand of the aircraft.
+    ReadNativeAirportParkings {
+        /// The identifier of the airport.
+        icao: String,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<Vec<NativeParking>, String>>,
+    },
+    /// Reads the jetways of an airport.
+    ///
+    /// The original reads the jetway data of the simulator for the stand of
+    /// the aircraft.
+    ReadNativeJetways {
+        /// The identifier of the airport.
+        airport_icao: String,
+        /// The indexes of the parkings of the jetways.
+        parking_indices: Vec<i32>,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<Vec<NativeJetway>, String>>,
+    },
+    /// Moves the native jetway of the simulator.
+    ///
+    /// The original sends the event `TOGGLE_JETWAY` to the simulator.
+    ToggleNativeJetway {
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<(), String>>,
     },
 }
 
@@ -376,6 +406,31 @@ pub trait AircraftOps: Send + Sync {
         &'a self,
         route: &'a str,
     ) -> AircraftFuture<'a, Result<Option<bool>, String>>;
+
+    /// Reads the parkings of an airport.
+    ///
+    /// The original reads the facilities of the simulator, so that it can
+    /// find the stand of the aircraft.
+    fn native_airport_parkings<'a>(
+        &'a self,
+        icao: &'a str,
+    ) -> AircraftFuture<'a, Result<Vec<NativeParking>, String>>;
+
+    /// Reads the jetways of an airport.
+    ///
+    /// The original asks the simulator for the jetways of the stand of the
+    /// aircraft. An empty list of indexes asks for every jetway of the
+    /// airport.
+    fn native_jetways<'a>(
+        &'a self,
+        airport_icao: &'a str,
+        parking_indices: &'a [i32],
+    ) -> AircraftFuture<'a, Result<Vec<NativeJetway>, String>>;
+
+    /// Moves the native jetway of the simulator.
+    ///
+    /// The original sends the event `TOGGLE_JETWAY` to the simulator.
+    fn toggle_native_jetway<'a>(&'a self) -> AircraftFuture<'a, Result<(), String>>;
 }
 
 /// The operations that read the state of the simulator and write to it.
@@ -713,6 +768,56 @@ impl AircraftOps for SimulatorAircraftOps {
                 route: route.to_owned(),
                 reply,
             })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn native_airport_parkings<'a>(
+        &'a self,
+        icao: &'a str,
+    ) -> AircraftFuture<'a, Result<Vec<NativeParking>, String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::ReadNativeAirportParkings {
+                icao: icao.to_owned(),
+                reply,
+            })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn native_jetways<'a>(
+        &'a self,
+        airport_icao: &'a str,
+        parking_indices: &'a [i32],
+    ) -> AircraftFuture<'a, Result<Vec<NativeJetway>, String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::ReadNativeJetways {
+                airport_icao: airport_icao.to_owned(),
+                parking_indices: parking_indices.to_vec(),
+                reply,
+            })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn toggle_native_jetway<'a>(&'a self) -> AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::ToggleNativeJetway { reply })?;
             wait.await
                 .map_err(|_| "The simulator connection is closed.".to_owned())?
         })

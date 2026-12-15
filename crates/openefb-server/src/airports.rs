@@ -69,6 +69,59 @@ impl AirportStore {
     }
 }
 
+/// Names the airport that is closest to a position.
+///
+/// The original walks the whole lookup table and keeps the closest airport
+/// that lies within the requested distance. An empty name means that the
+/// position lies too far away from every airport of the table.
+pub(crate) fn find_nearest_airport_ident(
+    airports: &[AirportLookupItem],
+    latitude: f64,
+    longitude: f64,
+    max_distance_nm: f64,
+) -> String {
+    let mut best: Option<&AirportLookupItem> = None;
+    let mut best_distance = f64::MAX;
+    for airport in airports {
+        let distance = great_circle_distance_nm(
+            latitude,
+            longitude,
+            airport.latitude_deg,
+            airport.longitude_deg,
+        );
+        if distance < best_distance {
+            best_distance = distance;
+            best = Some(airport);
+        }
+    }
+
+    match best {
+        Some(airport) if best_distance <= max_distance_nm => airport.ident.clone(),
+        _ => String::new(),
+    }
+}
+
+/// The distance between two positions in nautical miles.
+///
+/// The original names this method `GreatCircleDistanceNm` and uses it to
+/// find the airport of the aircraft.
+pub(crate) fn great_circle_distance_nm(
+    latitude_one: f64,
+    longitude_one: f64,
+    latitude_two: f64,
+    longitude_two: f64,
+) -> f64 {
+    let to_radians = |degrees: f64| degrees * std::f64::consts::PI / 180.0;
+    let delta_latitude = to_radians(latitude_two - latitude_one);
+    let delta_longitude = to_radians(longitude_two - longitude_one);
+    let a = (delta_latitude / 2.0).sin().powi(2)
+        + to_radians(latitude_one).cos()
+            * to_radians(latitude_two).cos()
+            * (delta_longitude / 2.0).sin().powi(2);
+    let c = 2.0 * a.sqrt().atan2((1.0 - a).max(0.0).sqrt());
+    3440.065 * c
+}
+
 /// The cache of the airport dataset.
 ///
 /// The original keeps the dataset and the AIRAC state below

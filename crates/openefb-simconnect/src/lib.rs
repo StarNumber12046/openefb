@@ -6,6 +6,7 @@
 //! - [`definition`] holds the data definitions in the order of the original.
 //! - [`telemetry`] decodes a sample and maps it onto the published
 //!   telemetry, including the .NET rounding rules.
+//! - [`jetway`] decodes the facilities and the jetways of the simulator.
 //! - [`lifecycle`] holds the connection and the recovery rules.
 //! - [`transport`] is the seam between the connector and the native
 //!   library.
@@ -18,6 +19,7 @@
 
 pub mod adapter;
 pub mod definition;
+pub mod jetway;
 pub mod lifecycle;
 pub mod telemetry;
 pub mod transport;
@@ -29,6 +31,7 @@ pub use adapter::{Adapter, AdapterState};
 pub use definition::{
     fuel_tank_sim_var, DataType, DefinitionSet, Field, FUEL_TANK_SAMPLE_ORDER, FUEL_TANK_SIM_VARS,
 };
+pub use jetway::{AirportFacility, JetwayData, TaxiParkingFacility};
 pub use lifecycle::{HealthSnapshot, Lifecycle, ManualReconnect, RecoveryReason, RecoveryStatus};
 pub use telemetry::{
     calculate_prevailing_visibility_metres, decode_aircraft_status, decode_fuel_tanks,
@@ -37,6 +40,6 @@ pub use telemetry::{
     Telemetry,
 };
 pub use transport::{
-    CommBusBroadcast, ObjectType, Period, SimConnectTransport, SimEvent, TransportError,
-    CONNECTOR_NAME,
+    CommBusBroadcast, FacilityDataType, ObjectType, Period, SimConnectTransport, SimEvent,
+    TransportError, CONNECTOR_NAME,
 };

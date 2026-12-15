@@ -32,6 +32,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The performance routes](performance.md)
 - [The screenshot routes](screenshots.md)
 - [The electronic briefing routes](electronic-briefing.md)
+- [The native jetway of the simulator](native-jetway.md)
 - [The adapters of the aircraft](aircraft-adapters.md)
 - [The fuel of the PMDG aircraft](pmdg-cdu-fuel.md)
 - [The plan of SimBrief and its import into the Fenix aircraft](fenix-simbrief.md)

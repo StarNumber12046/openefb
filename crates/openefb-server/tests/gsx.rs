@@ -470,6 +470,33 @@ impl openefb_server::AircraftOps for FakeAircraft {
     ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<Option<bool>, String>> {
         Box::pin(async move { Ok(None) })
     }
+
+    fn native_airport_parkings<'a>(
+        &'a self,
+        _icao: &'a str,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<
+        'a,
+        Result<Vec<openefb_server::NativeParking>, String>,
+    > {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
+    fn native_jetways<'a>(
+        &'a self,
+        _airport_icao: &'a str,
+        _parking_indices: &'a [i32],
+    ) -> openefb_server::aircraft_ops::AircraftFuture<
+        'a,
+        Result<Vec<openefb_server::NativeJetway>, String>,
+    > {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
+    fn toggle_native_jetway<'a>(
+        &'a self,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move { Ok(()) })
+    }
 }
 
 /// Starts a server that speaks with the fake server of GSX.
