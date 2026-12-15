@@ -81,9 +81,15 @@ are defined in the [backend specification](backend-spec.md).
         direct tanks of the aircraft.
   - [x] The fuel of the iniBuilds A380 and the iniBuilds A220 writes a
         message into the CommBus of the simulator.
-  - [ ] `POST /efbx/fenix/simbrief/apply` and
-        `POST /efbx/fenix/simbrief/import` need the hidden window that drives
-        the electronic flight bag of the Fenix aircraft.
+  - [x] `POST /efbx/simbrief/refresh` downloads the plan of the pilot from
+        SimBrief and keeps it in the cache of the connector, and
+        `GET /efbx/simbrief`, `GET /efbx/simbrief/json`,
+        `GET /efbx/simbrief/xml` and `GET /efbx/simbrief/request-id` publish
+        it.
+  - [x] `POST /efbx/fenix/simbrief/apply` and
+        `POST /efbx/fenix/simbrief/import` open the hidden window that drives
+        the electronic flight bag of the Fenix aircraft and wait for the
+        booking of its cabin.
 
 ## Phase 5 — account and lifecycle
 

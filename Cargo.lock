@@ -3953,6 +3953,7 @@ dependencies = [
  "openefb-appbin",
  "openefb-core",
  "openefb-simconnect",
+ "raw-window-handle",
  "reqwest",
  "serde",
  "serde_json",
@@ -3962,8 +3963,10 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
+ "webview2-com",
  "windows 0.62.2",
  "winreg",
+ "wry",
  "zip",
 ]
 

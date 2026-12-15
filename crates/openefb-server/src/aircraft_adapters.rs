@@ -478,7 +478,7 @@ fn planned_fuel_response(mut response: Response) -> Response {
 /// The original refuses a request whose origin does not name the authority
 /// of the request. The connector only serves the loopback interface over
 /// plain HTTP, so the origin has to name the same host as the request.
-fn same_origin_request(headers: &axum::http::HeaderMap) -> bool {
+pub(crate) fn same_origin_request(headers: &axum::http::HeaderMap) -> bool {
     let origin = headers
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())

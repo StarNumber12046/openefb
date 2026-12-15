@@ -9675,3 +9675,750 @@ fn rounds_the_fuel_of_the_comm_bus_away_from_zero() {
 
     server.shutdown();
 }
+
+/// The plan of SimBrief in the format of JSON that the mock service answers.
+const SIMBRIEF_PLAN_JSON: &str = r#"{"params":{"request_id":"plan-42","units":"kgs"},
+  "origin":{"icao_code":"EDDF"},"destination":{"icao_code":"EGLL"},
+  "weights":{"pax_count_actual":180,"cargo":1200},"fuel":{"plan_ramp":9500}}"#;
+
+/// The plan of SimBrief in the format of XML that the mock service answers.
+const SIMBRIEF_PLAN_XML: &str = r#"<?xml version="1.0" encoding="utf-8"?><SimBrief><params><request_id>plan-42</request_id></params></SimBrief>"#;
+
+/// A tiny HTTP/1.1 mock of the public service of SimBrief.
+///
+/// The service answers the plan of the pilot in the format of JSON and in
+/// the format of XML, so the mock inspects the query of the request.
+struct MockSimBrief {
+    address: SocketAddr,
+    requests: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl MockSimBrief {
+    /// Starts a service that answers the two documents of the plan.
+    fn start(json_body: &str, xml_body: &str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the mock service");
+        let address = listener.local_addr().expect("mock service address");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let json_body = json_body.to_owned();
+        let xml_body = xml_body.to_owned();
+        let recorded = Arc::clone(&requests);
+        std::thread::spawn(move || loop {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            loop {
+                let read = match stream.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => read,
+                    Err(_) => break,
+                };
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&request).into_owned();
+            if let Ok(mut recorded) = recorded.lock() {
+                recorded.push(text.clone());
+            }
+            let (body, content_type) = if text.contains("json=1") {
+                (json_body.clone(), "application/json")
+            } else {
+                (xml_body.clone(), "application/xml")
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+
+        Self { address, requests }
+    }
+
+    /// The requests that the service received.
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .map(|requests| requests.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// Writes the settings of a pilot that configured an account of SimBrief.
+fn write_simbrief_settings(app_data: &Path, user_id: &str, simbrief_id: &str) {
+    let settings = serde_json::json!({
+        "root": { "loggedInUserID": user_id },
+        user_id: { "index": { "simbriefID": simbrief_id } },
+    });
+    fs::write(
+        app_data.join("Settings.json"),
+        serde_json::to_vec(&settings).expect("the settings document"),
+    )
+    .expect("write the settings file");
+}
+
+#[test]
+fn refreshes_the_plan_of_simbrief_and_serves_it_again() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    write_simbrief_settings(&app_data, "42", "pilot");
+    server.set_app_data_root(Some(app_data.clone()));
+    let service = MockSimBrief::start(SIMBRIEF_PLAN_JSON, SIMBRIEF_PLAN_XML);
+    server.set_simbrief_fetcher_url(Some(format!(
+        "http://{}/api/xml.fetcher.php",
+        service.address
+    )));
+    let token = shell_token(&server);
+
+    let refresh = http_post(
+        server.local_addr,
+        "/efbx/simbrief/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(
+        refresh.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&refresh.body)
+    );
+    assert_eq!(
+        refresh.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&refresh.body).expect("valid refresh JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["simBriefUser"], serde_json::json!("pilot"));
+    assert_eq!(body["lookupType"], serde_json::json!("username"));
+    assert_eq!(body["requestId"], serde_json::json!("plan-42"));
+    assert_eq!(body["static_id"], serde_json::Value::Null);
+
+    // The original asks the service for the plan in both formats.
+    let requests = service.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests
+        .iter()
+        .any(|request| request.contains("username=pilot&json=1")));
+    assert!(requests
+        .iter()
+        .any(|request| request.contains("xml.fetcher.php?username=pilot ")));
+
+    let plan = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simbrief",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(plan.status, 200);
+    assert_eq!(plan.header("content-type"), Some("application/json"));
+    assert_eq!(plan.header("x-efbx-simbrief-user"), Some("pilot"));
+    let body: serde_json::Value = serde_json::from_slice(&plan.body).expect("valid plan JSON");
+    assert_eq!(body["params"]["request_id"], serde_json::json!("plan-42"));
+    assert_eq!(body["origin"]["icao_code"], serde_json::json!("EDDF"));
+
+    let xml = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simbrief/xml",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(xml.status, 200);
+    assert_eq!(
+        xml.header("content-type"),
+        Some("application/xml; charset=utf-8")
+    );
+    assert!(String::from_utf8_lossy(&xml.body).contains("<request_id>plan-42</request_id>"));
+
+    let request_id = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simbrief/request-id",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(request_id.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&request_id.body).expect("valid request identifier JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["cached"], serde_json::json!(true));
+    assert_eq!(body["requestId"], serde_json::json!("plan-42"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_refresh_of_simbrief_without_a_configured_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    write_simbrief_settings(&app_data, "42", "");
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let refresh = http_post(
+        server.local_addr,
+        "/efbx/simbrief/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(refresh.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&refresh.body).expect("valid refresh JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("simbrief_user_not_configured")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_refresh_of_simbrief_with_a_broken_body() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    write_simbrief_settings(&app_data, "42", "pilot");
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let broken = http_post(
+        server.local_addr,
+        "/efbx/simbrief/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"not json",
+    );
+    assert_eq!(broken.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&broken.body).expect("valid refresh JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_json"));
+
+    let static_id = http_post(
+        server.local_addr,
+        "/efbx/simbrief/refresh",
+        &[("X-EFBX-Access", &token)],
+        br#"{"static_id":"plan 1"}"#,
+    );
+    assert_eq!(static_id.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&static_id.body).expect("valid refresh JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_static_id"));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_missing_plan_of_simbrief() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let plan = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simbrief",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(plan.status, 404);
+    let body: serde_json::Value = serde_json::from_slice(&plan.body).expect("valid plan JSON");
+    assert_eq!(body["error"], serde_json::json!("simbrief_plan_not_cached"));
+
+    let xml = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simbrief/xml",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(xml.status, 404);
+    assert!(String::from_utf8_lossy(&xml.body).contains("simbrief_plan_not_cached"));
+
+    let request_id = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simbrief/request-id",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(request_id.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&request_id.body).expect("valid request identifier JSON");
+    assert_eq!(body["cached"], serde_json::json!(false));
+    assert_eq!(body["requestId"], serde_json::Value::Null);
+
+    server.shutdown();
+}
+
+/// The plan of SimBrief that the import into the Fenix aircraft uses.
+const FENIX_SIMBRIEF_PLAN_JSON: &str = r#"{"params":{"request_id":"plan-42","units":"kgs"},
+  "weights":{"pax_count_actual":4,"cargo":1200},"fuel":{"plan_ramp":9500}}"#;
+
+/// The document of XML of the plan that the import into the Fenix aircraft
+/// uses.
+const FENIX_SIMBRIEF_PLAN_XML: &str = r#"<?xml version="1.0" encoding="utf-8"?><SimBrief><params><request_id>plan-42</request_id></params></SimBrief>"#;
+
+/// A double of the hidden electronic flight bag of the Fenix aircraft.
+///
+/// The double records the calls of the route, so that the tests can see
+/// that the route opened the electronic flight bag of the aircraft and
+/// clicked the control of the import.
+struct FakeFenixEfb {
+    calls: std::sync::Mutex<Vec<String>>,
+    failures: std::sync::Mutex<Vec<String>>,
+}
+
+impl FakeFenixEfb {
+    /// Builds a double.
+    fn new() -> Self {
+        Self {
+            calls: std::sync::Mutex::new(Vec::new()),
+            failures: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The calls that the route made.
+    fn calls(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .map(|calls| calls.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl openefb_server::FenixEfbImporter for FakeFenixEfb {
+    fn start_import<'a>(
+        &'a self,
+        expected_aircraft_type: &'a str,
+        _deadline: std::time::Duration,
+    ) -> openefb_server::fenix_efb::FenixEfbFuture<'a, Result<(), openefb_server::FenixEfbError>>
+    {
+        let mut calls = self.calls.lock().expect("the calls of the double");
+        calls.push(format!("start:{expected_aircraft_type}"));
+        let failures = self
+            .failures
+            .lock()
+            .expect("the failures of the double")
+            .clone();
+        Box::pin(async move {
+            if failures.iter().any(|failure| failure == "start") {
+                return Err(openefb_server::FenixEfbError::failed(
+                    "the hidden Fenix EFB refused the import.",
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn retry_import<'a>(
+        &'a self,
+    ) -> openefb_server::fenix_efb::FenixEfbFuture<'a, Result<(), openefb_server::FenixEfbError>>
+    {
+        let mut calls = self.calls.lock().expect("the calls of the double");
+        calls.push("retry".to_owned());
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn finish(&self) {
+        let mut calls = self.calls.lock().expect("the calls of the double");
+        calls.push("finish".to_owned());
+    }
+}
+
+/// The answers of the service of the Fenix aircraft for the import of the
+/// plan of SimBrief.
+///
+/// The service answers the type of the aircraft, the capacity of its cabin,
+/// the account of SimBrief and the booking of its cabin.
+///
+/// The original reads the booking of the cabin twice: once before it starts
+/// the import and once while it waits for the booking to settle. The query
+/// of the first read names only the plan and the seats, while the query of
+/// the second read names the number of the planned passengers as well, so
+/// the double answers the two reads with a different plan.
+fn fenix_import_answers(
+    previous_plan: &str,
+    applied_plan: &str,
+    seats: &str,
+) -> Vec<(String, String)> {
+    vec![
+        (
+            "mutation SetSetting".to_owned(),
+            r#"{"data":{"settings":{"setSetting":{"success":true}}}}"#.to_owned(),
+        ),
+        (
+            "fenix.efb.aircraft.type".to_owned(),
+            r#"{"data":{"dataRef":{"type":{"value":"A320"}}}}"#.to_owned(),
+        ),
+        (
+            "EfbxPassengerCapacity".to_owned(),
+            r#"{"data":{"dataRef":{"z1":{"value":"1"},"z2":{"value":"1"},"z3":{"value":"1"},"z4":{"value":"1"}}}}"#
+                .to_owned(),
+        ),
+        (
+            "fenix.efb.ui.plannedPassengerCount".to_owned(),
+            format!(
+                r#"{{"data":{{"dataRef":{{"id":{{"value":"{applied_plan}"}},"p":{{"value":4}},"seats":{{"value":"{seats}"}}}}}}}}"#
+            ),
+        ),
+        (
+            "fenix.efb.passengers.booked.string".to_owned(),
+            format!(
+                r#"{{"data":{{"dataRef":{{"id":{{"value":"{previous_plan}"}},"seats":{{"value":"{seats}"}}}}}}}}"#
+            ),
+        ),
+        (
+            "writeString".to_owned(),
+            r#"{"data":{"dataRef":{"writeString":true}}}"#.to_owned(),
+        ),
+    ]
+}
+
+/// Starts a server that believes that a Fenix aircraft is loaded and that
+/// holds the plan of SimBrief.
+fn start_with_fenix_aircraft(
+    frontend: &TestFrontend,
+    answers: Vec<(String, String)>,
+) -> (openefb_server::ServerHandle, Arc<FakeFenixEfb>) {
+    let (server, _aircraft) = start_with_adapter_aircraft(frontend, "fenix");
+    let app_data = test_app_data();
+    write_simbrief_settings(&app_data, "42", "pilot");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    let service = MockSimBrief::start(FENIX_SIMBRIEF_PLAN_JSON, FENIX_SIMBRIEF_PLAN_XML);
+    server.set_simbrief_fetcher_url(Some(format!(
+        "http://{}/api/xml.fetcher.php",
+        service.address
+    )));
+    let refresh = http_post(
+        server.local_addr,
+        "/efbx/simbrief/refresh",
+        &[("X-EFBX-Access", &shell_token(&server))],
+        b"{}",
+    );
+    assert_eq!(refresh.status, 200);
+
+    let fenix = MockFenix::start(answers);
+    server.set_fenix_graphql_url(Some(format!("http://{}/graphql", fenix.address)));
+    let importer = Arc::new(FakeFenixEfb::new());
+    server.set_fenix_efb_importer(Some(
+        Arc::clone(&importer) as Arc<dyn openefb_server::FenixEfbImporter>
+    ));
+    (server, importer)
+}
+
+#[test]
+fn imports_the_plan_of_simbrief_into_the_fenix_aircraft() {
+    let frontend = TestFrontend::create();
+    let (mut server, importer) = start_with_fenix_aircraft(
+        &frontend,
+        fenix_import_answers("plan-1", "plan-42", "true,true,true,true"),
+    );
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/simbrief/apply",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(
+        response.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&response.body)
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid import JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["accepted"], serde_json::json!(true));
+    assert_eq!(body["completed"], serde_json::json!(true));
+    assert_eq!(body["mode"], serde_json::json!("fenix_v3_native_verified"));
+    assert_eq!(body["requestId"], serde_json::json!("plan-42"));
+    assert_eq!(body["pax"], serde_json::json!(4));
+    assert_eq!(body["cargoKg"], serde_json::json!(1200));
+    assert_eq!(body["fuelKg"], serde_json::json!(9500));
+    assert_eq!(body["verified"], serde_json::json!(true));
+
+    // The original opens the electronic flight bag of the aircraft and
+    // clicks the control of the import.
+    let calls = importer.calls();
+    assert_eq!(calls.first().map(String::as_str), Some("start:A320"));
+    assert!(calls.iter().any(|call| call == "finish"));
+
+    server.shutdown();
+}
+
+#[test]
+fn imports_the_plan_of_simbrief_without_the_hidden_electronic_flight_bag() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix");
+    let app_data = test_app_data();
+    write_simbrief_settings(&app_data, "42", "pilot");
+    server.set_app_data_root(Some(app_data.clone()));
+    let service = MockSimBrief::start(FENIX_SIMBRIEF_PLAN_JSON, FENIX_SIMBRIEF_PLAN_XML);
+    server.set_simbrief_fetcher_url(Some(format!(
+        "http://{}/api/xml.fetcher.php",
+        service.address
+    )));
+    let token = shell_token(&server);
+    let refresh = http_post(
+        server.local_addr,
+        "/efbx/simbrief/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(refresh.status, 200);
+
+    // The cabin of the aircraft already holds the booking of the plan, so
+    // the original applies the planning of the plan without the hidden
+    // electronic flight bag of the aircraft.
+    let fenix = MockFenix::start(fenix_import_answers(
+        "plan-42",
+        "plan-42",
+        "true,true,true,true",
+    ));
+    server.set_fenix_graphql_url(Some(format!("http://{}/graphql", fenix.address)));
+    server.set_fenix_efb_importer(None);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/simbrief/import",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(
+        response.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&response.body)
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid import JSON");
+    assert_eq!(body["requestId"], serde_json::json!("plan-42"));
+    assert_eq!(body["verified"], serde_json::json!(true));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_import_of_the_plan_of_simbrief_with_another_method() {
+    let frontend = TestFrontend::create();
+    let (mut server, _importer) = start_with_fenix_aircraft(
+        &frontend,
+        fenix_import_answers("plan-1", "plan-42", "true,true,true,true"),
+    );
+    let token = shell_token(&server);
+
+    // The original registers the route for `POST` only, so its access
+    // policy refuses every other method before the route sees it. The
+    // route itself answers `405 post_required` when the policy only
+    // audits the request.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/fenix/simbrief/import",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(
+        response.header("x-efbx-access-error"),
+        Some("page_not_allowed")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid import JSON");
+    assert_eq!(body["error"], serde_json::json!("access_denied"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_import_of_the_plan_of_simbrief_from_another_origin() {
+    let frontend = TestFrontend::create();
+    let (mut server, _importer) = start_with_fenix_aircraft(
+        &frontend,
+        fenix_import_answers("plan-1", "plan-42", "true,true,true,true"),
+    );
+    let token = shell_token(&server);
+
+    // The connector refuses every request of another origin before the
+    // route sees it, so the check of the route never runs.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/simbrief/apply",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", "http://example.invalid"),
+        ],
+        b"{}",
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(response.header("x-efbx-access-error"), Some("cross_origin"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid import JSON");
+    assert_eq!(body["error"], serde_json::json!("access_denied"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_import_of_the_plan_of_simbrief_without_a_cached_plan() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/simbrief/apply",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid import JSON");
+    assert_eq!(body["error"], serde_json::json!("no_cached_simbrief_plan"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_import_of_the_plan_of_simbrief_for_another_aircraft() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "inibuilds-aircraft");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/simbrief/apply",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid import JSON");
+    assert_eq!(body["error"], serde_json::json!("fenix_not_detected"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_import_of_the_plan_of_simbrief_without_an_account() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix");
+    let app_data = test_app_data();
+    write_simbrief_settings(&app_data, "42", "pilot");
+    server.set_app_data_root(Some(app_data.clone()));
+    let service = MockSimBrief::start(FENIX_SIMBRIEF_PLAN_JSON, FENIX_SIMBRIEF_PLAN_XML);
+    server.set_simbrief_fetcher_url(Some(format!(
+        "http://{}/api/xml.fetcher.php",
+        service.address
+    )));
+    let token = shell_token(&server);
+    let refresh = http_post(
+        server.local_addr,
+        "/efbx/simbrief/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(refresh.status, 200);
+
+    // The pilot removes the account of SimBrief after the plan was
+    // downloaded, so the connector cannot name the account in the
+    // electronic flight bag of the aircraft.
+    let app_data = test_app_data();
+    write_simbrief_settings(&app_data, "42", "");
+    server.set_app_data_root(Some(app_data));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/simbrief/apply",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid import JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("simbrief_user_not_configured")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_import_of_a_plan_of_another_account_of_simbrief() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix");
+    let app_data = test_app_data();
+    write_simbrief_settings(&app_data, "42", "pilot");
+    server.set_app_data_root(Some(app_data));
+    let service = MockSimBrief::start(FENIX_SIMBRIEF_PLAN_JSON, FENIX_SIMBRIEF_PLAN_XML);
+    server.set_simbrief_fetcher_url(Some(format!(
+        "http://{}/api/xml.fetcher.php",
+        service.address
+    )));
+    let token = shell_token(&server);
+    let refresh = http_post(
+        server.local_addr,
+        "/efbx/simbrief/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(refresh.status, 200);
+
+    // The pilot changes the account of SimBrief after the plan was
+    // downloaded, so the plan belongs to another account.
+    let app_data = test_app_data();
+    write_simbrief_settings(&app_data, "42", "another-pilot");
+    server.set_app_data_root(Some(app_data));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/simbrief/apply",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid import JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("simbrief_cache_account_mismatch")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_failure_of_the_hidden_electronic_flight_bag() {
+    let frontend = TestFrontend::create();
+    let (mut server, importer) = start_with_fenix_aircraft(
+        &frontend,
+        fenix_import_answers("plan-1", "plan-42", "true,true,true,true"),
+    );
+    importer
+        .failures
+        .lock()
+        .expect("the failures of the double")
+        .push("start".to_owned());
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fenix/simbrief/apply",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(response.status, 502);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid import JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("fenix_planning_apply_failed")
+    );
+    assert_eq!(body["nativeAccepted"], serde_json::json!(false));
+
+    server.shutdown();
+}

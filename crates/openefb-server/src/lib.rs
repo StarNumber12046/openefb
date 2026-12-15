@@ -36,6 +36,8 @@ mod door_core;
 mod ebrief;
 mod endpoint_policy;
 mod fenix;
+pub mod fenix_efb;
+mod fenix_simbrief;
 mod flight_tracker;
 mod frontend_api;
 mod fslabs;
@@ -68,6 +70,7 @@ mod sim_bridge;
 mod sim_diagnostics;
 mod sim_probe;
 mod sim_state;
+mod simbrief;
 mod static_files;
 mod updater;
 mod utc;
@@ -90,6 +93,7 @@ pub use airports::{AirportCache, AirportLookupItem};
 pub use app_archive::ArchiveKeyError;
 pub use app_catalogue::AppCatalogueEntry;
 pub use connector_api::ApiAccountError;
+pub use fenix_efb::{FenixEfbError, FenixEfbImporter, FenixEfbSlot};
 pub use installed_version::installed_efbx_version;
 pub use oauth::OAuthConfig;
 pub use runways::{Runway, RunwayCache, RunwayDataset};
@@ -162,8 +166,12 @@ pub struct ServerHandle {
     simbrief_callsign: Arc<std::sync::RwLock<String>>,
     /// The identifier of the plan of SimBrief that the connector holds.
     simbrief_request_id: Arc<std::sync::RwLock<String>>,
+    /// The client of the service of SimBrief.
+    simbrief_client: Arc<simbrief::SimBriefClient>,
     /// The client of the GraphQL service of the Fenix aircraft.
     fenix: Option<Arc<fenix::FenixClient>>,
+    /// The hidden electronic flight bag of the Fenix aircraft.
+    fenix_efb: fenix_efb::FenixEfbSlot,
     /// The client of the service that writes the fuel of the FS Labs
     /// aircraft.
     fslabs: Option<Arc<fslabs::FslabsClient>>,
@@ -697,6 +705,16 @@ impl ServerHandle {
         }
     }
 
+    /// Publishes the hidden electronic flight bag of the Fenix aircraft.
+    ///
+    /// The original opens the electronic flight bag of the Fenix aircraft in
+    /// a hidden window of WebView2 when it imports a plan of SimBrief. The
+    /// window of the platform is the default, and the tests replace it with
+    /// a double.
+    pub fn set_fenix_efb_importer(&self, importer: Option<Arc<dyn FenixEfbImporter>>) {
+        self.fenix_efb.set(importer);
+    }
+
     /// Selects the address of the service that writes the fuel of the FS
     /// Labs aircraft.
     ///
@@ -730,6 +748,15 @@ impl ServerHandle {
         if let Ok(mut configured) = self.simbrief_request_id.write() {
             *configured = request_id.trim().to_owned();
         }
+    }
+
+    /// Selects the address of the service of SimBrief.
+    ///
+    /// The original downloads the plan of the pilot from the public service
+    /// of SimBrief. The address is configurable so that the tests can point
+    /// the routes at a mock service.
+    pub fn set_simbrief_fetcher_url(&self, url: Option<String>) {
+        self.simbrief_client.set_url(url);
     }
 
     /// Signals the Axum server to stop accepting new connections and waits for
@@ -842,7 +869,13 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     );
     let simbrief_callsign = Arc::new(std::sync::RwLock::new(String::new()));
     let simbrief_request_id = Arc::new(std::sync::RwLock::new(String::new()));
+    let simbrief_cache = Arc::new(simbrief::SimBriefCache::default());
+    let simbrief_client = Arc::new(simbrief::SimBriefClient::new());
     let fenix = Arc::new(fenix::FenixClient::new());
+    // The original opens the electronic flight bag of the Fenix aircraft in
+    // a hidden window of WebView2 when it imports a plan of SimBrief.
+    let fenix_efb = fenix_efb::FenixEfbSlot::default();
+    fenix_efb.set(fenix_efb::platform_importer());
     let fslabs = Arc::new(fslabs::FslabsClient::new());
     let state = AppState {
         app_name: config.app_name,
@@ -874,7 +907,11 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         installed_version: Arc::clone(&installed_version),
         session: Arc::clone(&session),
         session_service: Arc::clone(&session_service),
+        simbrief_cache: Arc::clone(&simbrief_cache),
+        simbrief_client: Arc::clone(&simbrief_client),
         fenix: Some(Arc::clone(&fenix)),
+        fenix_efb: fenix_efb.clone(),
+        fenix_simbrief_gate: Arc::new(tokio::sync::Mutex::new(())),
         fslabs: Some(Arc::clone(&fslabs)),
         gsx: Arc::clone(&gsx),
         gsx_fuel_job: Arc::new(gsx::FuelJobStore::new()),
@@ -959,7 +996,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         weather,
         simbrief_callsign,
         simbrief_request_id,
+        simbrief_client,
         fenix: Some(Arc::clone(&fenix)),
+        fenix_efb,
         fslabs: Some(Arc::clone(&fslabs)),
     })
 }
@@ -1072,6 +1111,13 @@ async fn dispatch(
         }
         "/efbx/navigraph/session" => navigraph::session(State(state), method).await,
         "/efbx/navigraph/disconnect" => navigraph::disconnect(State(state), method).await,
+        "/efbx/simbrief" | "/efbx/simbrief/json" => simbrief::plan(State(state), method).await,
+        "/efbx/simbrief/xml" => simbrief::xml(State(state), method).await,
+        "/efbx/simbrief/request-id" => simbrief::request_id(State(state), method).await,
+        "/efbx/simbrief/refresh" => simbrief::refresh(State(state), method, request).await,
+        "/efbx/fenix/simbrief/apply" | "/efbx/fenix/simbrief/import" => {
+            fenix_simbrief::import(State(state), method, headers).await
+        }
         "/efbx/screenshots/get" => {
             screenshots::catalogue(State(state), method, request.uri().query()).await
         }
@@ -1263,6 +1309,10 @@ struct AppState {
     session_service: Arc<std::sync::RwLock<Option<Arc<AccountSessionService>>>>,
     /// The client of the GraphQL service of the Fenix aircraft.
     fenix: Option<Arc<fenix::FenixClient>>,
+    /// The hidden electronic flight bag of the Fenix aircraft.
+    fenix_efb: fenix_efb::FenixEfbSlot,
+    /// The gate that owns the import of the plan of SimBrief.
+    fenix_simbrief_gate: Arc<tokio::sync::Mutex<()>>,
     /// The client of the service that writes the fuel of the FS Labs
     /// aircraft.
     fslabs: Option<Arc<fslabs::FslabsClient>>,
@@ -1294,6 +1344,10 @@ struct AppState {
     /// it when it imports the plan into the electronic flight bag of the
     /// Fenix aircraft.
     simbrief_request_id: Arc<std::sync::RwLock<String>>,
+    /// The plan of SimBrief that the connector holds.
+    simbrief_cache: Arc<simbrief::SimBriefCache>,
+    /// The client of the service of SimBrief.
+    simbrief_client: Arc<simbrief::SimBriefClient>,
     /// The bridge of the vPilot plugin.
     vpilot: Arc<vpilot::VpilotBridge>,
     /// The logbook of the account.

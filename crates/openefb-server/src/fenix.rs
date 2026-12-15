@@ -103,6 +103,42 @@ const CURRENT_FUEL_QUERY: &str = "query EfbxCurrentFuel {
   }
 }";
 
+/// The mutation that names the account of SimBrief in the settings of the
+/// electronic flight bag of the Fenix aircraft.
+///
+/// The original writes the account of the pilot before it starts the import
+/// of the plan, so that the electronic flight bag of the aircraft fetches
+/// the same plan.
+const SET_SIMBRIEF_ID_MUTATION: &str = "mutation SetSetting($setSetting: SetSettingInput!) { settings { setSetting(setSetting: $setSetting) { success } } }";
+
+/// The mutation that clears the marker of the plan that the electronic flight
+/// bag of the Fenix aircraft applied.
+const CLEAR_APPLIED_PLAN_MUTATION: &str = "mutation { dataRef { writeString(name: \"fenix.efb.ui.appliedSimbriefPlanId\", value: \"\") } }";
+
+/// The query that reads the type of the aircraft of the Fenix aircraft.
+const AIRCRAFT_TYPE_QUERY: &str =
+    "query { dataRef { type: dataRef(name: \"fenix.efb.aircraft.type\") { value } } }";
+
+/// The query that reads the capacity of the cabin of the Fenix aircraft.
+const PASSENGER_CAPACITY_QUERY: &str = "query EfbxPassengerCapacity {
+  dataRef {
+    z1: dataRef(name: \"aircraft.passengers.zone1.capacity\") { value }
+    z2: dataRef(name: \"aircraft.passengers.zone2.capacity\") { value }
+    z3: dataRef(name: \"aircraft.passengers.zone3.capacity\") { value }
+    z4: dataRef(name: \"aircraft.passengers.zone4.capacity\") { value }
+  }
+}";
+
+/// The query that reads the booking of the cabin of the Fenix aircraft.
+const BOOKED_LOAD_QUERY: &str = "query { dataRef { id: dataRef(name: \"fenix.efb.ui.appliedSimbriefPlanId\") { value } p: dataRef(name: \"fenix.efb.ui.plannedPassengerCount\") { value } seats: dataRef(name: \"fenix.efb.passengers.booked.string\") { value } } }";
+
+/// The query that reads the plan that the aircraft applied and the seats
+/// that it booked.
+///
+/// The original reads the booking of the cabin with this query before it
+/// starts the import of the plan of SimBrief.
+const BOOKING_BEFORE_IMPORT_QUERY: &str = "query { dataRef { id: dataRef(name: \"fenix.efb.ui.appliedSimbriefPlanId\") { value } seats: dataRef(name: \"fenix.efb.passengers.booked.string\") { value } } }";
+
 /// The capacity of the fuel of a Fenix aircraft.
 ///
 /// The original reads the type of the aircraft and the number of its
@@ -428,6 +464,163 @@ impl FenixClient {
             _ => Err("Fenix did not report a valid current total fuel quantity.".to_owned()),
         }
     }
+
+    /// Names the account of SimBrief in the electronic flight bag of the
+    /// Fenix aircraft.
+    ///
+    /// The original writes the account of the pilot before it starts the
+    /// import of the plan and refuses the import when the aircraft does not
+    /// confirm the account.
+    pub async fn set_simbrief_id(&self, account: &str) -> Result<(), String> {
+        let document = self
+            .send(
+                SET_SIMBRIEF_ID_MUTATION,
+                json!({
+                    "setSetting": {
+                        "key": "simbrief_id",
+                        "value": account,
+                        "persist": false,
+                    }
+                }),
+            )
+            .await?;
+        let accepted = document
+            .get("data")
+            .and_then(|data| data.get("settings"))
+            .and_then(|settings| settings.get("setSetting"))
+            .and_then(|setting| setting.get("success"))
+            .and_then(Value::as_bool);
+        if accepted != Some(true) {
+            return Err("Fenix did not confirm its SimBrief username update.".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Reads the type of the aircraft of the Fenix aircraft.
+    ///
+    /// The original reads the type before it starts the import of the plan
+    /// and refuses the import when the aircraft does not report a type that
+    /// it supports.
+    pub async fn aircraft_type(&self) -> Result<String, String> {
+        let document = self.send(AIRCRAFT_TYPE_QUERY, json!({})).await?;
+        let values = document
+            .get("data")
+            .and_then(|data| data.get("dataRef"))
+            .ok_or_else(|| "Fenix did not return the type of its aircraft.".to_owned())?;
+        Ok(reference_text(values, "type").unwrap_or_default())
+    }
+
+    /// Reads the capacity of the cabin of the Fenix aircraft.
+    ///
+    /// The original adds the capacity of the four zones of the cabin and
+    /// refuses an aircraft that does not report a capacity between one and
+    /// three hundred passengers.
+    pub async fn passenger_capacity(&self) -> Result<i32, String> {
+        let document = self.send(PASSENGER_CAPACITY_QUERY, json!({})).await?;
+        let values = document
+            .get("data")
+            .and_then(|data| data.get("dataRef"))
+            .ok_or_else(|| "Fenix did not return passenger capacity data.".to_owned())?;
+        let capacity = ["z1", "z2", "z3", "z4"]
+            .iter()
+            .map(|key| {
+                values
+                    .get(*key)
+                    .and_then(|reference| reference.get("value"))
+                    .and_then(read_number)
+                    .unwrap_or(0.0)
+            })
+            .sum::<f64>();
+        let capacity = round_away_from_zero(capacity) as i32;
+        if capacity <= 0 || capacity > 300 {
+            return Err("Fenix did not report a valid passenger capacity.".to_owned());
+        }
+        Ok(capacity)
+    }
+
+    /// Reads the booking of the cabin of the Fenix aircraft.
+    ///
+    /// The original reads the plan that the aircraft applied, the number of
+    /// the passengers that the electronic flight bag planned and the seats
+    /// that the aircraft booked.
+    pub async fn booked_load(&self) -> Result<FenixBookedLoad, String> {
+        let document = self.send(BOOKED_LOAD_QUERY, json!({})).await?;
+        let values = document
+            .get("data")
+            .and_then(|data| data.get("dataRef"))
+            .ok_or_else(|| "Fenix did not return the booked load of its cabin.".to_owned())?;
+        Ok(FenixBookedLoad {
+            applied_plan_id: reference_text(values, "id").unwrap_or_default(),
+            planned_passengers: values
+                .get("p")
+                .and_then(|reference| reference.get("value"))
+                .and_then(read_number),
+            booked_seats: reference_text(values, "seats")
+                .unwrap_or_default()
+                .split(',')
+                .map(|seat| seat.trim().to_owned())
+                .collect(),
+        })
+    }
+
+    /// Reads the booking of the cabin before the import of the plan of
+    /// SimBrief.
+    ///
+    /// The original reads the plan that the aircraft applied and the seats
+    /// that it booked before it starts the import, so it can clear the
+    /// marker of a plan that does not belong to the plan that it imports.
+    pub async fn booking_before_import(&self) -> Result<FenixBookedLoad, String> {
+        let document = self.send(BOOKING_BEFORE_IMPORT_QUERY, json!({})).await?;
+        let values = document
+            .get("data")
+            .and_then(|data| data.get("dataRef"))
+            .ok_or_else(|| "Fenix did not return the booked load of its cabin.".to_owned())?;
+        Ok(FenixBookedLoad {
+            applied_plan_id: reference_text(values, "id").unwrap_or_default(),
+            planned_passengers: None,
+            booked_seats: reference_text(values, "seats")
+                .unwrap_or_default()
+                .split(',')
+                .map(|seat| seat.trim().to_owned())
+                .collect(),
+        })
+    }
+
+    /// Clears the marker of the plan that the electronic flight bag of the
+    /// Fenix aircraft applied.
+    ///
+    /// The original clears the marker when the aircraft reports a booking
+    /// that does not belong to the plan that it imports.
+    pub async fn clear_applied_plan(&self) -> Result<(), String> {
+        let document = self.send(CLEAR_APPLIED_PLAN_MUTATION, json!({})).await?;
+        if !write_accepted(&document, "writeString") {
+            return Err("Fenix did not clear its stale applied-plan marker.".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// The booking of the cabin of the Fenix aircraft.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FenixBookedLoad {
+    /// The identifier of the plan that the aircraft applied.
+    pub applied_plan_id: String,
+    /// The number of the passengers that the electronic flight bag planned.
+    pub planned_passengers: Option<f64>,
+    /// The seats of the cabin, one entry for every seat.
+    pub booked_seats: Vec<String>,
+}
+
+/// Rounds a number away from zero.
+///
+/// The original rounds the capacity of the cabin of the aircraft away from
+/// zero, while the rest of the connector rounds to the nearest even number.
+fn round_away_from_zero(value: f64) -> f64 {
+    if value >= 0.0 {
+        (value + 0.5).floor()
+    } else {
+        (value - 0.5).ceil()
+    }
 }
 
 /// Whether the Fenix aircraft accepted a write.
@@ -535,7 +728,7 @@ fn cargo_fraction(values: &Value, key: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cargo_fraction, passenger_fraction};
+    use super::{cargo_fraction, passenger_fraction, round_away_from_zero};
     use serde_json::json;
 
     #[test]
@@ -555,5 +748,12 @@ mod tests {
         assert_eq!(cargo_fraction(&values, "forwardCargo"), Some(0.0));
         assert_eq!(cargo_fraction(&values, "aftCargo"), Some(1.0));
         assert_eq!(cargo_fraction(&values, "missing"), None);
+    }
+
+    #[test]
+    fn rounds_the_capacity_away_from_zero() {
+        assert_eq!(round_away_from_zero(180.4), 180.0);
+        assert_eq!(round_away_from_zero(180.5), 181.0);
+        assert_eq!(round_away_from_zero(-180.5), -181.0);
     }
 }

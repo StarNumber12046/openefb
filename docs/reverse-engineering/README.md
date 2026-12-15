@@ -33,6 +33,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The screenshot routes](screenshots.md)
 - [The electronic briefing routes](electronic-briefing.md)
 - [The adapters of the aircraft](aircraft-adapters.md)
+- [The plan of SimBrief and its import into the Fenix aircraft](fenix-simbrief.md)
 - [Application package (`app.bin`) format](app-bin-format.md)
 - [Installed frontend application payloads](frontend-app-payloads.md)
 
