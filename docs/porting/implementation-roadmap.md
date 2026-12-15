@@ -233,3 +233,18 @@ are defined in the [backend specification](backend-spec.md).
   - [x] `POST /efbx/admin/path/exists` and `POST /efbx/admin/folderpicker`
         check a path of the machine of the pilot and ask the dialog of the
         file system for a folder.
+- [x] The legacy fuel routes of the simulator.
+  - [x] `GET /efbx/simdata/getfuel` publishes the capacity and the level of
+        the eleven tanks of the aircraft in kilograms.
+  - [x] `POST /efbx/simdata/setfuel` fills the tanks of the aircraft with
+        the amount of the body and reuses the adapters of the fuel.
+  - [x] `GET /efbx/simdata/fuelingstatus` publishes the meter of the order
+        of the fuel, the plan of SimBrief and the progress of the payload.
+  - [x] `POST /efbx/simdata/fuelingplan` associates the order of the fuel
+        with the plan of SimBrief or forgets it when the plan changed.
+  - [x] `GET /efbx/simdata/cancelfueling` stops the order of the fuel and
+        the loading of the payload.
+  - [x] `GET /efbx/simdata/resetuplift` forgets the uplift of the last
+        order of the fuel.
+  - [x] `GET /efbx/simdata/finalloadsheet` publishes the state of the final
+        loadsheet of the flight.

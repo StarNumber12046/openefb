@@ -143,6 +143,39 @@ fn duration(payload: &Value, default: i32) -> i32 {
     seconds.clamp(0, i32::MAX as i64) as i32
 }
 
+/// Reads the identifier of the plan of SimBrief that a document names.
+///
+/// The original reads `request_id`, `requestId`, `RequestId`,
+/// `simbriefRequestId` and `SimBriefRequestId`.
+pub fn read_request_id(payload: &Value) -> String {
+    for name in [
+        "request_id",
+        "requestId",
+        "RequestId",
+        "simbriefRequestId",
+        "SimBriefRequestId",
+    ] {
+        if let Some(value) = payload.get(name).and_then(Value::as_str) {
+            let value = normalise_request_id(value);
+            if !value.is_empty() {
+                return value;
+            }
+        }
+    }
+    String::new()
+}
+
+/// Trims the identifier of the plan of SimBrief.
+///
+/// The original keeps at most 256 characters of the identifier.
+pub fn normalise_request_id(request_id: &str) -> String {
+    let value = request_id.trim();
+    if value.chars().count() > 256 {
+        return value.chars().take(256).collect();
+    }
+    value.to_owned()
+}
+
 /// Reads an integer of a document.
 ///
 /// The original reads the numbers with the invariant culture.

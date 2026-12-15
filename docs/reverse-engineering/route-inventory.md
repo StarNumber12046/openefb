@@ -20,6 +20,55 @@ This inventory records the routes registered by the installed connector's `Endpo
   these routes are documented in
   `docs/reverse-engineering/frontend-session-bootstrap.md`.
 
+## The routes that the live frontend calls
+
+The installed frontend (`efbFiles/index.html`) only calls a part of the
+inventory. Extracting the paths from it gives a much sharper priority order
+than the raw inventory, because a route that nobody calls may stay unserved
+for a long time without breaking the application.
+
+The frontend of efbX 5.x calls these API routes:
+
+- `/efbx/admin/ipv4`, `/efbx/admin/killgui`, `/efbx/admin/sessionid`
+- `/efbx/airlines/logo`
+- `/efbx/analytics/app-active`
+- `/efbx/apps/catalogue`, `/efbx/apps/draft-order`, `/efbx/apps/install/status`,
+  `/efbx/apps/onboarding/commit`, `/efbx/apps/onboarding/install`,
+  `/efbx/apps/reorder`, `/efbx/apps/retire-routemanual-lite`, `/efbx/apps/uninstall`
+- `/efbx/audio/last-transmission`, `/efbx/audio/vpilot-capture/status`
+- `/efbx/auth/retry`, `/efbx/auth/session`
+- `/efbx/backgrounds/state`
+- `/efbx/billing/summary`
+- `/efbx/discord/connect`, `/efbx/discord/status`
+- `/efbx/disembarkation/start`, `/efbx/disembarkation/status`
+- `/efbx/fenix/simbrief/apply`
+- `/efbx/fir/lookup`
+- `/efbx/flights/current`, `/efbx/flights/current/restart-from-simbrief`
+- `/efbx/gsx/order/cancel`, `/efbx/gsx/restart-couatl`,
+  `/efbx/gsx/stand-route-manual-offer`, `/efbx/gsx/timeout-health`,
+  `/efbx/gsx/timeout-health/keep-waiting`
+- `/efbx/image/get`
+- `/efbx/launcher`
+- `/efbx/mobile-app/qr`
+- `/efbx/scratchpad`
+- `/efbx/screenshots/render`, `/efbx/screenshots/take`
+- `/efbx/settings/appids`, `/efbx/settings/createuser`, `/efbx/settings/events`
+- `/efbx/simbrief`, `/efbx/simbrief/refresh`, `/efbx/simbrief/request-id`
+- `/efbx/social/*` (13 routes)
+- `/efbx/user/logout`
+- `/efbx/version`
+- `/efbx/vpilot/events`
+- `/simdata/status`
+
+The paths that look like routes but are not: `/aircraft`, `/apps`, `/appids`,
+`/app-catalogue`, `/applications`, `/charts`, `/efbx`, `/efbx.io/` and
+`/apple-touch-icon.png` are page paths of the frontend itself, and
+`/gsx/output` is the output stream of GSX.
+
+The routes of this list that the backend origin replacement blocks are the
+social, Discord and billing routes, the OAuth routes and the cloud routes of
+the applications.
+
 ## Full inventory
 
 ### `/efbx/admin` (14)

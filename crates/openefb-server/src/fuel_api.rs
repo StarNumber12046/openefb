@@ -23,7 +23,7 @@ use crate::aircraft_context::{
 };
 use crate::aircraft_ops::{AircraftOps, FuelTankStatus};
 use crate::fuel_core::{
-    build_distributed_tanks_data, fuel_already_at_target, read_payload_number,
+    build_distributed_tanks_data, fuel_already_at_target, read_payload_number, read_request_id,
     resolve_fuel_delivery_selection, round_away_from_zero, TanksData, FUELING_PRIORITY,
 };
 use crate::sim_state::round_to_even;
@@ -156,6 +156,16 @@ pub(crate) async fn apply_fuel_order(
     }
     let requested_total_kg = round_to_even(requested_total_kg, 1);
 
+    // The original forgets the plan of SimBrief and the meter of the fuel
+    // before it starts another order, and it associates the order with the
+    // plan that the operator selected.
+    let request_id = read_request_id(payload);
+    state.fueling_status.reset_for_new_order();
+    if !request_id.is_empty() {
+        state.fueling_status.set_request_id(&request_id);
+        state.fueling_status.ensure_plan(&request_id, false);
+    }
+
     // The original refuses a direct order that is not the order of the
     // running GSX job.
     let gsx_managed = payload
@@ -190,7 +200,16 @@ pub(crate) async fn apply_fuel_order(
     let current_fuel_kg = current_total_fuel_kg(&*ops);
     let aircraft_title = ops.aircraft_title();
 
+    // The original remembers the fuel that the aircraft had and the fuel
+    // that the operator ordered, so that the route of the state of the fuel
+    // may report the uplift while the order runs.
+    state
+        .fueling_status()
+        .begin_order(current_fuel_kg, requested_total_kg);
+
     if fuel_already_at_target(current_fuel_kg, requested_total_kg) {
+        state.fueling_status().set_fuel_already_at_target(true);
+        state.fueling_status().complete_order(0.0);
         return Ok(json!({
             "success": true,
             "aircraftTitle": aircraft_title,
@@ -206,7 +225,7 @@ pub(crate) async fn apply_fuel_order(
         other => {
             // The original chooses the adapter of the fuel with the route of
             // the fuel of the loaded aircraft.
-            return super::aircraft_fuel::apply_fuel_adapter(
+            let result = super::aircraft_fuel::apply_fuel_adapter(
                 state,
                 &ops,
                 other,
@@ -216,6 +235,10 @@ pub(crate) async fn apply_fuel_order(
                 super::aircraft_fuel::manual_pmdg_cdu_fuel_unit_is_kg(payload),
             )
             .await;
+            if result.is_ok() {
+                spawn_fueling_watcher(state.clone(), requested_total_kg, delivery.duration_seconds);
+            }
+            return result;
         }
     }
 
@@ -229,6 +252,8 @@ pub(crate) async fn apply_fuel_order(
     if let Err(detail) = apply_fuel(&ops, &tanks_data, &tanks, state.fueling_active()).await {
         return Err(fuel_failure(&detail));
     }
+
+    spawn_fueling_watcher(state.clone(), target_fuel_kg, delivery.duration_seconds);
 
     Ok(json!({
         "success": true,
@@ -250,6 +275,38 @@ pub(crate) async fn apply_fuel_order(
         "appliedTotalKg": round_to_even(applied_total_kg, 1),
         "targetFuelKg": round_to_even(target_fuel_kg, 1),
     }))
+}
+
+/// Follows the uplift of the fuel while the order runs.
+///
+/// The original follows the fuel of the aircraft in the background and
+/// publishes the uplift in the route of the state of the fuel. The port
+/// samples the tanks of the simulator until the aircraft carries the fuel
+/// that the operator ordered.
+fn spawn_fueling_watcher(state: AppState, target_fuel_kg: f64, duration_seconds: i32) {
+    let grace = duration_seconds.max(0) as u64 + 120;
+    tokio::spawn(async move {
+        let deadline = std::time::Instant::now() + Duration::from_secs(grace);
+        loop {
+            let Some(ops) = state.aircraft_ops() else {
+                break;
+            };
+            let current_fuel_kg = current_total_fuel_kg(&*ops);
+            let start_fuel_kg = state.fueling_status().meter_start_kg();
+            let uplifted_kg = (current_fuel_kg - start_fuel_kg).max(0.0);
+            state.fueling_status().set_uplifted(uplifted_kg);
+            if fuel_already_at_target(current_fuel_kg, target_fuel_kg) {
+                state.fueling_status().set_fuel_readback_accepted(true);
+                state.fueling_status().complete_order(uplifted_kg);
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                state.fueling_status().complete_order(uplifted_kg);
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
 }
 
 /// The response of `POST /efbx/fuel/check-order`.
@@ -513,7 +570,7 @@ fn apply_aircraft_fuel_correction(
 }
 
 /// The total amount of fuel that the aircraft carries.
-fn current_total_fuel_kg(ops: &dyn AircraftOps) -> f64 {
+pub(crate) fn current_total_fuel_kg(ops: &dyn AircraftOps) -> f64 {
     ops.fuel_tanks()
         .iter()
         .map(|tank| tank.level_kg.max(0.0))

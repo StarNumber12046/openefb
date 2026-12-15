@@ -3355,6 +3355,321 @@ fn fills_the_tanks_of_the_aircraft() {
 }
 
 #[test]
+fn reports_the_tanks_of_the_aircraft_like_the_original() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata/getfuel",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+
+    // The original answers with the dictionary of the eleven tanks of the
+    // enumeration `Data.FuelTank`, with the capacity and the level in
+    // kilograms.
+    for name in [
+        "LEFT",
+        "RIGHT",
+        "LEFTAUX",
+        "RIGHTAUX",
+        "CENTER",
+        "CENTER2",
+        "CENTER3",
+        "EXTERNAL1",
+        "EXTERNAL2",
+        "RIGHTTIP",
+        "LEFTTIP",
+    ] {
+        assert!(body.get(name).is_some(), "the tank {name} is missing");
+        assert!(body[name].get("Capacity").is_some());
+        assert!(body[name].get("Level").is_some());
+    }
+    assert_eq!(body["LEFT"]["Capacity"], serde_json::json!(5000.0));
+    assert_eq!(body["LEFT"]["Level"], serde_json::json!(1000.0));
+    assert_eq!(body["RIGHT"]["Capacity"], serde_json::json!(5000.0));
+    assert_eq!(body["RIGHT"]["Level"], serde_json::json!(1000.0));
+    // The aircraft of the test has no other tank.
+    assert_eq!(body["CENTER"]["Capacity"], serde_json::json!(0.0));
+    assert_eq!(body["CENTER"]["Level"], serde_json::json!(0.0));
+
+    server.shutdown();
+}
+
+#[test]
+fn fills_the_tanks_of_the_aircraft_with_the_legacy_fuel_route() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original reads the levels of the tanks of the aircraft.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/simdata/setfuel",
+        &[("X-EFBX-Access", &token)],
+        br#"{"LEFT": {"Level": 3000}, "RIGHT": {"Level": 1000}, "duration": 0}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["strategy"], serde_json::json!("genericMsfsTanks"));
+    assert_eq!(body["mode"], serde_json::json!("instant"));
+    assert_eq!(body["requestedTotalKg"], serde_json::json!(4000.0));
+
+    // The original refuses a body that it cannot read.
+    let invalid = http_post(
+        server.local_addr,
+        "/efbx/simdata/setfuel",
+        &[("X-EFBX-Access", &token)],
+        b"not json",
+    );
+    assert_eq!(invalid.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&invalid.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_json"));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_state_of_the_refuelling() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original reports an idle meter before the first order.
+    let idle = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata/fuelingstatus",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(idle.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&idle.body).expect("valid status JSON");
+    assert_eq!(body["Active"], serde_json::json!(false));
+    assert_eq!(body["TaskRunning"], serde_json::json!(false));
+    assert_eq!(body["UpliftedKg"], serde_json::json!(0.0));
+    assert_eq!(body["meterStart"], serde_json::json!(0.0));
+    assert_eq!(body["meterOrdered"], serde_json::json!(0.0));
+    assert_eq!(body["totalOrderedKG"], serde_json::json!(0.0));
+    assert_eq!(body["request_id"], serde_json::json!(""));
+    assert_eq!(body["RequestId"], serde_json::json!(""));
+    assert_eq!(body["FuelVerificationComplete"], serde_json::json!(false));
+    assert_eq!(body["FuelAlreadyAtTarget"], serde_json::json!(false));
+    assert_eq!(body["PayloadProgressAvailable"], serde_json::json!(false));
+    assert!(body["PmdgSdkData"].is_array());
+
+    // The original remembers the fuel that the aircraft had and the fuel
+    // that the operator ordered.
+    let ordered = http_post(
+        server.local_addr,
+        "/efbx/simdata/setfuel",
+        &[("X-EFBX-Access", &token)],
+        br#"{"LEFT": {"Level": 3000}, "RIGHT": {"Level": 3000}, "duration": 0}"#,
+    );
+    assert_eq!(ordered.status, 200);
+
+    let status = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata/fuelingstatus",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(status.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&status.body).expect("valid status JSON");
+    assert_eq!(body["meterStart"], serde_json::json!(2000.0));
+    assert_eq!(body["meterOrdered"], serde_json::json!(6000.0));
+    assert_eq!(body["totalOrderedKG"], serde_json::json!(6000.0));
+
+    server.shutdown();
+}
+
+#[test]
+fn associates_the_order_of_the_fuel_with_the_plan_of_simbrief() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original refuses a body without the identifier of the plan.
+    let missing = http_post(
+        server.local_addr,
+        "/efbx/simdata/fuelingplan",
+        &[("X-EFBX-Access", &token)],
+        br#"{"action": "associate"}"#,
+    );
+    assert_eq!(missing.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&missing.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("missing_request_id"));
+    assert_eq!(
+        body["detail"],
+        serde_json::json!("Send the SimBrief request_id.")
+    );
+
+    // The original refuses an action that it does not know.
+    let unknown = http_post(
+        server.local_addr,
+        "/efbx/simdata/fuelingplan",
+        &[("X-EFBX-Access", &token)],
+        br#"{"request_id": "plan-1", "action": "retire"}"#,
+    );
+    assert_eq!(unknown.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&unknown.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_action"));
+    assert_eq!(
+        body["detail"],
+        serde_json::json!("Use associate or reset_if_different.")
+    );
+
+    // The original associates the order with the plan of SimBrief.
+    let associated = http_post(
+        server.local_addr,
+        "/efbx/simdata/fuelingplan",
+        &[("X-EFBX-Access", &token)],
+        br#"{"request_id": "plan-1", "action": "associate"}"#,
+    );
+    assert_eq!(associated.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&associated.body).expect("valid plan JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["reset"], serde_json::json!(false));
+    assert_eq!(body["request_id"], serde_json::json!("plan-1"));
+
+    let status = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata/fuelingstatus",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value = serde_json::from_slice(&status.body).expect("valid status JSON");
+    assert_eq!(body["request_id"], serde_json::json!("plan-1"));
+
+    // The original forgets the order when the plan of SimBrief changed.
+    let changed = http_post(
+        server.local_addr,
+        "/efbx/simdata/fuelingplan",
+        &[("X-EFBX-Access", &token)],
+        br#"{"request_id": "plan-2", "action": "reset_if_different"}"#,
+    );
+    assert_eq!(changed.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&changed.body).expect("valid plan JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["reset"], serde_json::json!(true));
+    assert_eq!(body["previous_request_id"], serde_json::json!("plan-1"));
+    // The original clears the identifier of the order when it resets it.
+    assert_eq!(body["request_id"], serde_json::json!(""));
+
+    // The original keeps the order when the plan of SimBrief is the same.
+    let same = http_post(
+        server.local_addr,
+        "/efbx/simdata/fuelingplan",
+        &[("X-EFBX-Access", &token)],
+        br#"{"request_id": "plan-2", "action": "reset_if_different"}"#,
+    );
+    assert_eq!(same.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&same.body).expect("valid plan JSON");
+    assert_eq!(body["reset"], serde_json::json!(false));
+    assert_eq!(body["previous_request_id"], serde_json::json!(""));
+    assert_eq!(body["request_id"], serde_json::json!(""));
+
+    // The loadsheet keeps the plan of SimBrief of the flight.
+    let loadsheet = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata/finalloadsheet",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&loadsheet.body).expect("valid loadsheet JSON");
+    assert_eq!(body["request_id"], serde_json::json!("plan-2"));
+
+    server.shutdown();
+}
+
+#[test]
+fn cancels_the_order_of_the_fuel_and_resets_the_uplift() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let cancelled = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata/cancelfueling",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(cancelled.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&cancelled.body).expect("valid cancel JSON");
+    assert_eq!(body["cancelled"], serde_json::json!(true));
+
+    let reset = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata/resetuplift",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(reset.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&reset.body).expect("valid reset JSON");
+    assert_eq!(body["reset"], serde_json::json!(true));
+    assert_eq!(body["Active"], serde_json::json!(false));
+    assert_eq!(body["TaskRunning"], serde_json::json!(false));
+    assert_eq!(body["UpliftedKg"], serde_json::json!(0));
+    assert_eq!(body["meterStart"], serde_json::json!(0));
+    assert_eq!(body["meterOrdered"], serde_json::json!(0));
+    assert_eq!(body["totalOrderedKG"], serde_json::json!(0));
+    assert_eq!(body["request_id"], serde_json::json!(""));
+    assert_eq!(body["RequestId"], serde_json::json!(""));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_final_loadsheet_of_the_flight() {
+    let frontend = TestFrontend::create();
+    let mut server = start_with_aircraft(&frontend);
+
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata/finalloadsheet",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid loadsheet JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["request_id"], serde_json::json!(""));
+    assert_eq!(body["FuelOrdered"], serde_json::json!(false));
+    assert_eq!(body["FuelComplete"], serde_json::json!(false));
+    assert_eq!(body["Ready"], serde_json::json!(false));
+    assert_eq!(body["Issued"], serde_json::json!(false));
+    assert_eq!(body["OperationPhase"], serde_json::json!("idle"));
+    assert_eq!(body["CanCancel"], serde_json::json!(false));
+    assert_eq!(body["CanOrder"], serde_json::json!(true));
+    assert!(body["Snapshot"].is_null());
+
+    server.shutdown();
+}
+
+#[test]
 fn refuses_a_payload_order_that_names_the_passengers_twice() {
     let frontend = TestFrontend::create();
     let mut server = start_with_aircraft(&frontend);

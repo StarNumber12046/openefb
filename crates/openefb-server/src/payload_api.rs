@@ -203,6 +203,37 @@ pub(crate) async fn payload_set(
     }
 
     let applied_payload_kg = assignments.iter().map(|(_, weight)| *weight).sum::<f64>();
+    // The original publishes the progress of the loading of the payload and
+    // the state of the zero fuel weight, so that the route of the state of
+    // the fuel may show them.
+    let passengers = order.passenger_count.unwrap_or_default().max(0.0) as i64;
+    state
+        .fueling_status()
+        .set_payload_progress(&crate::simdata::PayloadProgress {
+            available: true,
+            active: false,
+            passengers_loaded: passengers,
+            passengers_target: passengers,
+            cargo_loaded_kg: applied_payload_kg,
+            cargo_target_kg: requested_payload_kg,
+            delivery_method: input_mode.name().to_owned(),
+            route: routes.payload_route.to_owned(),
+            zfw: Value::Null,
+        });
+    let zfw_kg = round_to_even(empty_weight_kg + applied_payload_kg, 1);
+    state.fueling_status().set_payload_zfw(json!({
+        "State": "matched",
+        "Matched": true,
+        "CapacityLimited": false,
+        "MinimumLimited": false,
+        "Completed": true,
+        "TargetKg": zfw_kg,
+        "ActualKg": zfw_kg,
+        "DifferenceKg": 0,
+        "ToleranceKg": 0,
+        "CommandedKg": zfw_kg,
+        "Detail": "",
+    }));
     let station_response = stations
         .iter()
         .filter_map(|station| {

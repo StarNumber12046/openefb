@@ -74,6 +74,7 @@ mod sim_diagnostics;
 mod sim_probe;
 mod sim_state;
 mod simbrief;
+mod simdata;
 mod static_files;
 mod updater;
 mod utc;
@@ -1018,6 +1019,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         import_progress: Arc::new(volanta_import::ImportProgressStore::default()),
         install_state: Arc::new(std::sync::RwLock::new(installer::InstallState::default())),
         fueling_active: Arc::new(AtomicBool::new(false)),
+        fueling_status: Arc::new(simdata::FuelingStatusStore::default()),
         busy_doors: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         pending_equipment: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         pmdg_cdu_busy: Arc::new(std::sync::Mutex::new(false)),
@@ -1292,6 +1294,13 @@ async fn dispatch(
             frontend_api::sim_data_store(State(state), method, request).await
         }
         "/efbx/simdata" => sim_api::sim_data(State(state), method).await,
+        "/efbx/simdata/getfuel" => simdata::get_fuel(State(state), method).await,
+        "/efbx/simdata/setfuel" => simdata::set_fuel(State(state), method, request).await,
+        "/efbx/simdata/fuelingstatus" => simdata::fueling_status(State(state), method).await,
+        "/efbx/simdata/fuelingplan" => simdata::fueling_plan(State(state), method, request).await,
+        "/efbx/simdata/cancelfueling" => simdata::cancel_fueling(State(state), method).await,
+        "/efbx/simdata/resetuplift" => simdata::reset_uplift(State(state), method).await,
+        "/efbx/simdata/finalloadsheet" => simdata::final_loadsheet(State(state), method).await,
         "/simdata/status" => sim_api::sim_status(State(state), method).await,
         "/efbx/simconnect/health" => sim_diagnostics::health(State(state), method).await,
         "/efbx/simconnect/reconnect" => {
@@ -1476,6 +1485,8 @@ struct AppState {
     install_state: installer::SharedInstallState,
     /// Whether the fuel of the aircraft runs in the background.
     fueling_active: Arc<AtomicBool>,
+    /// The state of the refuelling and of the final loadsheet.
+    fueling_status: Arc<simdata::FuelingStatusStore>,
     /// The doors that a command is still operating.
     busy_doors: Arc<std::sync::Mutex<std::collections::HashSet<i64>>>,
     /// The external equipment that a request is still releasing.
@@ -1677,6 +1688,14 @@ impl AppState {
     /// route of GSX refuses an order that would fight with it.
     fn fueling_active(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.fueling_active)
+    }
+
+    /// The state of the refuelling and of the final loadsheet.
+    ///
+    /// The original keeps the meter of the fuel and the state of the final
+    /// loadsheet in static fields of the connector.
+    fn fueling_status(&self) -> Arc<simdata::FuelingStatusStore> {
+        Arc::clone(&self.fueling_status)
     }
 
     /// The catalogue of the aircraft profiles.
