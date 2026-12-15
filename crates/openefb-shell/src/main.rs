@@ -16,6 +16,8 @@ use openefb_server::{
 #[cfg(windows)]
 mod webview;
 
+mod update;
+
 #[cfg(windows)]
 use webview::{HostState, WebViewHostHandle};
 
@@ -331,6 +333,19 @@ impl StartupMode {
         }
         mode
     }
+
+    /// The argument that carries the mode.
+    ///
+    /// The original coordinator starts the launcher again with the same
+    /// argument of the startup, so that Windows starts efbX in the same way
+    /// after the update.
+    fn argument(self) -> Option<&'static str> {
+        match self {
+            Self::Interactive => None,
+            Self::Windowed => Some("--efbx-windows-startup-windowed"),
+            Self::Host => Some("--efbx-windows-startup-host"),
+        }
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -341,6 +356,48 @@ fn main() -> Result<(), Box<dyn Error>> {
         )
         .try_init()
         .map_err(|error| std::io::Error::other(error.to_string()))?;
+
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let startup_mode = StartupMode::from_arguments(arguments.iter().cloned());
+
+    // The coordinator of the update runs in a process of its own. It waits for
+    // the application that handed the update over, runs the installer of
+    // efbX and starts the application again. The process of the coordinator
+    // never takes the mutex of the single instance, because the application
+    // still holds it while it leaves.
+    if let Some(request) = update::CoordinatorRequest::from_arguments(arguments.iter().cloned())? {
+        info!("The coordinator of the update of efbX started");
+        update::run_coordinator(&request)?;
+        return Ok(());
+    }
+
+    // The original connector waits for the process of the previous run before
+    // it takes the mutex of the single instance, so that the two processes
+    // never write the same files at the same time.
+    if let Some(target) = update::restart_wait_target(arguments.iter().cloned()) {
+        info!(
+            process = target,
+            "Waiting for the previous efbX process to leave"
+        );
+        if let Err(error) = update::wait_for_restart(target) {
+            tracing::error!(%error, "efbX could not finish restarting");
+            return Err(error.into());
+        }
+    }
+
+    // The original launcher waits for the installer to release its lock before
+    // it starts the application again after an update.
+    if arguments
+        .iter()
+        .any(|argument| argument == update::AFTER_UPDATE_ARGUMENT)
+    {
+        info!("Waiting for the installer of efbX to release its lock");
+        if let Err(error) = update::wait_for_installer_release(std::time::Duration::from_secs(120))
+        {
+            tracing::error!(%error, "The installer of efbX did not release its lock");
+            return Err(error.into());
+        }
+    }
 
     let _single_instance = SingleInstanceGuard::acquire(SINGLE_INSTANCE_NAME).map_err(|error| {
         tracing::error!(%error, "OpenEFB could not acquire the single-instance mutex");
@@ -395,6 +452,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // launcher installs the update before it starts the connector, so the
     // port keeps the report and shows it in the window of the shell.
     let mut update_report: Option<UpdateReport> = None;
+    let mut update_installer: Option<PathBuf> = None;
     match restore_session(installed_version.as_deref()) {
         Some(restored) => {
             // The frontend asks the connector to refresh the catalogue of the
@@ -419,18 +477,37 @@ fn main() -> Result<(), Box<dyn Error>> {
                     path = %installer.display(),
                     "The verified installer of the update is ready"
                 );
+                update_installer = Some(installer.clone());
             }
         }
         None => {
             server.set_session_failure("sign_in_required");
         }
     }
+
+    // The original launcher hands the update over to the coordinator and
+    // leaves the application. The coordinator runs the installer of efbX and
+    // starts the application again. The port keeps the same steps.
+    if let Some(installer) = update_installer.as_ref() {
+        match update::hand_over(installer, startup_mode.argument()) {
+            Ok(()) => {
+                info!("The update of efbX was handed over to the coordinator");
+                return Ok(());
+            }
+            Err(error) => {
+                warn!(
+                    %error,
+                    "The update of efbX could not be handed over to the coordinator"
+                );
+            }
+        }
+    }
+
     let update_report = Rc::new(update_report);
 
     // The original starts without a window when Windows starts efbX in the
     // host mode. The port keeps the connector alive and serves the frontend
     // of the pilot without opening a window of its own.
-    let startup_mode = StartupMode::from_arguments(std::env::args().skip(1));
     if startup_mode == StartupMode::Host {
         info!("OpenEFB started in the host mode; no window was opened");
     }

@@ -127,7 +127,7 @@ are defined in the [backend specification](backend-spec.md).
         validate the request.
   - [x] The stream of the installation is read from and written to the backend
         of efbX.
-- [ ] Launcher and update coordinator behavior.
+- [x] Launcher and update coordinator behavior.
   - [x] `POST /efbx/launcher` starts the simulator that the request names.
   - [x] `GET /efbx/admin/msfslauncher` reports the simulator of the settings
         or of the detection.
@@ -137,8 +137,7 @@ are defined in the [backend specification](backend-spec.md).
         update.
   - [x] The coordinator downloads the installer of the update and verifies it
         against the manifest of the release.
-  - [ ] The coordinator runs the installer of the update. It waits for the
-        packaging of the launcher.
+  - [x] The coordinator runs the installer of the update and starts efbX again.
 - [x] vPilot bridge compatibility.
 
 ## Phase 6 — feature parity

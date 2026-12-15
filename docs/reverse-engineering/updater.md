@@ -119,9 +119,8 @@ update over to the coordinator:
 2. The file must begin with the bytes `MZ`.
 3. The SHA-256 of the file must be the digest that the backend publishes.
 
-The port does not download and install the update. The installer of efbX
-replaces the installed application of the vendor, so the port reports the
-update instead of running it.
+The port downloads and verifies the installer in the same way and hands it
+over to its own coordinator, which runs it.
 
 ## `POST /efbx/apps/install`
 
@@ -235,13 +234,58 @@ The connector of efbX checks the tree of the frontend when it starts:
 These checks live in the backend of efbX and wait for the replacement of the
 origin.
 
+## The coordinator of the update in the port
+
+The port has no separate launcher: the shell of the port is the launcher and
+the connector at the same time. The coordinator therefore runs in the same
+executable, in a process of its own, so that the installer of efbX can replace
+the files of the application while the coordinator waits.
+
+The shell of the port keeps the steps of the original:
+
+1. The check of the version asks the backend of efbX for the version of the
+   account. The check lives in `crates/openefb-server/src/updater.rs`.
+2. The shell downloads the installer of the update into the temporary folder
+   of efbX and verifies it against the manifest of the release. The file must
+   begin with the bytes `MZ`, its size must be the published size and its
+   digest must be the published digest.
+3. The shell starts the coordinator with the argument
+   `--efbx-update-coordinator`, the path of the installer, the process that
+   hands the update over and the file of the handshake. It waits at most 30
+   seconds for the handshake and then leaves.
+4. The coordinator takes the mutex `Local\efbX_UpdateCoordinator`, refuses to
+   run when another update is coordinated, waits at most 60 seconds for the
+   application to leave and refuses to run when another installer holds the
+   mutex `Global\efbX_Installer_SingleInstance`.
+5. The coordinator runs the installer with the elevation of the administrator
+   and with the arguments of the original:
+
+   ```text
+   /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /NORESTARTAPPLICATIONS /LOG=<the log>
+   ```
+
+6. The coordinator waits for the exit of the installer, refuses a code that is
+   not zero, waits at most two minutes for the installer to release its lock
+   and starts the application again with the argument `--efbx-after-update`.
+7. The application waits for the installer to release its lock before it
+   starts, so that it never reads the files while the installer writes them.
+
+The logs of the coordinator and of the installer live in
+`%TEMP%\efbX\updates\`, like the logs of the original.
+
+The port starts the application again with its own executable, because the
+original restarts its launcher and the port has no launcher of its own. The
+packaging of the launcher of efbX is therefore not needed for the update of
+the port.
+
 ## The port
 
 The Rust connector keeps the routes of the installation in
 `crates/openefb-server/src/installer.rs` and the check of the version in
 `crates/openefb-server/src/updater.rs`. The shell of the port calls the check
-of the version when it restores the account session and shows the result of
-the check in its window.
+of the version when it restores the account session, downloads the installer
+of the update, verifies it and hands it over to the coordinator of the update.
+The coordinator of the update lives in `crates/openefb-shell/src/update.rs`.
 
 The port keeps the validation chain of the install, the state of the
 installation, the local removal of an application and the validation of the
