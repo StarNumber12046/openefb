@@ -36,6 +36,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The adapters of the aircraft](aircraft-adapters.md)
 - [The fuel of the PMDG aircraft](pmdg-cdu-fuel.md)
 - [The plan of SimBrief and its import into the Fenix aircraft](fenix-simbrief.md)
+- [The local data of the WF2024 application](wf2024-data.md)
 - [Application package (`app.bin`) format](app-bin-format.md)
 - [Installed frontend application payloads](frontend-app-payloads.md)
 

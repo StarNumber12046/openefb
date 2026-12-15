@@ -76,12 +76,14 @@ mod simbrief;
 mod static_files;
 mod updater;
 mod utc;
+mod vatsim_history;
 mod verified_session;
 mod version_api;
 mod visited_countries;
 mod volanta_import;
 mod vpilot;
 mod weather;
+mod wf2024;
 
 pub use account_session::{
     default_app_data_root, AccountSessionConfig, AccountSessionService, AuthenticatedSession,
@@ -179,6 +181,10 @@ pub struct ServerHandle {
     /// The client of the service that writes the fuel of the FS Labs
     /// aircraft.
     fslabs: Option<Arc<fslabs::FslabsClient>>,
+    /// The local data of the WF2024 application.
+    wf2024: Arc<wf2024::Wf2024Store>,
+    /// The cache of the history of VATSIM.
+    vatsim_history: Arc<vatsim_history::VatsimHistoryCache>,
 }
 
 impl ServerHandle {
@@ -698,6 +704,42 @@ impl ServerHandle {
         self.intersections.set_metadata_url(url);
     }
 
+    /// Selects the database of the WF2024 application.
+    ///
+    /// The original reads the database out of the folder `Data` of its
+    /// installation. The path is configurable so that the tests can point the
+    /// routes at a database of their own.
+    pub fn set_wf2024_asset_path(&self, path: Option<std::path::PathBuf>) {
+        self.wf2024.set_asset_path(path);
+    }
+
+    /// Selects the address of the service of JetLog.
+    ///
+    /// The original asks the service of JetLog for an aircraft that the
+    /// register of the installation does not know. The address is
+    /// configurable so that the tests can point the route at a mock service.
+    pub fn set_jetlog_url(&self, url: Option<String>) {
+        self.wf2024.set_jetlog_url(url);
+    }
+
+    /// Selects the address of the service that holds the history of VATSIM.
+    ///
+    /// The original asks the service of efbX for the history of VATSIM. The
+    /// address is configurable so that the tests may point the routes at a
+    /// mock service and so that the service may be replaced.
+    pub fn set_vatsim_history_origin(&self, origin: Option<String>) {
+        self.vatsim_history.set_origin(origin);
+    }
+
+    /// Selects the folder of the cache of the history of VATSIM.
+    ///
+    /// The original keeps the cache in the folder `cache` of the account. The
+    /// folder is configurable so that the tests may keep the cache of their
+    /// own.
+    pub fn set_vatsim_history_directory(&self, directory: std::path::PathBuf) {
+        self.vatsim_history.set_directory(directory);
+    }
+
     /// Selects the address of the GraphQL service of the Fenix aircraft.
     ///
     /// The original talks to the service that the simulator of the Fenix
@@ -881,6 +923,15 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let fenix_efb = fenix_efb::FenixEfbSlot::default();
     fenix_efb.set(fenix_efb::platform_importer());
     let fslabs = Arc::new(fslabs::FslabsClient::new());
+    // The original reads the database of the WF2024 application out of the
+    // folder of its installation.
+    let wf2024 = Arc::new(wf2024::Wf2024Store::new(Some(wf2024::asset_path(
+        config.frontend_root.as_deref(),
+    ))));
+    // The original keeps the history of VATSIM in the cache of the account.
+    let vatsim_history = Arc::new(vatsim_history::VatsimHistoryCache::new(
+        vatsim_history::VatsimHistoryCache::default_directory(),
+    ));
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -939,6 +990,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         pending_equipment: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         pmdg_cdu_busy: Arc::new(std::sync::Mutex::new(false)),
         manual_door_commands: Arc::new(AtomicI64::new(0)),
+        wf2024: Arc::clone(&wf2024),
+        vatsim_history: Arc::clone(&vatsim_history),
     };
     let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1004,6 +1057,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         fenix: Some(Arc::clone(&fenix)),
         fenix_efb,
         fslabs: Some(Arc::clone(&fslabs)),
+        wf2024: Arc::clone(&wf2024),
+        vatsim_history: Arc::clone(&vatsim_history),
     })
 }
 
@@ -1141,6 +1196,10 @@ async fn dispatch(
                 ebrief::native_jetway_get(State(state), method).await
             }
         }
+        "/efbx/wf2024/aircraft" => wf2024::aircraft_lookup(State(state), method, request).await,
+        _ if path.starts_with("/efbx/wf2024/vatsim-history/") => {
+            vatsim_history::history(State(state), method, request).await
+        }
         "/efbx/weather/daylight" => {
             weather::daylight(State(state), method, request.uri().query()).await
         }
@@ -1274,6 +1333,9 @@ async fn dispatch(
         }
         "/efbx/navigation/search" => nav_api::navigation_search().await,
         _ if path.starts_with("/efbx/navdata/") => nav_api::nav_asset(State(state), request).await,
+        _ if path.starts_with("/efbx/wf2024/data/") => {
+            wf2024::data_resource(State(state), method, request).await
+        }
         _ => static_files::serve_frontend(State(state), request).await,
     }
 }
@@ -1374,6 +1436,10 @@ struct AppState {
     pmdg_cdu_busy: Arc<std::sync::Mutex<bool>>,
     /// The sequence of the commands of the doors.
     manual_door_commands: Arc<AtomicI64>,
+    /// The local data of the WF2024 application.
+    wf2024: Arc<wf2024::Wf2024Store>,
+    /// The cache of the history of VATSIM.
+    vatsim_history: Arc<vatsim_history::VatsimHistoryCache>,
 }
 
 impl AppState {

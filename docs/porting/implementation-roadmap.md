@@ -209,3 +209,14 @@ are defined in the [backend specification](backend-spec.md).
   - [x] `GET /efbx/msfs/jetway` and `POST /efbx/msfs/jetway` read and move
         the jetway of the simulator. They read the jetway data and the
         facilities of the extension of SimConnect that the original uses.
+- [x] The local data of the WF2024 application.
+  - [x] `GET /efbx/wf2024/aircraft` looks the registration of an aircraft up in
+        the register of the installation and asks the service of JetLog when
+        the register does not know the aircraft.
+  - [x] `GET /efbx/wf2024/data/*` publishes the documents of the application
+        with their entity tag. The port decrypts the database that the
+        installation of efbX ships and keeps it in the memory of the process.
+  - [x] `GET /efbx/wf2024/vatsim-history/manifest.json` and
+        `GET /efbx/wf2024/vatsim-history/chunks/*` publish the history of
+        VATSIM. The origin of the history is a setting of the server, because
+        the service of efbX is to be replaced.

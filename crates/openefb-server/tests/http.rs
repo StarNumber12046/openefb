@@ -9160,6 +9160,452 @@ fn refuses_to_move_the_jetway_of_an_aircraft_that_moves() {
     server.shutdown();
 }
 
+/// The key of the encrypted database of the WF2024 application.
+const WF2024_DATABASE_KEY: &str = "LsX/kKWOh5ZZ+lQPHIBeNYmZqFC8qtPEmGj6oRikaiQ=";
+
+/// Builds the encrypted database of the WF2024 application.
+///
+/// The original keeps the database of the application in the folder `Data` of
+/// its installation and encrypts it with AES in the mode of the blocks.
+fn encrypted_wf2024_database() -> Vec<u8> {
+    let mut connection = rusqlite::Connection::open_in_memory().expect("a database");
+    connection
+        .execute_batch(
+            "CREATE TABLE aircraft (
+                registration_key TEXT PRIMARY KEY,
+                reg_no TEXT NOT NULL,
+                manufacturer_icao TEXT,
+                model TEXT,
+                registered_date TEXT,
+                serial_no TEXT,
+                aircraft_icao TEXT
+            ) WITHOUT ROWID;
+            CREATE TABLE resources (
+                resource_key TEXT PRIMARY KEY,
+                json TEXT NOT NULL,
+                etag TEXT NOT NULL
+            ) WITHOUT ROWID;",
+        )
+        .expect("the tables of the database");
+    connection
+        .execute(
+            "INSERT INTO aircraft VALUES ('GABCD', 'G-ABCD', 'AIRBUS', 'A320', NULL, '1234', 'A320')",
+            [],
+        )
+        .expect("an aircraft");
+    connection
+        .execute(
+            "INSERT INTO resources VALUES ('fir', '{\"fir\":[]}', 'abc123')",
+            [],
+        )
+        .expect("a document");
+
+    let data = connection
+        .serialize(rusqlite::MAIN_DB)
+        .expect("the database");
+    let database = match data {
+        rusqlite::serialize::Data::Owned(data) => data.to_vec(),
+        rusqlite::serialize::Data::Shared(data) => data.to_vec(),
+    };
+
+    let key = BASE64
+        .decode(WF2024_DATABASE_KEY)
+        .expect("the key of the database");
+    let iv = [3_u8; 16];
+    let mut buffer = vec![0_u8; database.len() + 16];
+    buffer[..database.len()].copy_from_slice(&database);
+    let encryptor = cbc::Encryptor::<aes::Aes256>::new_from_slices(&key, &iv)
+        .expect("valid AES-256 key and IV");
+    let encrypted = encryptor
+        .encrypt_padded_mut::<Pkcs7>(&mut buffer, database.len())
+        .expect("encrypt the database of the test");
+
+    let mut asset = iv.to_vec();
+    asset.extend_from_slice(encrypted);
+    asset
+}
+
+/// Starts a server with the database of the WF2024 application.
+///
+/// The original reads the database out of the folder `Data` that stands next
+/// to the folder of the frontend.
+fn start_with_wf2024_database() -> (openefb_server::ServerHandle, TestFrontend) {
+    let frontend = TestFrontend::create();
+    fs::create_dir_all(frontend.base.join("Data")).expect("create the data folder of the test");
+    fs::write(
+        frontend.base.join("Data").join("wf.dat"),
+        encrypted_wf2024_database(),
+    )
+    .expect("write the database of the test");
+
+    let server = frontend.start();
+    (server, frontend)
+}
+
+#[test]
+fn serves_the_documents_of_the_wf2024_application() {
+    let (mut server, _frontend) = start_with_wf2024_database();
+    let token = shell_token(&server);
+
+    let document = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/wf2024/data/fir",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(document.status, 200);
+    assert_eq!(
+        document.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(
+        document.header("cache-control"),
+        Some("no-cache, must-revalidate")
+    );
+    assert_eq!(document.header("etag"), Some("\"abc123\""));
+    assert_eq!(String::from_utf8_lossy(&document.body), "{\"fir\":[]}");
+
+    let unchanged = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/wf2024/data/fir",
+        &[("X-EFBX-Access", &token), ("If-None-Match", "\"abc123\"")],
+    );
+    assert_eq!(unchanged.status, 304);
+    assert!(unchanged.body.is_empty());
+
+    let missing = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/wf2024/data/missing",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(missing.status, 404);
+    let body: serde_json::Value = serde_json::from_slice(&missing.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("not_found"));
+
+    // The original answers the request of the headers of a document without
+    // the body of the document.
+    let head = http_request(
+        server.local_addr,
+        "HEAD",
+        "/efbx/wf2024/data/fir",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(head.status, 200);
+    assert_eq!(head.header("etag"), Some("\"abc123\""));
+    assert!(head.body.is_empty());
+
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_aircraft_of_the_wf2024_application() {
+    let (mut server, _frontend) = start_with_wf2024_database();
+    let token = shell_token(&server);
+
+    let aircraft = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/wf2024/aircraft?registration=G-ABCD",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(aircraft.status, 200);
+    assert_eq!(
+        aircraft.header("cache-control"),
+        Some("public, max-age=86400")
+    );
+    let body: serde_json::Value = serde_json::from_slice(&aircraft.body).expect("valid JSON");
+    assert_eq!(body["regNo"], serde_json::json!("G-ABCD"));
+    assert_eq!(body["manufacturerIcao"], serde_json::json!("AIRBUS"));
+    assert_eq!(body["model"], serde_json::json!("A320"));
+    assert_eq!(body["registeredDate"], serde_json::Value::Null);
+    assert_eq!(body["serialNo"], serde_json::json!("1234"));
+    assert_eq!(body["aircraftIcao"], serde_json::json!("A320"));
+    assert_eq!(body["source"], serde_json::json!("local"));
+
+    let invalid = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/wf2024/aircraft?registration=",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(invalid.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&invalid.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("A valid aircraft registration is required.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_database_of_the_wf2024_application_that_is_not_installed() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    // The database of the installation of efbX may stand on the machine of
+    // the test, so the test names a database that does not exist.
+    server.set_wf2024_asset_path(Some(frontend.base.join("Data").join("missing-wf.dat")));
+    let token = shell_token(&server);
+
+    let document = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/wf2024/data/fir",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(document.status, 503);
+    let body: serde_json::Value = serde_json::from_slice(&document.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("wf2024_data_not_installed")
+    );
+
+    server.shutdown();
+}
+
+/// The mock of the service that holds the history of VATSIM.
+///
+/// The mock publishes the manifest of the history and the pieces that the
+/// manifest names.
+struct MockVatsimHistory {
+    address: SocketAddr,
+    manifest: String,
+    chunk: Vec<u8>,
+}
+
+impl MockVatsimHistory {
+    fn start(manifest: String, chunk: Vec<u8>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the mock service");
+        let address = listener.local_addr().expect("mock service address");
+
+        let served_manifest = manifest.clone();
+        let served_chunk = chunk.clone();
+        std::thread::spawn(move || loop {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            loop {
+                let read = match stream.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => read,
+                    Err(_) => break,
+                };
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let response = if request.contains("/manifest.json") {
+                let body = served_manifest.as_bytes();
+                let mut response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                response.extend_from_slice(body);
+                response
+            } else {
+                let mut response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    served_chunk.len()
+                )
+                .into_bytes();
+                response.extend_from_slice(&served_chunk);
+                response
+            };
+            let _ = stream.write_all(&response);
+        });
+
+        Self {
+            address,
+            manifest,
+            chunk,
+        }
+    }
+
+    /// The address of the service.
+    fn origin(&self) -> String {
+        format!("http://{}/history/v1/", self.address)
+    }
+
+    /// The manifest of the history.
+    fn manifest(&self) -> &str {
+        &self.manifest
+    }
+
+    /// The compressed piece of the history.
+    fn chunk(&self) -> &[u8] {
+        &self.chunk
+    }
+}
+
+/// Decodes the body of an answer that uses the chunked transfer.
+fn decode_chunked(body: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::new();
+    let mut rest = body;
+    while let Some(position) = rest.windows(2).position(|window| window == b"\r\n") {
+        let size = usize::from_str_radix(String::from_utf8_lossy(&rest[..position]).trim(), 16)
+            .unwrap_or(0);
+        if size == 0 {
+            break;
+        }
+        let start = position + 2;
+        let end = start + size;
+        if end > rest.len() {
+            break;
+        }
+        decoded.extend_from_slice(&rest[start..end]);
+        rest = &rest[(end + 2).min(rest.len())..];
+    }
+    decoded
+}
+
+/// The name of a piece of the history and its digest.
+fn vatsim_history_chunk() -> (String, Vec<u8>, Vec<u8>) {
+    let plain = br#"[{"first":1,"last":2}]"#.to_vec();
+    let digest = Sha256::digest(&plain);
+    let hex = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let name = format!("1-{hex}.json");
+
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&plain).expect("compress the piece");
+    let compressed = encoder.finish().expect("compress the piece");
+
+    (name, plain, compressed)
+}
+
+#[test]
+fn serves_the_manifest_of_the_history_of_vatsim() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let (name, _plain, compressed) = vatsim_history_chunk();
+    let manifest =
+        format!(r#"{{"version":1,"chunks":[{{"path":"chunks/{name}","first":1,"last":2}}]}}"#);
+    let service = MockVatsimHistory::start(manifest.clone(), compressed);
+    server.set_vatsim_history_origin(Some(service.origin()));
+    server.set_vatsim_history_directory(frontend.base.join("history"));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/wf2024/vatsim-history/manifest.json",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(String::from_utf8_lossy(&response.body), service.manifest());
+
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_pieces_of_the_history_of_vatsim() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let (name, plain, compressed) = vatsim_history_chunk();
+    let manifest =
+        format!(r#"{{"version":1,"chunks":[{{"path":"chunks/{name}","first":1,"last":2}}]}}"#);
+    let service = MockVatsimHistory::start(manifest, compressed);
+    server.set_vatsim_history_origin(Some(service.origin()));
+    server.set_vatsim_history_directory(frontend.base.join("history"));
+
+    // The original only serves a piece when it knows the manifest that
+    // names it.
+    let manifest = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/wf2024/vatsim-history/manifest.json",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(manifest.status, 200);
+
+    let compressed_answer = http_request(
+        server.local_addr,
+        "GET",
+        &format!("/efbx/wf2024/vatsim-history/chunks/{name}"),
+        &[("X-EFBX-Access", &token), ("Accept-Encoding", "gzip")],
+    );
+    assert_eq!(compressed_answer.status, 200);
+    assert_eq!(compressed_answer.header("content-encoding"), Some("gzip"));
+    assert_eq!(
+        compressed_answer.header("cache-control"),
+        Some("private, max-age=3600, immutable")
+    );
+    assert_eq!(compressed_answer.header("vary"), Some("Accept-Encoding"));
+    assert_eq!(compressed_answer.body, service.chunk());
+
+    let plain_answer = http_request(
+        server.local_addr,
+        "GET",
+        &format!("/efbx/wf2024/vatsim-history/chunks/{name}"),
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(plain_answer.status, 200);
+    assert_eq!(plain_answer.header("content-encoding"), None);
+    assert_eq!(decode_chunked(&plain_answer.body), plain);
+
+    let unknown = http_request(
+        server.local_addr,
+        "GET",
+        &format!(
+            "/efbx/wf2024/vatsim-history/chunks/1-{}.json",
+            "b".repeat(64)
+        ),
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(unknown.status, 404);
+    let body: serde_json::Value = serde_json::from_slice(&unknown.body).expect("valid JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("vatsim_history_chunk_not_found")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_history_of_vatsim_that_is_not_configured() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/wf2024/vatsim-history/manifest.json",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 503);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("vatsim_history_unavailable")
+    );
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+
+    server.shutdown();
+}
+
 /// The document of the aircraft profiles that the adapters of the aircraft
 /// use in the tests.
 const TEST_ADAPTER_AIRCRAFT_PROFILES: &str = r#"{

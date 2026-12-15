@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-15T05:51:43+01:00",
+  "generated_at": "2026-12-15T07:12:14+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -1904,10 +1904,10 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-15T05:51:43+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "484dc6710c1fde4988bc8477604082a736612f4b",
+      "short": "484dc67",
+      "date": "2026-12-15T05:52:12+01:00",
+      "subject": "Drive the jetway of the simulator with the native jetway of SimConnect",
       "done": 88,
       "total": 104,
       "percent": 84.6,
@@ -1940,6 +1940,44 @@
       "changed": true,
       "delta_done": 1,
       "delta_total": 0
+    },
+    {
+      "commit": "working-tree",
+      "short": "working tree",
+      "date": "2026-12-15T07:12:14+01:00",
+      "subject": "Uncommitted roadmap changes",
+      "done": 92,
+      "total": 108,
+      "percent": 85.2,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 15,
+          "total": 15
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 12,
+          "total": 18
+        },
+        "Phase 6 — feature parity": {
+          "done": 35,
+          "total": 45
+        }
+      },
+      "changed": true,
+      "delta_done": 4,
+      "delta_total": 4
     }
   ]
 }
