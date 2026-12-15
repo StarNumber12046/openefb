@@ -60,13 +60,13 @@ are defined in the [backend specification](backend-spec.md).
 - [x] Fuel and payload routes.
 - [x] Door and ground-equipment routes.
 - [x] GSX command orchestration.
-- [ ] Aircraft-specific adapters: PMDG, Fenix, FlyByWire, IniBuilds, iFly,
+- [x] Aircraft-specific adapters: PMDG, Fenix, FlyByWire, IniBuilds, iFly,
       TFDi, BlueBird, FS Labs.
   - [x] `POST /ini/setfuel` writes the total fuel of the BlueBird 757 and
         sends the event of the iniBuilds aircraft.
   - [x] `POST /efbx/fuel/set` writes the fuel of the BlueBird 757, the
         iniBuilds aircraft, the FlyByWire aircraft, the FS Labs aircraft,
-        the Fenix aircraft and the TFDi MD-11.
+        the Fenix aircraft, the PMDG 737, the PMDG 777 and the TFDi MD-11.
   - [x] `GET /efbx/fenix/fuel/capacity` reads the capacity of the fuel of
         the Fenix aircraft.
   - [x] `POST /efbx/fenix/fuel/planned` writes the planned fuel of the
@@ -75,7 +75,10 @@ are defined in the [backend specification](backend-spec.md).
         the electronic flight bag of the MD-11.
   - [x] The iFly 737 MAX rides the tanks of the simulator with the density
         of its electronic flight bag.
-  - [ ] The fuel of the PMDG 737 and the PMDG 777 needs the FS Actions tool.
+  - [x] The fuel of the PMDG 737 and the PMDG 777 drives the CDU of the
+        aircraft itself. The port reads the screen of the CDU through the
+        client data of the simulator and presses the keys of the CDU with the
+        events of the aircraft.
   - [x] The fuel of the TFDi MD-11 writes the register of the fuel of the
         electronic flight bag of the aircraft, reads it back and writes the
         direct tanks of the aircraft.

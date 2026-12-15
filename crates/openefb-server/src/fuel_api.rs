@@ -213,6 +213,7 @@ pub(crate) async fn apply_fuel_order(
                 requested_total_kg,
                 current_fuel_kg,
                 &delivery,
+                super::aircraft_fuel::manual_pmdg_cdu_fuel_unit_is_kg(payload),
             )
             .await;
         }

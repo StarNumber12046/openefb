@@ -168,6 +168,86 @@ impl CommBusBroadcast {
     }
 }
 
+/// The period of a request of client data.
+///
+/// The original names the members of the native enumeration
+/// `SIMCONNECT_CLIENT_DATA_PERIOD`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientDataPeriod {
+    /// The data is never requested.
+    Never,
+    /// The data is requested once.
+    Once,
+    /// The data is requested once per visual frame.
+    VisualFrame,
+    /// The data is requested when the simulator sets it.
+    OnSet,
+    /// The data is requested once per second.
+    Second,
+}
+
+impl ClientDataPeriod {
+    /// The value of the native `SIMCONNECT_CLIENT_DATA_PERIOD` enumeration.
+    pub const fn native_value(self) -> u32 {
+        match self {
+            Self::Never => 0,
+            Self::Once => 1,
+            Self::VisualFrame => 2,
+            Self::OnSet => 3,
+            Self::Second => 4,
+        }
+    }
+}
+
+/// The flags of a request of client data.
+///
+/// The original names the members of the native enumeration
+/// `SIMCONNECT_CLIENT_DATA_REQUEST_FLAG`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientDataRequestFlag {
+    /// The simulator sends the data as it is.
+    Default,
+    /// The simulator sends the data when it changes.
+    Changed,
+    /// The simulator sends the data with a tag.
+    Tagged,
+}
+
+impl ClientDataRequestFlag {
+    /// The value of the native `SIMCONNECT_CLIENT_DATA_REQUEST_FLAG`
+    /// enumeration.
+    pub const fn native_value(self) -> u32 {
+        match self {
+            Self::Default => 0,
+            Self::Changed => 1,
+            Self::Tagged => 2,
+        }
+    }
+}
+
+/// The parameters of a request of client data.
+///
+/// The native call takes nine arguments, so they are grouped in a struct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientDataRequest {
+    /// The id of the request.
+    pub request_id: u32,
+    /// The id of the area of client data.
+    pub client_data_id: u32,
+    /// The id of the data definition.
+    pub definition_id: u32,
+    /// The period of the request.
+    pub period: ClientDataPeriod,
+    /// The flags of the request.
+    pub flags: ClientDataRequestFlag,
+    /// The origin of the request.
+    pub origin: u32,
+    /// The interval of the request.
+    pub interval: u32,
+    /// The limit of the request.
+    pub limit: u32,
+}
+
 /// The identity of the simulator, as the open event reports it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenInfo {
@@ -217,6 +297,18 @@ pub enum SimEvent {
         send_id: u32,
         /// The index of the sent data.
         index: u32,
+    },
+    /// The simulator sent the data of an area of client data.
+    ///
+    /// The original reads the screen of the CDU of the PMDG aircraft and the
+    /// unit of its weight this way.
+    ClientData {
+        /// The id of the request that asked for the data.
+        request_id: u32,
+        /// The id of the data definition of the data.
+        define_id: u32,
+        /// The raw bytes of the data.
+        data: Vec<u8>,
     },
     /// A message that the port does not use.
     Other {
@@ -335,6 +427,44 @@ pub trait SimConnectTransport: Send {
         event_name: &str,
         broadcast: CommBusBroadcast,
         data: &[u8],
+    ) -> Result<(), TransportError>;
+
+    /// Maps the name of an area of client data to its id.
+    ///
+    /// The original maps the screen of the CDU of the PMDG aircraft and the
+    /// data of its electronic flight bag before it asks for them.
+    fn map_client_data_name_to_id(
+        &mut self,
+        name: &str,
+        client_data_id: u32,
+    ) -> Result<(), TransportError>;
+
+    /// Adds one entry to the definition of the client data.
+    ///
+    /// The original reads the screen of the CDU of the PMDG aircraft with a
+    /// definition that holds the whole screen in one datum.
+    fn add_to_client_data_definition(
+        &mut self,
+        definition_id: u32,
+        offset: u32,
+        size_or_type: u32,
+    ) -> Result<(), TransportError>;
+
+    /// Removes one definition of the client data from the session.
+    fn clear_client_data_definition(&mut self, definition_id: u32) -> Result<(), TransportError>;
+
+    /// Asks for the data of an area of client data.
+    fn request_client_data(&mut self, request: ClientDataRequest) -> Result<(), TransportError>;
+
+    /// Adds an event of the connector to a group of notification.
+    ///
+    /// The original adds the keys of the CDU of the PMDG aircraft to the group
+    /// of the events of the aircraft, so that the simulator reports them.
+    fn add_client_event_to_notification_group(
+        &mut self,
+        group_id: u32,
+        event_id: u32,
+        maskable: bool,
     ) -> Result<(), TransportError>;
 }
 
@@ -461,6 +591,40 @@ impl SimConnectTransport for UnavailableTransport {
         _event_name: &str,
         _broadcast: CommBusBroadcast,
         _data: &[u8],
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn map_client_data_name_to_id(
+        &mut self,
+        _name: &str,
+        _client_data_id: u32,
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn add_to_client_data_definition(
+        &mut self,
+        _definition_id: u32,
+        _offset: u32,
+        _size_or_type: u32,
+    ) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn clear_client_data_definition(&mut self, _definition_id: u32) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn request_client_data(&mut self, _request: ClientDataRequest) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn add_client_event_to_notification_group(
+        &mut self,
+        _group_id: u32,
+        _event_id: u32,
+        _maskable: bool,
     ) -> Result<(), TransportError> {
         Ok(())
     }

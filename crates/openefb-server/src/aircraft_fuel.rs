@@ -13,14 +13,16 @@
 //! - the FS Labs aircraft write their fuel through the service that runs on
 //!   the loopback interface,
 //! - the Fenix aircraft write their fuel through the GraphQL service of the
-//!   simulator of the aircraft.
+//!   simulator of the aircraft,
+//! - the PMDG aircraft drive the CDU of the aircraft itself.
 //!
-//! The PMDG aircraft write their fuel through the FS Actions tool and the
-//! TFDi MD-11 writes its fuel through the electronic flight bag of the
+//! The TFDi MD-11 writes its fuel through the electronic flight bag of the
 //! aircraft. The port speaks the protocol of the MD-11, because it only needs
 //! the local variables of the aircraft and the readback of the register of
-//! the fuel. The port does not speak the FS Actions tool yet, so it reports
-//! the PMDG aircraft honestly.
+//! the fuel. The port drives the CDU of the PMDG aircraft the same way the
+//! original does: it reads the screen of the CDU over the client data of the
+//! simulator and it presses the keys of the CDU with the events of the
+//! connector.
 //!
 //! The source is the decompiled `WebServer.cs` and `Program.cs` of
 //! `efbPro_Connector` under `tools/work/decompiled/efbX/efbPro_Connector/`.
@@ -32,6 +34,10 @@ use serde_json::{json, Value};
 
 use crate::aircraft_ops::{AircraftOps, FuelTankStatus};
 use crate::fuel_core::FuelDeliverySelection;
+use crate::pmdg_cdu::{
+    self, PMDG_737_DISPLAY_NAME, PMDG_737_OPTIONS_FILE, PMDG_737_ROUTE, PMDG_777_DISPLAY_NAME,
+    PMDG_777_OPTIONS_FILE, PMDG_777_ROUTE,
+};
 use crate::sim_state::round_to_even;
 
 use super::fuel_api::{failure_value, FuelFailure};
@@ -561,8 +567,7 @@ fn rounded_fuel_kg(total_kg: f64) -> Result<i64, String> {
 /// Writes the fuel of the aircraft with the adapter of its route.
 ///
 /// The original chooses the adapter with the route of the fuel of the
-/// aircraft. The port keeps the same dispatch and reports the adapters that
-/// it does not have yet.
+/// aircraft. The port keeps the same dispatch.
 pub(crate) async fn apply_fuel_adapter(
     state: &AppState,
     ops: &Arc<dyn AircraftOps>,
@@ -570,18 +575,14 @@ pub(crate) async fn apply_fuel_adapter(
     requested_total_kg: f64,
     current_fuel_kg: f64,
     delivery: &FuelDeliverySelection,
+    manual_pmdg_unit_is_kg: Option<bool>,
 ) -> Result<Value, FuelFailure> {
     match route {
-        BBS_757_FUEL_ROUTE | INIBUILDS_FUEL_ROUTE | INIBUILDS_A380_FUEL_ROUTE
+        BBS_757_FUEL_ROUTE
+        | INIBUILDS_FUEL_ROUTE
+        | INIBUILDS_A380_FUEL_ROUTE
         | INIBUILDS_A220_FUEL_ROUTE => {
-            apply_total_target_fuel(
-                ops,
-                route,
-                requested_total_kg,
-                current_fuel_kg,
-                delivery,
-            )
-            .await
+            apply_total_target_fuel(ops, route, requested_total_kg, current_fuel_kg, delivery).await
         }
         FBW_A32NX_FUEL_ROUTE | FBW_A380X_FUEL_ROUTE => {
             apply_fbw_fuel(ops, route, requested_total_kg, current_fuel_kg, delivery).await
@@ -592,10 +593,17 @@ pub(crate) async fn apply_fuel_adapter(
         FENIX_FUEL_ROUTE => {
             apply_fenix_fuel(state, requested_total_kg, current_fuel_kg, delivery).await
         }
-        PMDG_737_FUEL_ROUTE | PMDG_777_FUEL_ROUTE => Err(unavailable_adapter(
-            route,
-            "The PMDG aircraft write their fuel through the FS Actions tool, which the port does not speak yet.",
-        )),
+        PMDG_737_FUEL_ROUTE | PMDG_777_FUEL_ROUTE => {
+            apply_pmdg_fuel(
+                ops,
+                route,
+                requested_total_kg,
+                current_fuel_kg,
+                delivery,
+                manual_pmdg_unit_is_kg,
+            )
+            .await
+        }
         TFDI_MD11_FUEL_ROUTE => {
             apply_tfdi_md11_fuel(ops, requested_total_kg, current_fuel_kg, delivery).await
         }
@@ -610,6 +618,270 @@ pub(crate) async fn apply_fuel_adapter(
     }
 }
 
+/// The manual unit of the fuel of the PMDG aircraft.
+///
+/// The original accepts seven names for the unit. A boolean asks for the
+/// kilograms when it is true and for the pounds when it is false, and a text
+/// is only understood when it names the kilograms or the pounds.
+pub(crate) fn manual_pmdg_cdu_fuel_unit_is_kg(payload: &Value) -> Option<bool> {
+    const NAMES: [&str; 7] = [
+        "PmdgManualFuelUnits",
+        "pmdgManualFuelUnits",
+        "PmdgFuelUnitsOverride",
+        "pmdgFuelUnitsOverride",
+        "PmdgFuelUnitOverride",
+        "ManualFuelUnits",
+        "manualFuelUnits",
+    ];
+    let mut raw: Option<String> = None;
+    for name in NAMES {
+        let Some(token) = payload.get(name) else {
+            continue;
+        };
+        if token.is_null() {
+            continue;
+        }
+        match token {
+            Value::Bool(flag) => {
+                raw = Some(if *flag {
+                    "KG".to_owned()
+                } else {
+                    "LBS".to_owned()
+                });
+                break;
+            }
+            Value::String(text) => {
+                if !text.trim().is_empty() {
+                    raw = Some(text.clone());
+                    break;
+                }
+            }
+            Value::Number(number) => {
+                raw = Some(number.to_string());
+                break;
+            }
+            _ => {}
+        }
+    }
+    match raw.map(|text| text.trim().to_uppercase()) {
+        Some(unit) => match unit.as_str() {
+            "KG" | "KGS" | "KILOGRAM" | "KILOGRAMS" => Some(true),
+            "LB" | "LBS" | "POUND" | "POUNDS" => Some(false),
+            _ => None,
+        },
+        None => None,
+    }
+}
+
+/// Writes the fuel of a PMDG aircraft through the CDU of the aircraft.
+///
+/// The original drives the right CDU of the PMDG 737 and the centre CDU of
+/// the PMDG 777. It writes the amount at once for an order without a
+/// duration and ramps it up in the background for an order with a duration.
+async fn apply_pmdg_fuel(
+    ops: &Arc<dyn AircraftOps>,
+    route: &str,
+    requested_total_kg: f64,
+    current_fuel_kg: f64,
+    delivery: &FuelDeliverySelection,
+    manual_unit_is_kg: Option<bool>,
+) -> Result<Value, FuelFailure> {
+    let is_777 = route == PMDG_777_ROUTE;
+    let display_name = if is_777 {
+        PMDG_777_DISPLAY_NAME
+    } else {
+        PMDG_737_DISPLAY_NAME
+    };
+    let cdu_display_name = if is_777 { "centre CDU" } else { "right CDU" };
+    let strategy_base = if is_777 {
+        "pmdg777CduFsActionsFuel"
+    } else {
+        "pmdg737CduFsActionsFuel"
+    };
+    let manual_unit_label = match manual_unit_is_kg {
+        Some(true) => "KG",
+        Some(false) => "LBS",
+        None => "auto",
+    };
+
+    // The original refreshes the state of the broadcast of the data of the
+    // aircraft before it writes the fuel.
+    let detected_unit = ops.read_pmdg_weight_unit(route).await.ok().flatten();
+    let unit = manual_unit_is_kg.or(detected_unit);
+    let sdk_data = pmdg_sdk_data(route, unit);
+
+    let progressive = delivery.duration_seconds > 0;
+    if progressive {
+        let start = current_fuel_kg.max(0.0);
+        let target = requested_total_kg.max(0.0);
+        let duration = delivery.duration_seconds;
+        // The original splits the order into six steps and ramps the fuel up
+        // over the duration of the order.
+        let steps = ((duration as f64 / 6.0).round() as i32).max(1);
+        let interval = std::time::Duration::from_secs_f64(duration as f64 / steps as f64);
+        let background_ops = Arc::clone(ops);
+        let route = route.to_owned();
+        tokio::spawn(async move {
+            let delta = target - start;
+            for step in 1..=steps {
+                let ratio = step as f64 / steps as f64;
+                let step_target = crate::fuel_core::round_away_from_zero(start + delta * ratio);
+                if pmdg_cdu::set_fuel_via_cdu(
+                    &background_ops,
+                    &route,
+                    step_target,
+                    manual_unit_is_kg,
+                )
+                .await
+                .is_err()
+                {
+                    return;
+                }
+                tokio::time::sleep(interval).await;
+            }
+            // The original writes the target of the order once more, after it
+            // waited for the last step.
+            let _ = pmdg_cdu::set_fuel_via_cdu(&background_ops, &route, target, manual_unit_is_kg)
+                .await;
+        });
+
+        return Ok(json!({
+            "success": true,
+            "aircraftTitle": ops.aircraft_title(),
+            "strategy": format!("{strategy_base}Progressive"),
+            "method": delivery.method,
+            "methodNumber": delivery.method_number,
+            "mode": "progressive",
+            "durationSeconds": delivery.duration_seconds,
+            "currentFuelKg": round_to_even(current_fuel_kg, 1),
+            "requestedTotalKg": round_to_even(requested_total_kg, 1),
+            "appliedTotalKg": round_to_even(requested_total_kg, 1),
+            "targetFuelKg": round_to_even(requested_total_kg, 1),
+            "estimatedUpliftKg": round_to_even((requested_total_kg - current_fuel_kg).max(0.0), 1),
+            "pmdgManualCduFuelUnit": manual_unit_label,
+            "pmdgSdkData": sdk_data,
+            "note": format!(
+                "Progressive {display_name} fuelling started. The first tick of every new setfuel request uses MENU > FS ACTIONS > FUEL; later ticks assume the {cdu_display_name} remains on the FUEL page unless a user mouse interaction is detected; the scratchpad is cleared before every command."
+            ),
+        }));
+    }
+
+    if let Err(detail) =
+        pmdg_cdu::set_fuel_via_cdu(ops, route, requested_total_kg, manual_unit_is_kg).await
+    {
+        return Err(failure_value(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            json!({
+                "success": false,
+                "aircraftTitle": ops.aircraft_title(),
+                "strategy": strategy_base,
+                "error": "pmdg_cdu_fuel_failed",
+                "detail": detail,
+                "pmdgSdkData": sdk_data,
+            }),
+        ));
+    }
+
+    Ok(json!({
+        "success": true,
+        "aircraftTitle": ops.aircraft_title(),
+        "strategy": strategy_base,
+        "method": delivery.method,
+        "methodNumber": delivery.method_number,
+        "mode": "instant",
+        "durationSeconds": 0,
+        "requestedDurationSeconds": delivery.duration_seconds,
+        "currentFuelKg": round_to_even(current_fuel_kg, 1),
+        "requestedTotalKg": round_to_even(requested_total_kg, 1),
+        "appliedTotalKg": round_to_even(requested_total_kg, 1),
+        "targetFuelKg": round_to_even(requested_total_kg, 1),
+        "estimatedUpliftKg": round_to_even((requested_total_kg - current_fuel_kg).max(0.0), 1),
+        "pmdgManualCduFuelUnit": manual_unit_label,
+        "pmdgSdkData": sdk_data,
+        "note": format!(
+            "Fuel command sent through the {display_name} {cdu_display_name} FUEL page. Instant PMDG mode now uses the same command-only confirmation style as progressive fueling, so it does not wait for the slower generic MSFS tank readback before returning."
+        ),
+    }))
+}
+
+/// The state of the broadcast of the data of the PMDG aircraft.
+///
+/// The original publishes the state of the broadcast of both aircraft in the
+/// answer of the order of the fuel. The port reports the unit that it read
+/// and leaves the rest of the diagnosis empty, because it does not read the
+/// file of the options of the aircraft.
+fn pmdg_sdk_data(route: &str, unit: Option<bool>) -> Value {
+    let detected = unit.is_some();
+    json!([
+        pmdg_sdk_status(
+            PMDG_737_ROUTE,
+            PMDG_737_DISPLAY_NAME,
+            PMDG_737_OPTIONS_FILE,
+            if route == PMDG_737_ROUTE { unit } else { None },
+            detected && route == PMDG_737_ROUTE,
+        ),
+        pmdg_sdk_status(
+            PMDG_777_ROUTE,
+            PMDG_777_DISPLAY_NAME,
+            PMDG_777_OPTIONS_FILE,
+            if route == PMDG_777_ROUTE { unit } else { None },
+            detected && route == PMDG_777_ROUTE,
+        ),
+    ])
+}
+
+/// The state of the broadcast of the data of one PMDG aircraft.
+fn pmdg_sdk_status(
+    route: &str,
+    display_name: &str,
+    options_file: &str,
+    unit: Option<bool>,
+    checked: bool,
+) -> Value {
+    let unit_label = match unit {
+        Some(true) => "KG",
+        Some(false) => "LBS",
+        None => "unknown",
+    };
+    json!({
+        "Aircraft": route,
+        "DisplayName": display_name,
+        "PackageName": "",
+        "OptionsFile": options_file,
+        "OptionsPath": "",
+        "OptionsPathFound": false,
+        "OptionsPathSource": "",
+        "OptionsFolder": "",
+        "OptionsFileRead": false,
+        "EnableDataBroadcastFound": false,
+        "EnableDataBroadcastEnabled": false,
+        "EnableDataBroadcastValue": "",
+        "EnableCduBroadcast0Enabled": false,
+        "EnableCduBroadcast1Enabled": false,
+        "OptionsDiagnostics": "",
+        "CandidateOptionsPaths": Vec::<String>::new(),
+        "Checked": checked,
+        "SubscriptionAttempted": checked,
+        "Subscribed": checked,
+        "BroadcastAvailable": unit.is_some(),
+        "BroadcastMissing": checked && unit.is_none(),
+        "WeightInKg": unit,
+        "AircraftModel": Value::Null,
+        "AircraftVariant": "",
+        "Unit": unit_label,
+        "WarningCode": "",
+        "Warning": if checked && unit.is_none() {
+            format!(
+                "The SDK data broadcast of the {display_name} did not report the unit of its weight. Check that [SDK] EnableDataBroadcast=1 is set in {options_file}."
+            )
+        } else {
+            String::new()
+        },
+        "LastCheckedUtc": "",
+        "LastUpdatedUtc": "",
+    })
+}
+
 /// The title of the loaded aircraft.
 ///
 /// The original names the aircraft that it fuels in the answer of the order.
@@ -618,19 +890,6 @@ fn aircraft_title(state: &AppState) -> String {
         .aircraft_ops()
         .map(|ops| ops.aircraft_title())
         .unwrap_or_default()
-}
-
-/// The answer of the connector when the adapter of the fuel is not there.
-fn unavailable_adapter(route: &str, detail: &str) -> FuelFailure {
-    failure_value(
-        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-        json!({
-            "success": false,
-            "error": "fuel_adapter_unavailable",
-            "route": route,
-            "detail": detail,
-        }),
-    )
 }
 
 /// Writes the total fuel target of the aircraft.
@@ -1459,8 +1718,9 @@ mod tests {
     use super::{
         build_fbw_fuel_plan, build_tfdi_md11_fuel_plan, clamp_fbw_fuel_kg, comm_bus_payload,
         comm_bus_payload_shape, csharp_double_to_u32, fill_fbw_pair_gallons, kg_to_us_gallons,
-        rounded_fuel_kg, total_target_adapter, us_gallons_to_kg, BBS_757_FUEL_ROUTE,
-        INIBUILDS_A220_FUEL_ROUTE, INIBUILDS_A380_FUEL_ROUTE, INIBUILDS_FUEL_ROUTE,
+        manual_pmdg_cdu_fuel_unit_is_kg, rounded_fuel_kg, total_target_adapter, us_gallons_to_kg,
+        BBS_757_FUEL_ROUTE, INIBUILDS_A220_FUEL_ROUTE, INIBUILDS_A380_FUEL_ROUTE,
+        INIBUILDS_FUEL_ROUTE,
     };
     use crate::aircraft_ops::FuelTankStatus;
     use crate::sim_state::round_to_even;
@@ -1502,6 +1762,37 @@ mod tests {
         assert_eq!(us_gallons_to_kg(1.0), 3.028_328);
         assert_eq!(kg_to_us_gallons(0.0), 0.0);
         assert_eq!(kg_to_us_gallons(-5.0), 0.0);
+    }
+
+    #[test]
+    fn reads_the_manual_unit_of_the_fuel_of_the_pmdg_aircraft() {
+        // The original accepts seven names for the unit.
+        assert_eq!(
+            manual_pmdg_cdu_fuel_unit_is_kg(&json!({ "PmdgManualFuelUnits": "KG" })),
+            Some(true)
+        );
+        assert_eq!(
+            manual_pmdg_cdu_fuel_unit_is_kg(&json!({ "pmdgManualFuelUnits": "pounds" })),
+            Some(false)
+        );
+        assert_eq!(
+            manual_pmdg_cdu_fuel_unit_is_kg(&json!({ "ManualFuelUnits": true })),
+            Some(true)
+        );
+        assert_eq!(
+            manual_pmdg_cdu_fuel_unit_is_kg(&json!({ "manualFuelUnits": false })),
+            Some(false)
+        );
+        // The original ignores a unit that it does not know.
+        assert_eq!(
+            manual_pmdg_cdu_fuel_unit_is_kg(&json!({ "PmdgFuelUnitOverride": "stone" })),
+            None
+        );
+        assert_eq!(
+            manual_pmdg_cdu_fuel_unit_is_kg(&json!({ "PmdgManualFuelUnits": "  " })),
+            None
+        );
+        assert_eq!(manual_pmdg_cdu_fuel_unit_is_kg(&json!({})), None);
     }
 
     #[test]

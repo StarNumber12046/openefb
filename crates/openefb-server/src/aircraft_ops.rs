@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 
 use openefb_simconnect::transport::CommBusBroadcast;
 
+use crate::pmdg_cdu::PmdgCduScreen;
 use crate::sim_state::SimStateStore;
 
 pub use crate::aircraft_profiles::DoorControl;
@@ -147,6 +148,38 @@ pub enum AircraftCommand {
         /// The answer of the simulator thread.
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// Reads the screen of the CDU of the PMDG aircraft.
+    ///
+    /// The original reads the screen of the CDU of the PMDG 737 over the
+    /// client data of the simulator.
+    ReadPmdgCduScreen {
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<PmdgCduScreen, String>>,
+    },
+    /// Presses a key of the CDU of the PMDG aircraft.
+    ///
+    /// The original sends the key twice, once to press it and once to release
+    /// it, and it adds the key to the group of the events of the aircraft.
+    PressPmdgCduKey {
+        /// The route of the aircraft.
+        route: String,
+        /// The number of the event of the simulator.
+        event_number: u32,
+        /// The delay after the release of the key.
+        delay_ms: u64,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Reads the unit of the weight of the PMDG aircraft.
+    ///
+    /// The original reads the unit of the weight of the aircraft out of the
+    /// data of its electronic flight bag.
+    ReadPmdgWeightUnit {
+        /// The route of the aircraft.
+        route: String,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<Option<bool>, String>>,
+    },
 }
 
 /// The sender of the commands of the aircraft.
@@ -215,6 +248,12 @@ pub trait AircraftOps: Send + Sync {
 
     /// Whether the simulator is connected.
     fn connected(&self) -> bool;
+
+    /// Whether the aircraft stands still.
+    ///
+    /// The original only drives the CDU of the PMDG aircraft while the
+    /// aircraft stands on the ground and moves slower than two knots.
+    fn stationary(&self) -> bool;
 
     /// The fuel tanks of the aircraft.
     fn fuel_tanks(&self) -> Vec<FuelTankStatus>;
@@ -309,6 +348,34 @@ pub trait AircraftOps: Send + Sync {
 
     /// Switches the ground power unit through the flight bag of the iFly.
     fn set_ifly_gpu<'a>(&'a self, connected: bool) -> AircraftFuture<'a, Result<(), String>>;
+
+    /// Reads the screen of the CDU of the PMDG aircraft.
+    ///
+    /// The original reads the screen of the CDU of the PMDG 737 over the
+    /// client data of the simulator and refuses to send a key to an aircraft
+    /// that does not report its screen.
+    fn read_pmdg_cdu_screen<'a>(&'a self) -> AircraftFuture<'a, Result<PmdgCduScreen, String>>;
+
+    /// Presses a key of the CDU of the PMDG aircraft.
+    ///
+    /// The original sends the key twice, once to press it and once to release
+    /// it, and it adds the key to the group of the events of the aircraft.
+    fn press_pmdg_cdu_key<'a>(
+        &'a self,
+        route: &'a str,
+        event_number: u32,
+        delay_ms: u64,
+    ) -> AircraftFuture<'a, Result<(), String>>;
+
+    /// Reads the unit of the weight of the PMDG aircraft.
+    ///
+    /// The original reads the unit of the weight of the aircraft out of the
+    /// data of its electronic flight bag. It answers `None` when the
+    /// aircraft does not report the unit.
+    fn read_pmdg_weight_unit<'a>(
+        &'a self,
+        route: &'a str,
+    ) -> AircraftFuture<'a, Result<Option<bool>, String>>;
 }
 
 /// The operations that read the state of the simulator and write to it.
@@ -346,6 +413,18 @@ impl AircraftOps for SimulatorAircraftOps {
 
     fn connected(&self) -> bool {
         self.state.snapshot().connected
+    }
+
+    fn stationary(&self) -> bool {
+        // The original only drives the CDU of the PMDG aircraft while the
+        // simulator runs, the aircraft stands on the ground and it moves
+        // slower than two knots.
+        let snapshot = self.state.snapshot();
+        snapshot.connected
+            && snapshot.running
+            && snapshot.location.on_ground
+            && snapshot.location.ground_speed.is_finite()
+            && snapshot.location.ground_speed.abs() < 2.0
     }
 
     fn fuel_tanks(&self) -> Vec<FuelTankStatus> {
@@ -582,6 +661,58 @@ impl AircraftOps for SimulatorAircraftOps {
                 .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
             let (reply, wait) = oneshot::channel();
             commands.send(AircraftCommand::SetIflyGpu { connected, reply })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn read_pmdg_cdu_screen<'a>(&'a self) -> AircraftFuture<'a, Result<PmdgCduScreen, String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::ReadPmdgCduScreen { reply })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn press_pmdg_cdu_key<'a>(
+        &'a self,
+        route: &'a str,
+        event_number: u32,
+        delay_ms: u64,
+    ) -> AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::PressPmdgCduKey {
+                route: route.to_owned(),
+                event_number,
+                delay_ms,
+                reply,
+            })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn read_pmdg_weight_unit<'a>(
+        &'a self,
+        route: &'a str,
+    ) -> AircraftFuture<'a, Result<Option<bool>, String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::ReadPmdgWeightUnit {
+                route: route.to_owned(),
+                reply,
+            })?;
             wait.await
                 .map_err(|_| "The simulator connection is closed.".to_owned())?
         })

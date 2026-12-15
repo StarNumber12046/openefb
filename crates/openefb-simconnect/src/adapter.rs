@@ -14,8 +14,8 @@ use crate::definition::{aircraft_status, DefinitionSet, ENGINE_COUNT};
 use crate::lifecycle::{Lifecycle, RecoveryReason};
 use crate::telemetry::{decode_aircraft_status, map_sample, AircraftStatusSample, Telemetry};
 use crate::transport::{
-    CommBusBroadcast, ObjectRequest, ObjectType, Period, SimConnectTransport, SimEvent,
-    TransportError, CONNECTOR_NAME,
+    ClientDataRequest, CommBusBroadcast, ObjectRequest, ObjectType, Period, SimConnectTransport,
+    SimEvent, TransportError, CONNECTOR_NAME,
 };
 
 /// The id of the data definition of the aircraft status.
@@ -96,6 +96,12 @@ pub struct Adapter<T: SimConnectTransport> {
     next_profile_event: u32,
     /// The number of the reads of a local variable.
     next_local_variable_read: u32,
+    /// The areas of client data that the port mapped.
+    client_data_areas: HashMap<String, u32>,
+    /// The definitions of the client data that the port installed.
+    client_data_definitions: HashMap<u32, (u32, u32)>,
+    /// The events that the port added to a group of notification.
+    notification_groups: HashMap<u32, u32>,
 }
 
 impl<T: SimConnectTransport> Adapter<T> {
@@ -124,6 +130,9 @@ impl<T: SimConnectTransport> Adapter<T> {
             profile_events: HashMap::new(),
             next_profile_event: FIRST_PROFILE_EVENT,
             next_local_variable_read: 0,
+            client_data_areas: HashMap::new(),
+            client_data_definitions: HashMap::new(),
+            notification_groups: HashMap::new(),
         }
     }
 
@@ -560,6 +569,117 @@ impl<T: SimConnectTransport> Adapter<T> {
         self.transport
             .call_comm_bus_event(event_name, broadcast, data)
     }
+
+    /// Maps an area of client data of the simulator.
+    ///
+    /// The original maps the screen of the CDU of the PMDG aircraft and the
+    /// data of its electronic flight bag before it asks for them.
+    pub fn map_client_data_name_to_id(
+        &mut self,
+        name: &str,
+        client_data_id: u32,
+    ) -> Result<(), TransportError> {
+        if self.client_data_areas.contains_key(name) {
+            return Ok(());
+        }
+        self.transport
+            .map_client_data_name_to_id(name, client_data_id)?;
+        self.client_data_areas
+            .insert(name.to_owned(), client_data_id);
+        Ok(())
+    }
+
+    /// Installs the definition of an area of client data.
+    ///
+    /// The original holds the whole screen of the CDU of the PMDG aircraft in
+    /// one datum, so the definition only carries the offset and the size of
+    /// that datum.
+    pub fn add_to_client_data_definition(
+        &mut self,
+        definition_id: u32,
+        offset: u32,
+        size_or_type: u32,
+    ) -> Result<(), TransportError> {
+        if self.client_data_definitions.contains_key(&definition_id) {
+            return Ok(());
+        }
+        self.transport
+            .add_to_client_data_definition(definition_id, offset, size_or_type)?;
+        self.client_data_definitions
+            .insert(definition_id, (offset, size_or_type));
+        Ok(())
+    }
+
+    /// Removes a definition of the client data from the session.
+    pub fn clear_client_data_definition(
+        &mut self,
+        definition_id: u32,
+    ) -> Result<(), TransportError> {
+        self.client_data_definitions.remove(&definition_id);
+        self.transport.clear_client_data_definition(definition_id)
+    }
+
+    /// Asks for the data of an area of client data.
+    pub fn request_client_data(
+        &mut self,
+        request: ClientDataRequest,
+    ) -> Result<(), TransportError> {
+        self.transport.request_client_data(request)
+    }
+
+    /// Adds an event of the connector to a group of notification.
+    ///
+    /// The original adds the keys of the CDU of the PMDG aircraft to the group
+    /// of the events of the aircraft, so that the simulator reports them.
+    pub fn add_client_event_to_notification_group(
+        &mut self,
+        group_id: u32,
+        event_id: u32,
+        maskable: bool,
+    ) -> Result<(), TransportError> {
+        if self.notification_groups.get(&event_id) == Some(&group_id) {
+            return Ok(());
+        }
+        self.transport
+            .add_client_event_to_notification_group(group_id, event_id, maskable)?;
+        self.notification_groups.insert(event_id, group_id);
+        Ok(())
+    }
+
+    /// Reads the data of an area of client data.
+    ///
+    /// The original asks the simulator for the screen of the CDU of the PMDG
+    /// aircraft and waits two seconds for the answer.
+    pub fn read_client_data(
+        &mut self,
+        request: ClientDataRequest,
+        definition_id: u32,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, TransportError> {
+        self.transport.request_client_data(request)?;
+
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            let events = self.poll()?;
+            for event in &events {
+                if let SimEvent::ClientData {
+                    request_id,
+                    define_id,
+                    data,
+                } = event
+                {
+                    if *request_id != request.request_id || *define_id != definition_id {
+                        continue;
+                    }
+                    return Ok(data.clone());
+                }
+            }
+            std::thread::sleep(CLIENT_DATA_READ_INTERVAL);
+        }
+        Err(TransportError::Timeout {
+            operation: "SimConnect_RequestClientData",
+        })
+    }
 }
 
 /// The first event that the port maps for an aircraft profile.
@@ -602,6 +722,15 @@ pub const LOCAL_VARIABLE_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// The delay between two attempts to read the answer of the simulator.
 pub const LOCAL_VARIABLE_READ_INTERVAL: Duration = Duration::from_millis(20);
 
+/// The timeout of a read of the data of an area of client data.
+///
+/// The original waits two seconds for the screen of the CDU of the PMDG
+/// aircraft.
+pub const CLIENT_DATA_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The delay between two attempts to read the data of an area of client data.
+pub const CLIENT_DATA_READ_INTERVAL: Duration = Duration::from_millis(25);
+
 /// The delay before the next poll of a connected session.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -623,7 +752,8 @@ mod tests {
     };
     use crate::definition::{aircraft_status, DataType};
     use crate::transport::{
-        CommBusBroadcast, ObjectRequest, ObjectType, SimConnectTransport, SimEvent, TransportError,
+        ClientDataPeriod, ClientDataRequest, ClientDataRequestFlag, CommBusBroadcast,
+        ObjectRequest, ObjectType, SimConnectTransport, SimEvent, TransportError,
     };
     use std::cell::RefCell;
 
@@ -635,6 +765,11 @@ mod tests {
         requests: RefCell<Vec<(u32, u32)>>,
         events: RefCell<Vec<Vec<SimEvent>>>,
         comm_bus: RefCell<Vec<(String, CommBusBroadcast, Vec<u8>)>>,
+        client_data: RefCell<Vec<(String, u32)>>,
+        client_data_definitions: RefCell<Vec<(u32, u32, u32)>>,
+        cleared_client_data: RefCell<Vec<u32>>,
+        client_data_requests: RefCell<Vec<ClientDataRequest>>,
+        notification_groups: RefCell<Vec<(u32, u32, bool)>>,
         fail_open: bool,
     }
 
@@ -733,6 +868,57 @@ mod tests {
             self.comm_bus
                 .borrow_mut()
                 .push((event_name.to_owned(), broadcast, data.to_vec()));
+            Ok(())
+        }
+
+        fn map_client_data_name_to_id(
+            &mut self,
+            name: &str,
+            client_data_id: u32,
+        ) -> Result<(), TransportError> {
+            self.client_data
+                .borrow_mut()
+                .push((name.to_owned(), client_data_id));
+            Ok(())
+        }
+
+        fn add_to_client_data_definition(
+            &mut self,
+            definition_id: u32,
+            offset: u32,
+            size_or_type: u32,
+        ) -> Result<(), TransportError> {
+            self.client_data_definitions
+                .borrow_mut()
+                .push((definition_id, offset, size_or_type));
+            Ok(())
+        }
+
+        fn clear_client_data_definition(
+            &mut self,
+            definition_id: u32,
+        ) -> Result<(), TransportError> {
+            self.cleared_client_data.borrow_mut().push(definition_id);
+            Ok(())
+        }
+
+        fn request_client_data(
+            &mut self,
+            request: ClientDataRequest,
+        ) -> Result<(), TransportError> {
+            self.client_data_requests.borrow_mut().push(request);
+            Ok(())
+        }
+
+        fn add_client_event_to_notification_group(
+            &mut self,
+            group_id: u32,
+            event_id: u32,
+            maskable: bool,
+        ) -> Result<(), TransportError> {
+            self.notification_groups
+                .borrow_mut()
+                .push((group_id, event_id, maskable));
             Ok(())
         }
     }
@@ -847,6 +1033,45 @@ mod tests {
         assert!(definitions.contains(&(LOCAL_VARIABLE_READ, "L:MD11_EFB_PAYLOAD_FUEL".to_owned())));
         let requests = adapter.transport_requests();
         assert!(requests.contains(&(LOCAL_VARIABLE_READ_REQUEST + 1, LOCAL_VARIABLE_READ)));
+    }
+
+    #[test]
+    fn reads_the_data_of_an_area_of_client_data() {
+        let transport = FakeTransport {
+            events: RefCell::new(vec![vec![SimEvent::ClientData {
+                request_id: 42,
+                define_id: 1313289017,
+                data: vec![1, 2, 3],
+            }]]),
+            ..FakeTransport::default()
+        };
+        let mut adapter = Adapter::new(transport);
+        adapter.connect().expect("a session");
+
+        adapter
+            .map_client_data_name_to_id("PMDG_NG3_CDU_1", 1313289014)
+            .expect("the area of the client data");
+        adapter
+            .add_to_client_data_definition(1313289017, 0, 1009)
+            .expect("the definition of the client data");
+
+        let data = adapter
+            .read_client_data(
+                ClientDataRequest {
+                    request_id: 42,
+                    client_data_id: 1313289014,
+                    definition_id: 1313289017,
+                    period: ClientDataPeriod::Once,
+                    flags: ClientDataRequestFlag::Default,
+                    origin: 0,
+                    interval: 0,
+                    limit: 0,
+                },
+                1313289017,
+                std::time::Duration::from_secs(1),
+            )
+            .expect("the data of the client data");
+        assert_eq!(data, vec![1, 2, 3]);
     }
 
     #[test]

@@ -6,16 +6,26 @@
 //! same loop in a background thread and publishes the telemetry into the
 //! store that the server serves.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
 use openefb_simconnect::lifecycle::{Lifecycle, RecoveryReason};
-use openefb_simconnect::transport::{SimConnectTransport, TransportError};
+use openefb_simconnect::transport::{
+    ClientDataPeriod, ClientDataRequest, ClientDataRequestFlag, SimConnectTransport, TransportError,
+};
 use openefb_simconnect::{Adapter, Telemetry};
 
 use crate::aircraft_ops::{AircraftCommand, AircraftCommandSender};
+use crate::pmdg_cdu::{
+    decode_ng3_weight_unit, decode_screen, decode_x777_weight_unit, CDU_KEY_PRESS, CDU_KEY_RELEASE,
+    CDU_SCREEN_SIZE, KEY_RELEASE_DELAY_MS, NG3_DATA_ID, NG3_DATA_NAME, NG3_WEIGHT_DEFINITION,
+    NG3_WEIGHT_UNIT_OFFSET, NG3_WEIGHT_UNIT_REQUEST, NG3_WEIGHT_UNIT_SIZE, PMDG_777_EVENT_GROUP,
+    PMDG_777_ROUTE, SCREEN_AREA_ID, SCREEN_AREA_NAME, SCREEN_DEFINITION_ID, SCREEN_READ_TIMEOUT,
+    WEIGHT_UNIT_TIMEOUT_MS, X777_DATA_ID, X777_DATA_NAME, X777_WEIGHT_DEFINITION,
+    X777_WEIGHT_UNIT_OFFSET, X777_WEIGHT_UNIT_REQUEST, X777_WEIGHT_UNIT_SIZE,
+};
 use crate::sim_state::{Location, PayloadStation, SimState};
 
 /// The delay of the connection loop while no simulator is running.
@@ -336,6 +346,168 @@ fn apply_command<T: SimConnectTransport>(adapter: &mut Adapter<T>, command: Airc
                 requested_state(connected)
             )));
         }
+        AircraftCommand::ReadPmdgCduScreen { reply } => {
+            // The original reads the screen of the CDU of the PMDG 737 over
+            // the client data of the simulator and waits two seconds for it.
+            let result = read_pmdg_cdu_screen(adapter);
+            let _ = reply.send(result);
+        }
+        AircraftCommand::PressPmdgCduKey {
+            route,
+            event_number,
+            delay_ms,
+            reply,
+        } => {
+            let result = press_pmdg_cdu_key(adapter, &route, event_number, delay_ms);
+            let _ = reply.send(result);
+        }
+        AircraftCommand::ReadPmdgWeightUnit { route, reply } => {
+            let result = read_pmdg_weight_unit(adapter, &route);
+            let _ = reply.send(result);
+        }
+    }
+}
+
+/// The counter of the requests of the screen of the CDU.
+///
+/// The original asks the simulator for the screen with a running number, so
+/// that every answer belongs to one request.
+static PMDG_CDU_REQUEST_ID: AtomicU32 = AtomicU32::new(1);
+
+/// Reads the screen of the CDU of the PMDG aircraft.
+///
+/// The original maps the area of client data of the screen, installs the
+/// definition of the screen and asks the simulator for it.
+fn read_pmdg_cdu_screen<T: SimConnectTransport>(
+    adapter: &mut Adapter<T>,
+) -> Result<crate::pmdg_cdu::PmdgCduScreen, String> {
+    adapter
+        .map_client_data_name_to_id(SCREEN_AREA_NAME, SCREEN_AREA_ID)
+        .map_err(|error| error.to_string())?;
+    adapter
+        .add_to_client_data_definition(SCREEN_DEFINITION_ID, 0, CDU_SCREEN_SIZE)
+        .map_err(|error| error.to_string())?;
+    let request = ClientDataRequest {
+        request_id: PMDG_CDU_REQUEST_ID.fetch_add(1, Ordering::Relaxed),
+        client_data_id: SCREEN_AREA_ID,
+        definition_id: SCREEN_DEFINITION_ID,
+        period: ClientDataPeriod::Once,
+        flags: ClientDataRequestFlag::Default,
+        origin: 0,
+        interval: 0,
+        limit: 0,
+    };
+    let data = adapter
+        .read_client_data(request, SCREEN_DEFINITION_ID, SCREEN_READ_TIMEOUT)
+        .map_err(|error| match error {
+            TransportError::Timeout { .. } => "PMDG FO CDU screen readback timed out.".to_owned(),
+            other => other.to_string(),
+        })?;
+    decode_screen(&data)
+}
+
+/// Presses a key of the CDU of the PMDG aircraft.
+///
+/// The original maps the key of the CDU to the event of the simulator, adds
+/// it to the group of the events of the aircraft and sends it twice: once to
+/// press it and once to release it.
+fn press_pmdg_cdu_key<T: SimConnectTransport>(
+    adapter: &mut Adapter<T>,
+    route: &str,
+    event_number: u32,
+    delay_ms: u64,
+) -> Result<(), String> {
+    let client_event = adapter
+        .map_profile_event(event_number)
+        .map_err(|error| error.to_string())?;
+    let notification_group = if route == PMDG_777_ROUTE {
+        PMDG_777_EVENT_GROUP
+    } else {
+        PMDG_NG3_EVENT_GROUP
+    };
+    adapter
+        .add_client_event_to_notification_group(notification_group, client_event, false)
+        .map_err(|error| error.to_string())?;
+    adapter
+        .transmit_client_event(
+            openefb_simconnect::adapter::OBJECT_ID_USER,
+            client_event,
+            CDU_KEY_PRESS,
+            PMDG_NG3_EVENT_GROUP,
+            EVENT_FLAG_GROUPID_IS_PRIORITY,
+        )
+        .map_err(|error| error.to_string())?;
+    std::thread::sleep(Duration::from_millis(KEY_RELEASE_DELAY_MS));
+    adapter
+        .transmit_client_event(
+            openefb_simconnect::adapter::OBJECT_ID_USER,
+            client_event,
+            CDU_KEY_RELEASE,
+            PMDG_NG3_EVENT_GROUP,
+            EVENT_FLAG_GROUPID_IS_PRIORITY,
+        )
+        .map_err(|error| error.to_string())?;
+    std::thread::sleep(Duration::from_millis(delay_ms));
+    Ok(())
+}
+
+/// Reads the unit of the weight of the PMDG aircraft.
+///
+/// The original asks the simulator for the data of the electronic flight bag
+/// of the aircraft and waits a second and a half for the answer. It answers
+/// nothing when the aircraft does not report the unit.
+fn read_pmdg_weight_unit<T: SimConnectTransport>(
+    adapter: &mut Adapter<T>,
+    route: &str,
+) -> Result<Option<bool>, String> {
+    let is_777 = route == PMDG_777_ROUTE;
+    let (area_name, area_id, definition_id, offset, size, request_id) = if is_777 {
+        (
+            X777_DATA_NAME,
+            X777_DATA_ID,
+            X777_WEIGHT_DEFINITION,
+            X777_WEIGHT_UNIT_OFFSET,
+            X777_WEIGHT_UNIT_SIZE,
+            X777_WEIGHT_UNIT_REQUEST,
+        )
+    } else {
+        (
+            NG3_DATA_NAME,
+            NG3_DATA_ID,
+            NG3_WEIGHT_DEFINITION,
+            NG3_WEIGHT_UNIT_OFFSET,
+            NG3_WEIGHT_UNIT_SIZE,
+            NG3_WEIGHT_UNIT_REQUEST,
+        )
+    };
+    adapter
+        .map_client_data_name_to_id(area_name, area_id)
+        .map_err(|error| error.to_string())?;
+    adapter
+        .add_to_client_data_definition(definition_id, offset, size)
+        .map_err(|error| error.to_string())?;
+    let request = ClientDataRequest {
+        request_id,
+        client_data_id: area_id,
+        definition_id,
+        period: ClientDataPeriod::Once,
+        flags: ClientDataRequestFlag::Default,
+        origin: 0,
+        interval: 0,
+        limit: 0,
+    };
+    match adapter.read_client_data(
+        request,
+        definition_id,
+        Duration::from_millis(WEIGHT_UNIT_TIMEOUT_MS),
+    ) {
+        Ok(data) => Ok(if is_777 {
+            decode_x777_weight_unit(&data)
+        } else {
+            decode_ng3_weight_unit(&data)
+        }),
+        Err(TransportError::Timeout { .. }) => Ok(None),
+        Err(error) => Err(error.to_string()),
     }
 }
 

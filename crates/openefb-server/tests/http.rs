@@ -2627,6 +2627,9 @@ struct FakeAircraft {
             Vec<u8>,
         )>,
     >,
+    pmdg_cdu: std::sync::Mutex<FakeCduState>,
+    pmdg_keys: std::sync::Mutex<Vec<(String, u32)>>,
+    pmdg_weight_unit: std::sync::Mutex<Option<bool>>,
 }
 
 impl FakeAircraft {
@@ -2665,6 +2668,9 @@ impl FakeAircraft {
             written_gpu: std::sync::Mutex::new(Vec::new()),
             written_events: std::sync::Mutex::new(Vec::new()),
             written_comm_bus: std::sync::Mutex::new(Vec::new()),
+            pmdg_cdu: std::sync::Mutex::new(FakeCduState::new()),
+            pmdg_keys: std::sync::Mutex::new(Vec::new()),
+            pmdg_weight_unit: std::sync::Mutex::new(Some(true)),
         }
     }
 
@@ -2713,6 +2719,178 @@ impl FakeAircraft {
         }
         self
     }
+
+    /// Gives the fake aircraft the unit of the weight of a PMDG aircraft.
+    ///
+    /// The original reads the unit of the weight of the aircraft out of the
+    /// data of its electronic flight bag. The fake aircraft answers with the
+    /// unit of the test, or with nothing when the aircraft does not report
+    /// its data.
+    fn with_pmdg_weight_unit(self, unit: Option<bool>) -> Self {
+        let mut current = self
+            .pmdg_weight_unit
+            .lock()
+            .expect("lock the data of the aircraft");
+        *current = unit;
+        drop(current);
+        self
+    }
+
+    /// The keys of the CDU that the routes pressed.
+    fn cdu_keys(&self) -> Vec<(String, u32)> {
+        self.pmdg_keys
+            .lock()
+            .map(|keys| keys.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// A key of the CDU of the fake aircraft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FakeCduAction {
+    /// The key that opens the menu.
+    Menu,
+    /// The first key of the left column.
+    L1,
+    /// The fifth key of the right column.
+    R5,
+    /// The sixth key of the right column.
+    R6,
+    /// A digit of the keyboard.
+    Digit(u8),
+    /// The key of the point.
+    Dot,
+    /// The key that clears the scratchpad.
+    Clear,
+}
+
+/// The state of the CDU of the fake aircraft.
+///
+/// The original reads the screen of the CDU of the PMDG aircraft and drives
+/// it with the keys of the aircraft. The fake aircraft walks the same pages
+/// as the real one: the menu holds the label of the FS Actions page, the
+/// FS Actions page holds the label of the page of the fuel and the page of
+/// the fuel holds the label of the total of the fuel.
+#[derive(Debug, Clone)]
+struct FakeCduState {
+    /// The title of the page.
+    title: String,
+    /// The rows of the keys of the CDU.
+    rows: Vec<(String, String)>,
+    /// The scratchpad of the CDU.
+    scratchpad: String,
+}
+
+impl FakeCduState {
+    /// Builds the state of a CDU that shows its menu.
+    fn new() -> Self {
+        Self {
+            title: "MENU".to_owned(),
+            rows: (0..6).map(|_| (String::new(), String::new())).collect(),
+            scratchpad: String::new(),
+        }
+    }
+
+    /// Reads the screen of the CDU.
+    fn screen(&self) -> openefb_server::PmdgCduScreen {
+        let mut lines = vec![String::new(); 14];
+        lines[0] = self.title.clone();
+        for (index, (left, right)) in self.rows.iter().enumerate() {
+            let (left_upper, left_lower) = split_label(left);
+            let (right_upper, right_lower) = split_label(right);
+            lines[index * 2 + 1] = format!("{left_upper}{right_upper}");
+            lines[index * 2 + 2] = format!("{left_lower}{right_lower}");
+        }
+        lines[13] = self.scratchpad.clone();
+        openefb_server::PmdgCduScreen {
+            powered: true,
+            lines,
+        }
+    }
+
+    /// Presses one key of the CDU.
+    fn press(&mut self, action: FakeCduAction) {
+        match action {
+            FakeCduAction::Menu => {
+                self.title = "MENU".to_owned();
+                self.rows = (0..6).map(|_| (String::new(), String::new())).collect();
+                self.rows[4].1 = "FS ACTIONS".to_owned();
+                self.scratchpad.clear();
+            }
+            FakeCduAction::R5 => {
+                self.title = "FS ACTIONS".to_owned();
+                self.rows = (0..6).map(|_| (String::new(), String::new())).collect();
+                self.rows[0].0 = "FUEL".to_owned();
+                self.scratchpad.clear();
+            }
+            FakeCduAction::R6 => {
+                self.title = "FUEL".to_owned();
+                self.rows = (0..6).map(|_| (String::new(), String::new())).collect();
+                self.rows[0].0 = "TOTAL".to_owned();
+                self.scratchpad.clear();
+            }
+            FakeCduAction::L1 => {
+                if self.title == "FS ACTIONS" {
+                    self.title = "FUEL".to_owned();
+                    self.rows = (0..6).map(|_| (String::new(), String::new())).collect();
+                    self.rows[0].0 = "TOTAL".to_owned();
+                } else {
+                    // The original hands the scratchpad to the page of the
+                    // fuel and clears it.
+                    self.scratchpad.clear();
+                }
+            }
+            FakeCduAction::Digit(digit) => {
+                self.scratchpad.push(char::from(b'0' + digit));
+            }
+            FakeCduAction::Dot => self.scratchpad.push('.'),
+            FakeCduAction::Clear => self.scratchpad.clear(),
+        }
+    }
+}
+
+/// Splits a label of the CDU into its upper and its lower half.
+///
+/// The original reads the label of the left column of a key out of the first
+/// twelve glyphs of the line and the label of the right column out of the
+/// last twelve glyphs of the line.
+fn split_label(label: &str) -> (String, String) {
+    let characters: Vec<char> = label.chars().collect();
+    let upper: String = characters.iter().take(12).collect();
+    let lower: String = characters.iter().skip(12).take(12).collect();
+    (pad_glyphs(&upper), pad_glyphs(&lower))
+}
+
+/// Fills a part of a line of the CDU with spaces.
+fn pad_glyphs(text: &str) -> String {
+    let mut padded: String = text.chars().take(12).collect();
+    while padded.chars().count() < 12 {
+        padded.push(' ');
+    }
+    padded
+}
+
+/// The action of a key of the CDU of the PMDG aircraft.
+///
+/// The original sends the keys of the CDU as the events of the simulator.
+fn fake_cdu_action(event: u32) -> Option<FakeCduAction> {
+    Some(match event {
+        // The menu of the right CDU of the PMDG 737, its second physical
+        // position and the menu of the centre CDU of the PMDG 777.
+        70_255 | 70_261 | 70_307 => FakeCduAction::Menu,
+        70_238 | 70_285 => FakeCduAction::L1,
+        70_248 => FakeCduAction::R5,
+        70_296 => FakeCduAction::R6,
+        // The digits of the right CDU of the PMDG 737.
+        70_265..=70_273 => FakeCduAction::Digit((event - 70_265 + 1) as u8),
+        70_275 => FakeCduAction::Digit(0),
+        // The digits of the centre CDU of the PMDG 777.
+        70_311..=70_319 => FakeCduAction::Digit((event - 70_311 + 1) as u8),
+        70_321 => FakeCduAction::Digit(0),
+        70_274 => FakeCduAction::Dot,
+        70_306 | 70_352 => FakeCduAction::Clear,
+        _ => return None,
+    })
 }
 
 /// The tanks of the TFDi MD-11.
@@ -2910,6 +3088,60 @@ impl openefb_server::AircraftOps for FakeAircraft {
                 written.push(format!("ifly:{connected}"));
             }
             Ok(())
+        })
+    }
+
+    fn stationary(&self) -> bool {
+        true
+    }
+
+    fn read_pmdg_cdu_screen<'a>(
+        &'a self,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<
+        'a,
+        Result<openefb_server::PmdgCduScreen, String>,
+    > {
+        Box::pin(async move {
+            let cdu = self
+                .pmdg_cdu
+                .lock()
+                .map_err(|_| "The CDU is locked.".to_owned())?;
+            Ok(cdu.screen())
+        })
+    }
+
+    fn press_pmdg_cdu_key<'a>(
+        &'a self,
+        route: &'a str,
+        event_number: u32,
+        _delay_ms: u64,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if let Ok(mut keys) = self.pmdg_keys.lock() {
+                keys.push((route.to_owned(), event_number));
+            }
+            let action = fake_cdu_action(event_number)
+                .ok_or_else(|| format!("The CDU does not know the event {event_number}."))?;
+            let mut cdu = self
+                .pmdg_cdu
+                .lock()
+                .map_err(|_| "The CDU is locked.".to_owned())?;
+            cdu.press(action);
+            Ok(())
+        })
+    }
+
+    fn read_pmdg_weight_unit<'a>(
+        &'a self,
+        _route: &'a str,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<Option<bool>, String>> {
+        Box::pin(async move {
+            let unit = self
+                .pmdg_weight_unit
+                .lock()
+                .map(|unit| *unit)
+                .map_err(|_| "The data of the aircraft is locked.".to_owned())?;
+            Ok(unit)
         })
     }
 }
@@ -8630,6 +8862,11 @@ const TEST_ADAPTER_AIRCRAFT_PROFILES: &str = r#"{
       "aircraftFolderContains": [ "fslabs" ]
     },
     {
+      "name": "PMDG 777",
+      "fuel": { "route": "pmdg_777", "gsxRefuelRateKgPerMinute": 1200 },
+      "aircraftFolderContains": [ "pmdg777" ]
+    },
+    {
       "name": "PMDG 737",
       "fuel": { "route": "pmdg_737", "gsxRefuelRateKgPerMinute": 1200 },
       "aircraftFolderContains": [ "pmdg" ]
@@ -9424,24 +9661,204 @@ fn writes_the_fuel_of_the_fenix_aircraft_through_its_service() {
 }
 
 #[test]
-fn reports_the_fuel_adapters_that_the_port_does_not_have_yet() {
+fn writes_the_fuel_of_the_pmdg_737_through_its_cdu() {
     let frontend = TestFrontend::create();
-    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "pmdg-aircraft");
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "pmdg-aircraft");
     let token = shell_token(&server);
 
-    // The original writes the fuel of the PMDG aircraft through the FS
-    // Actions tool, which the port does not speak yet.
+    // The original drives the right CDU of the PMDG 737 itself. It does not
+    // speak to a tool of FS Actions.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1200, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(
+        body["strategy"],
+        serde_json::json!("pmdg737CduFsActionsFuel")
+    );
+    assert_eq!(body["mode"], serde_json::json!("instant"));
+    assert_eq!(body["durationSeconds"], serde_json::json!(0));
+    assert_eq!(body["targetFuelKg"], serde_json::json!(1200.0));
+    assert_eq!(body["pmdgManualCduFuelUnit"], serde_json::json!("auto"));
+    assert!(body["note"]
+        .as_str()
+        .expect("the note of the order")
+        .contains("PMDG 737 right CDU FUEL page"));
+
+    // The original walks the menu of the CDU, the page of the FS Actions and
+    // the page of the fuel and writes the amount into the scratchpad.
+    let keys: Vec<u32> = aircraft
+        .cdu_keys()
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            70_255, // the menu
+            70_248, // the key of the FS Actions
+            70_238, // the key of the page of the fuel
+            70_265, // the digit 1
+            70_266, // the digit 2
+            70_275, // the digit 0
+            70_275, // the digit 0
+            70_238, // the key that takes the amount
+        ]
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_fuel_of_the_pmdg_777_through_its_cdu() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "pmdg777-aircraft");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 500, "method": "instant"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(
+        body["strategy"],
+        serde_json::json!("pmdg777CduFsActionsFuel")
+    );
+    assert_eq!(body["mode"], serde_json::json!("instant"));
+    assert_eq!(body["targetFuelKg"], serde_json::json!(500.0));
+    assert!(body["note"]
+        .as_str()
+        .expect("the note of the order")
+        .contains("PMDG 777 centre CDU FUEL page"));
+
+    // The original drives the centre CDU of the PMDG 777 and does not read
+    // its screen.
+    let keys: Vec<u32> = aircraft
+        .cdu_keys()
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    assert_eq!(keys[0], 70_307); // the menu
+    assert_eq!(keys[1], 70_296); // the key of the page of the fuel
+    assert_eq!(keys[2], 70_285); // the key of the page of the fuel
+                                 // The original clears the scratchpad ten times before it writes.
+    assert_eq!(keys[3..13], [70_352; 10]);
+    // The amount of the fuel follows in the unit of the aircraft.
+    assert_eq!(keys[13], 70_315); // the digit 5
+    assert_eq!(keys[14], 70_321); // the digit 0
+    assert_eq!(keys[15], 70_321); // the digit 0
+    assert_eq!(keys[16], 70_285); // the key that takes the amount
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_fuel_of_the_pmdg_737_in_pounds_when_the_aircraft_uses_pounds() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "pmdg-aircraft");
+    let token = shell_token(&server);
+
+    // The original asks the aircraft for the unit of its weight and writes
+    // the amount of the fuel in the unit of the aircraft.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1000, "method": "instant", "PmdgManualFuelUnits": "LBS"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["pmdgManualCduFuelUnit"], serde_json::json!("LBS"));
+
+    // The original writes the amount in pounds into the scratchpad.
+    let keys: Vec<u32> = aircraft
+        .cdu_keys()
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    let digits: Vec<u32> = keys[3..7].to_vec();
+    assert_eq!(digits, vec![70_266, 70_266, 70_275, 70_269]);
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_fuel_of_the_pmdg_737_that_cannot_find_the_unit_of_the_aircraft() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    server.set_aircraft_profiles(Some(Arc::new(
+        openefb_server::AircraftProfileCatalogue::parse(TEST_ADAPTER_AIRCRAFT_PROFILES)
+            .expect("the test aircraft profiles of the adapters"),
+    )));
+    let aircraft = Arc::new(FakeAircraft::new().with_pmdg_weight_unit(None));
+    server.set_aircraft_ops(Arc::clone(&aircraft) as Arc<dyn openefb_server::AircraftOps>);
+
+    let mut state = SimState {
+        connected: true,
+        running: true,
+        title: Some("Adapter Aircraft".to_owned()),
+        aircraft_folder: Some("pmdg-aircraft".to_owned()),
+        ..SimState::default()
+    };
+    state.location.on_ground = true;
+    state.location.engines_running = vec![false, false];
+    state.updated_at = Some(SystemTime::now());
+    server.publish_sim_state(state);
+
+    let token = shell_token(&server);
     let response = http_post(
         server.local_addr,
         "/efbx/fuel/set",
         &[("X-EFBX-Access", &token)],
         br#"{"totalKg": 1000, "method": "instant"}"#,
     );
-    assert_eq!(response.status, 503);
+    assert_eq!(response.status, 500);
     let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
     assert_eq!(body["success"], serde_json::json!(false));
-    assert_eq!(body["error"], serde_json::json!("fuel_adapter_unavailable"));
-    assert_eq!(body["route"], serde_json::json!("pmdg_737"));
+    assert_eq!(body["error"], serde_json::json!("pmdg_cdu_fuel_failed"));
+    assert!(body["detail"]
+        .as_str()
+        .expect("the message of the failure")
+        .contains("CDU units could not be detected"));
+    // The original does not send a key to an aircraft whose unit it does not
+    // know.
+    assert!(aircraft.cdu_keys().is_empty());
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_progressive_fuel_of_the_pmdg_737() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "pmdg-aircraft");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/fuel/set",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 1200, "method": "progressive", "durationSeconds": 6}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(
+        body["strategy"],
+        serde_json::json!("pmdg737CduFsActionsFuelProgressive")
+    );
+    assert_eq!(body["mode"], serde_json::json!("progressive"));
+    assert_eq!(body["durationSeconds"], serde_json::json!(6));
 
     server.shutdown();
 }

@@ -436,6 +436,40 @@ impl openefb_server::AircraftOps for FakeAircraft {
     ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
         Box::pin(async move { Ok(()) })
     }
+
+    fn stationary(&self) -> bool {
+        true
+    }
+
+    fn read_pmdg_cdu_screen<'a>(
+        &'a self,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<
+        'a,
+        Result<openefb_server::PmdgCduScreen, String>,
+    > {
+        Box::pin(async move {
+            Ok(openefb_server::PmdgCduScreen {
+                powered: true,
+                lines: vec![String::new(); 14],
+            })
+        })
+    }
+
+    fn press_pmdg_cdu_key<'a>(
+        &'a self,
+        _route: &'a str,
+        _event_number: u32,
+        _delay_ms: u64,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<(), String>> {
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn read_pmdg_weight_unit<'a>(
+        &'a self,
+        _route: &'a str,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<Option<bool>, String>> {
+        Box::pin(async move { Ok(None) })
+    }
 }
 
 /// Starts a server that speaks with the fake server of GSX.

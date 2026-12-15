@@ -175,11 +175,21 @@ service that the simulator of the aircraft runs on the loopback interface:
 
 ### The PMDG aircraft
 
-The original writes the fuel of the PMDG 737 and the PMDG 777 through the FS
-Actions tool. The connector drives the CDU of the aircraft with the events of
-the PMDG aircraft and reads the screen of the CDU back through the client data
-of the aircraft, so the protocol needs a screen that the port does not read
-yet.
+The original does not speak to a tool of FS Actions to fill the tanks of a
+PMDG aircraft. It drives the CDU of the aircraft itself: it reads the screen
+of the CDU through the client data of the simulator and it presses the keys of
+the CDU with the events of the connector. The details of the protocol are in
+[the fuel of the PMDG aircraft](pmdg-cdu-fuel.md).
+
+The connector reads the unit of the weight of the aircraft out of the data of
+its electronic flight bag, so that it writes the amount of the fuel in the
+unit of the aircraft. The PMDG 777 falls back to kilograms when the unit does
+not arrive, the PMDG 737 refuses the order.
+
+The PMDG 737 walks the menu of the right CDU, the page of the FS Actions and
+the page of the fuel and writes the amount into the scratchpad of the CDU.
+The PMDG 777 drives the centre CDU of the aircraft and does not read its
+screen.
 
 ### The TFDi MD-11
 
@@ -362,10 +372,8 @@ and the client of the service of the FS Labs aircraft lives in
 The port keeps the validation chain, the answers and the names of the
 adapters of the original. It writes the fuel of the BlueBird 757, the
 iniBuilds aircraft, the iniBuilds A380, the iniBuilds A220, the FlyByWire
-aircraft, the FS Labs aircraft, the Fenix aircraft and the TFDi MD-11.
-
-The port does not speak the FS Actions tool, so the PMDG aircraft report that
-honestly.
+aircraft, the FS Labs aircraft, the Fenix aircraft, the PMDG 737, the PMDG
+777 and the TFDi MD-11.
 
 The port speaks the CommBus of the simulator through the native call of the
 library of Microsoft Flight Simulator 2024. The export of the call is
@@ -386,3 +394,8 @@ plan into the electronic flight bag of the Fenix aircraft needs the hidden
 window that drives the electronic flight bag of the aircraft. The route of
 the planned fuel therefore answers `409` with the error
 `simbrief_plan_changed` until the import of the plan exists.
+
+The port drives the CDU of the PMDG aircraft itself, the way the original
+does. The transport of the simulator reads the screen of the CDU through the
+client data of the simulator and sends the keys of the CDU as the events of
+the aircraft.

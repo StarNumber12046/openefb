@@ -36,8 +36,8 @@ use std::os::windows::ffi::OsStrExt;
 
 use crate::definition::Field;
 use crate::transport::{
-    native_data_type, CommBusBroadcast, ObjectRequest, ObjectType, SimConnectTransport, SimEvent,
-    TransportError, CONFIG_INDEX_LOCAL, CONNECTOR_NAME,
+    native_data_type, ClientDataRequest, CommBusBroadcast, ObjectRequest, ObjectType,
+    SimConnectTransport, SimEvent, TransportError, CONFIG_INDEX_LOCAL, CONNECTOR_NAME,
 };
 
 /// The value of the native `SIMCONNECT_UNUSED` constant.
@@ -63,6 +63,12 @@ const RECV_ID_SIMOBJECT_DATA: u32 = 8;
 
 /// The id of the data packet of a definition with a type.
 const RECV_ID_SIMOBJECT_DATA_BYTYPE: u32 = 9;
+
+/// The id of the packet of the client data.
+///
+/// The managed wrapper of SimConnect names the packet of the client data
+/// `SIMCONNECT_RECV_CLIENT_DATA` and gives it the id sixteen.
+const RECV_ID_CLIENT_DATA: u32 = 16;
 
 /// The largest number of dispatch rounds of one call.
 ///
@@ -92,6 +98,19 @@ type ClearDataDefinitionFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
 type MapClientEventToSimEventFn = unsafe extern "system" fn(*mut c_void, u32, *const c_char) -> i32;
 type TransmitClientEventFn = unsafe extern "system" fn(*mut c_void, u32, u32, u32, u32, u32) -> i32;
 
+// The client data of the simulator carries the screen of the CDU of the PMDG
+// aircraft and the unit of its weight. The native API of the client data
+// takes the offset and the size of the datum in bytes, so the port passes
+// them the way the original does.
+type MapClientDataNameToIdFn = unsafe extern "system" fn(*mut c_void, *const c_char, u32) -> i32;
+type AddToClientDataDefinitionFn =
+    unsafe extern "system" fn(*mut c_void, u32, u32, u32, f32, u32) -> i32;
+type ClearClientDataDefinitionFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+type RequestClientDataFn =
+    unsafe extern "system" fn(*mut c_void, u32, u32, u32, u32, u32, u32, u32, u32) -> i32;
+type AddClientEventToNotificationGroupFn =
+    unsafe extern "system" fn(*mut c_void, u32, u32, u32) -> i32;
+
 // The native call of `SimConnect_CallCommBusEvent` takes the payload of the
 // event as a pointer and as its size in bytes. The managed wrapper of
 // SimConnect hands the string of the event over the same way, so the port
@@ -118,6 +137,11 @@ struct NativeLibrary {
     set_data_on_sim_object: SetDataOnSimObjectFn,
     map_client_event_to_sim_event: MapClientEventToSimEventFn,
     transmit_client_event: TransmitClientEventFn,
+    map_client_data_name_to_id: MapClientDataNameToIdFn,
+    add_to_client_data_definition: AddToClientDataDefinitionFn,
+    clear_client_data_definition: ClearClientDataDefinitionFn,
+    request_client_data: RequestClientDataFn,
+    add_client_event_to_notification_group: AddClientEventToNotificationGroupFn,
     // The CommBus of the simulator only exists in the library of Microsoft
     // Flight Simulator 2024. An older library keeps the rest of the
     // transport working and only refuses the events of the CommBus.
@@ -165,6 +189,23 @@ impl NativeLibrary {
             )?;
             let transmit_client_event =
                 resolve::<TransmitClientEventFn>(module, "SimConnect_TransmitClientEvent")?;
+            let map_client_data_name_to_id =
+                resolve::<MapClientDataNameToIdFn>(module, "SimConnect_MapClientDataNameToID")?;
+            let add_to_client_data_definition = resolve::<AddToClientDataDefinitionFn>(
+                module,
+                "SimConnect_AddToClientDataDefinition",
+            )?;
+            let clear_client_data_definition = resolve::<ClearClientDataDefinitionFn>(
+                module,
+                "SimConnect_ClearClientDataDefinition",
+            )?;
+            let request_client_data =
+                resolve::<RequestClientDataFn>(module, "SimConnect_RequestClientData")?;
+            let add_client_event_to_notification_group =
+                resolve::<AddClientEventToNotificationGroupFn>(
+                    module,
+                    "SimConnect_AddClientEventToNotificationGroup",
+                )?;
             let call_comm_bus_event =
                 resolve_optional::<CallCommBusEventFn>(module, "SimConnect_CallCommBusEvent");
             Ok(Self {
@@ -179,6 +220,11 @@ impl NativeLibrary {
                 set_data_on_sim_object,
                 map_client_event_to_sim_event,
                 transmit_client_event,
+                map_client_data_name_to_id,
+                add_to_client_data_definition,
+                clear_client_data_definition,
+                request_client_data,
+                add_client_event_to_notification_group,
                 call_comm_bus_event,
             })
         }
@@ -572,6 +618,125 @@ impl SimConnectTransport for NativeTransport {
         }
         Ok(())
     }
+
+    fn map_client_data_name_to_id(
+        &mut self,
+        name: &str,
+        client_data_id: u32,
+    ) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let name = CString::new(name).map_err(|_| TransportError::Native {
+            operation: "SimConnect_MapClientDataNameToID",
+            hresult: -1,
+        })?;
+        let result = unsafe {
+            (self.library.map_client_data_name_to_id)(self.session, name.as_ptr(), client_data_id)
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_MapClientDataNameToID",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn add_to_client_data_definition(
+        &mut self,
+        definition_id: u32,
+        offset: u32,
+        size_or_type: u32,
+    ) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let result = unsafe {
+            (self.library.add_to_client_data_definition)(
+                self.session,
+                definition_id,
+                offset,
+                size_or_type,
+                0.0,
+                SIMCONNECT_UNUSED,
+            )
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_AddToClientDataDefinition",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn clear_client_data_definition(&mut self, definition_id: u32) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let result =
+            unsafe { (self.library.clear_client_data_definition)(self.session, definition_id) };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_ClearClientDataDefinition",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn request_client_data(&mut self, request: ClientDataRequest) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let result = unsafe {
+            (self.library.request_client_data)(
+                self.session,
+                request.client_data_id,
+                request.request_id,
+                request.definition_id,
+                request.period.native_value(),
+                request.flags.native_value(),
+                request.origin,
+                request.interval,
+                request.limit,
+            )
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_RequestClientData",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
+
+    fn add_client_event_to_notification_group(
+        &mut self,
+        group_id: u32,
+        event_id: u32,
+        maskable: bool,
+    ) -> Result<(), TransportError> {
+        if self.session.is_null() {
+            return Err(TransportError::Closed);
+        }
+        let result = unsafe {
+            (self.library.add_client_event_to_notification_group)(
+                self.session,
+                group_id,
+                event_id,
+                u32::from(maskable),
+            )
+        };
+        if result < 0 {
+            return Err(TransportError::Native {
+                operation: "SimConnect_AddClientEventToNotificationGroup",
+                hresult: result,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The state that the dispatch callback fills.
@@ -644,6 +809,19 @@ fn decode_packet(bytes: &[u8]) -> Option<SimEvent> {
                 Some(SimEvent::SimObjectData {
                     request_id: read_u32(bytes, RECV_HEADER_SIZE),
                     object_id: read_u32(bytes, RECV_HEADER_SIZE + 4),
+                    define_id: read_u32(bytes, RECV_HEADER_SIZE + 8),
+                    data: bytes[RECV_DATA_HEADER_SIZE..].to_vec(),
+                })
+            } else {
+                None
+            }
+        }
+        RECV_ID_CLIENT_DATA => {
+            // The packet of the client data carries the same seven counters
+            // behind the common header as the packet of a sample.
+            if bytes.len() >= RECV_DATA_HEADER_SIZE {
+                Some(SimEvent::ClientData {
+                    request_id: read_u32(bytes, RECV_HEADER_SIZE),
                     define_id: read_u32(bytes, RECV_HEADER_SIZE + 8),
                     data: bytes[RECV_DATA_HEADER_SIZE..].to_vec(),
                 })
@@ -806,6 +984,28 @@ mod tests {
         };
         assert_eq!(request_id, 1);
         assert!(data.is_empty());
+    }
+
+    #[test]
+    fn decodes_the_packet_of_the_client_data() {
+        // The packet of the client data carries the same seven counters
+        // behind the common header as the packet of a sample.
+        let mut body = vec![0_u8; 28 + 3];
+        body[0..4].copy_from_slice(&1313289025_u32.to_le_bytes());
+        body[8..12].copy_from_slice(&1313289010_u32.to_le_bytes());
+        body[28..31].copy_from_slice(&[1, 0, 1]);
+
+        let Some(SimEvent::ClientData {
+            request_id,
+            define_id,
+            data,
+        }) = decode_packet(&packet(16, &body))
+        else {
+            panic!("a client data event");
+        };
+        assert_eq!(request_id, 1313289025);
+        assert_eq!(define_id, 1313289010);
+        assert_eq!(data, vec![1, 0, 1]);
     }
 
     #[test]
