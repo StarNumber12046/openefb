@@ -381,6 +381,13 @@ impl openefb_server::AircraftOps for FakeAircraft {
         })
     }
 
+    fn read_local_variable<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<f64, String>> {
+        Box::pin(async move { Ok(0.0) })
+    }
+
     fn send_sim_event<'a>(
         &'a self,
         _event_id: u32,

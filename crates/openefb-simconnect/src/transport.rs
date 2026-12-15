@@ -24,6 +24,14 @@ pub enum TransportError {
     },
     /// The native library was called after it was closed.
     Closed,
+    /// The simulator did not answer in time.
+    ///
+    /// The original waits two seconds for the answer of the simulator when it
+    /// reads a local variable of an aircraft.
+    Timeout {
+        /// The name of the native call.
+        operation: &'static str,
+    },
 }
 
 impl std::fmt::Display for TransportError {
@@ -42,6 +50,12 @@ impl std::fmt::Display for TransportError {
                 )
             }
             Self::Closed => write!(formatter, "the SimConnect session is closed"),
+            Self::Timeout { operation } => {
+                write!(
+                    formatter,
+                    "the SimConnect call {operation} did not answer in time"
+                )
+            }
         }
     }
 }

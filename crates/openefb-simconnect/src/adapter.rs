@@ -94,6 +94,8 @@ pub struct Adapter<T: SimConnectTransport> {
     profile_events: HashMap<u32, u32>,
     /// The next free event of the connector.
     next_profile_event: u32,
+    /// The number of the reads of a local variable.
+    next_local_variable_read: u32,
 }
 
 impl<T: SimConnectTransport> Adapter<T> {
@@ -121,6 +123,7 @@ impl<T: SimConnectTransport> Adapter<T> {
             definitions_ready: AtomicBool::new(false),
             profile_events: HashMap::new(),
             next_profile_event: FIRST_PROFILE_EVENT,
+            next_local_variable_read: 0,
         }
     }
 
@@ -423,6 +426,54 @@ impl<T: SimConnectTransport> Adapter<T> {
         )
     }
 
+    /// Reads a local variable of the simulator.
+    ///
+    /// The original asks the simulator for the value of a local variable and
+    /// waits two seconds for the answer. It reads the register of the fuel of
+    /// the electronic flight bag of the TFDi MD-11 this way, before it writes
+    /// the fuel into the tanks of the aircraft.
+    pub fn read_local_variable(&mut self, name: &str) -> Result<f64, TransportError> {
+        self.transport.clear_data_definition(LOCAL_VARIABLE_READ)?;
+        self.transport.add_to_data_definition(
+            LOCAL_VARIABLE_READ,
+            &crate::definition::Field::new(
+                name,
+                Some("number"),
+                crate::definition::DataType::Float64,
+            ),
+        )?;
+        self.next_local_variable_read = self.next_local_variable_read.wrapping_add(1);
+        let request_id = LOCAL_VARIABLE_READ_REQUEST.wrapping_add(self.next_local_variable_read);
+        self.transport.request_data_on_sim_object_type(
+            request_id,
+            LOCAL_VARIABLE_READ,
+            0,
+            ObjectType::User,
+        )?;
+
+        let deadline = std::time::Instant::now() + LOCAL_VARIABLE_READ_TIMEOUT;
+        while std::time::Instant::now() < deadline {
+            let events = self.poll()?;
+            for event in &events {
+                if let SimEvent::SimObjectData {
+                    define_id, data, ..
+                } = event
+                {
+                    if *define_id != LOCAL_VARIABLE_READ {
+                        continue;
+                    }
+                    if let Some(value) = decode_float64(data) {
+                        return Ok(value);
+                    }
+                }
+            }
+            std::thread::sleep(LOCAL_VARIABLE_READ_INTERVAL);
+        }
+        Err(TransportError::Timeout {
+            operation: "SimConnect_RequestDataOnSimObjectType",
+        })
+    }
+
     /// Writes the goal of an interactive point of the aircraft.
     ///
     /// The original writes the variable `INTERACTIVE POINT GOAL:<index>` to
@@ -517,14 +568,42 @@ pub const INTERACTIVE_POINT_GOAL_SET: u32 = 6;
 /// always holds exactly one datum.
 pub const PAYLOAD_SET_SINGLE_STATION: u32 = 4;
 
+/// The id of the data definition that reads one local variable.
+///
+/// The original replaces the definition before every read, so that it always
+/// holds exactly one datum.
+pub const LOCAL_VARIABLE_READ: u32 = 7;
+
+/// The first request that asks for the value of a local variable.
+///
+/// The original counts its requests of the electronic flight bag of the
+/// TFDi MD-11 with its own counter.
+pub const LOCAL_VARIABLE_READ_REQUEST: u32 = 100;
+
+/// The time that the original waits for the answer of the simulator.
+pub const LOCAL_VARIABLE_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The delay between two attempts to read the answer of the simulator.
+pub const LOCAL_VARIABLE_READ_INTERVAL: Duration = Duration::from_millis(20);
+
 /// The delay before the next poll of a connected session.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Reads the number of a sample of one datum.
+///
+/// The original registers a structure with one number for the registers of
+/// the electronic flight bag of the TFDi MD-11.
+fn decode_float64(data: &[u8]) -> Option<f64> {
+    let bytes: [u8; 8] = data.get(..8)?.try_into().ok()?;
+    Some(f64::from_le_bytes(bytes))
+}
 
 #[cfg(test)]
 mod tests {
     use super::{
         Adapter, AIRCRAFT_DATA_REQUEST, AIRCRAFT_STATUS_DEFINITION, FUEL_CAPACITY_DEFINITION,
-        FUEL_CAPACITY_REQUEST, FUEL_FILL_DEFINITION, FUEL_FILL_REQUEST,
+        FUEL_CAPACITY_REQUEST, FUEL_FILL_DEFINITION, FUEL_FILL_REQUEST, LOCAL_VARIABLE_READ,
+        LOCAL_VARIABLE_READ_REQUEST,
     };
     use crate::definition::{aircraft_status, DataType};
     use crate::transport::{
@@ -714,6 +793,31 @@ mod tests {
         adapter.connect().expect("a session");
         adapter.poll().expect("a poll");
         assert_eq!(adapter.telemetry().title, "None");
+    }
+
+    #[test]
+    fn reads_the_value_of_a_local_variable() {
+        let transport = FakeTransport {
+            events: RefCell::new(vec![vec![SimEvent::SimObjectData {
+                request_id: LOCAL_VARIABLE_READ_REQUEST + 1,
+                object_id: 0,
+                define_id: LOCAL_VARIABLE_READ,
+                data: 1_234.5_f64.to_le_bytes().to_vec(),
+            }]]),
+            ..FakeTransport::default()
+        };
+        let mut adapter = Adapter::new(transport);
+        adapter.connect().expect("a session");
+
+        let value = adapter
+            .read_local_variable("L:MD11_EFB_PAYLOAD_FUEL")
+            .expect("the value of the variable");
+        assert_eq!(value, 1_234.5);
+
+        let definitions = adapter.transport_definitions();
+        assert!(definitions.contains(&(LOCAL_VARIABLE_READ, "L:MD11_EFB_PAYLOAD_FUEL".to_owned())));
+        let requests = adapter.transport_requests();
+        assert!(requests.contains(&(LOCAL_VARIABLE_READ_REQUEST + 1, LOCAL_VARIABLE_READ)));
     }
 
     #[test]

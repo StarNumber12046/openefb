@@ -71,6 +71,17 @@ pub enum AircraftCommand {
         /// The answer of the simulator thread.
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// Reads a local variable of the simulator.
+    ///
+    /// The original reads the register of the fuel of the electronic flight
+    /// bag of the TFDi MD-11, before it writes the fuel into the tanks of
+    /// the aircraft.
+    ReadLocalVariable {
+        /// The name of the variable.
+        name: String,
+        /// The answer of the simulator thread.
+        reply: oneshot::Sender<Result<f64, String>>,
+    },
     /// Sends an event of the simulator.
     ///
     /// The original maps an event of the connector to the name of an event
@@ -224,6 +235,13 @@ pub trait AircraftOps: Send + Sync {
         name: &'a str,
         value: f64,
     ) -> AircraftFuture<'a, Result<(), String>>;
+
+    /// Reads a local variable of the simulator.
+    ///
+    /// The original reads the register of the fuel of the electronic flight
+    /// bag of the TFDi MD-11 this way, before it writes the fuel into the
+    /// tanks of the aircraft.
+    fn read_local_variable<'a>(&'a self, name: &'a str) -> AircraftFuture<'a, Result<f64, String>>;
 
     /// Sends an event of the simulator.
     ///
@@ -410,6 +428,21 @@ impl AircraftOps for SimulatorAircraftOps {
             commands.send(AircraftCommand::SetLocalVariable {
                 name: name.to_owned(),
                 value,
+                reply,
+            })?;
+            wait.await
+                .map_err(|_| "The simulator connection is closed.".to_owned())?
+        })
+    }
+
+    fn read_local_variable<'a>(&'a self, name: &'a str) -> AircraftFuture<'a, Result<f64, String>> {
+        Box::pin(async move {
+            let commands = self
+                .commands()
+                .ok_or_else(|| "SimConnect is not connected.".to_owned())?;
+            let (reply, wait) = oneshot::channel();
+            commands.send(AircraftCommand::ReadLocalVariable {
+                name: name.to_owned(),
                 reply,
             })?;
             wait.await

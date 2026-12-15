@@ -71,13 +71,14 @@ are defined in the [backend specification](backend-spec.md).
         the Fenix aircraft.
   - [x] `POST /efbx/fenix/fuel/planned` writes the planned fuel of the
         electronic flight bag of the Fenix aircraft.
-  - [x] `POST /tfdi/md11/setfuel` validates the order and reports that the
-        electronic flight bag of the MD-11 is not there yet.
+  - [x] `POST /tfdi/md11/setfuel` validates the order and writes the fuel of
+        the electronic flight bag of the MD-11.
   - [x] The iFly 737 MAX rides the tanks of the simulator with the density
         of its electronic flight bag.
   - [ ] The fuel of the PMDG 737 and the PMDG 777 needs the FS Actions tool.
-  - [ ] The fuel of the TFDi MD-11 needs the protocol of the electronic
-        flight bag of the aircraft.
+  - [x] The fuel of the TFDi MD-11 writes the register of the fuel of the
+        electronic flight bag of the aircraft, reads it back and writes the
+        direct tanks of the aircraft.
   - [ ] The fuel of the iniBuilds A380 and the iniBuilds A220 needs the
         CommBus of the simulator.
   - [ ] `POST /efbx/fenix/simbrief/apply` and

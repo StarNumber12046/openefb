@@ -15,8 +15,10 @@
 //!
 //! The PMDG aircraft write their fuel through the FS Actions tool and the
 //! TFDi MD-11 writes its fuel through the electronic flight bag of the
-//! aircraft. The port does not speak either of those protocols yet, so it
-//! reports them honestly.
+//! aircraft. The port speaks the protocol of the MD-11, because it only needs
+//! the local variables of the aircraft and the readback of the register of
+//! the fuel. The port does not speak the FS Actions tool yet, so it reports
+//! the PMDG aircraft honestly.
 //!
 //! The source is the decompiled `WebServer.cs` and `Program.cs` of
 //! `efbPro_Connector` under `tools/work/decompiled/efbX/efbPro_Connector/`.
@@ -82,6 +84,43 @@ const INI_EVENTS_GROUP: u32 = 0;
 
 /// The number of pounds in one kilogram.
 pub(crate) const POUNDS_PER_KILOGRAM: f64 = 2.204_622_621_85;
+
+/// The register of the fuel of the electronic flight bag of the TFDi MD-11.
+///
+/// The original writes the amount of the fuel of the aircraft into this
+/// register and reads it back, before it writes the tanks of the aircraft.
+const TFDI_MD11_FUEL_REGISTER: &str = "L:MD11_EFB_PAYLOAD_FUEL";
+
+/// The option of the extended range of the TFDi MD-11.
+///
+/// The original reads this option, before it spreads the fuel of the
+/// aircraft over its tanks.
+const TFDI_MD11_ER_OPTION: &str = "L:MD11_OPT_ER";
+
+/// The local variables of the tanks of the TFDi MD-11.
+///
+/// The original writes the tanks of the aircraft in this order.
+const TFDI_MD11_TANK_VARIABLES: [&str; 8] = [
+    "L:MD11_EXTCTL_FUEL_TANK1",
+    "L:MD11_EXTCTL_FUEL_TANK3",
+    "L:MD11_EXTCTL_FUEL_TANK2",
+    "L:MD11_EXTCTL_FUEL_AUXUPR",
+    "L:MD11_EXTCTL_FUEL_AUXLWR",
+    "L:MD11_EXTCTL_FUEL_TAIL",
+    "L:MD11_EXTCTL_FUEL_FWDAUXL",
+    "L:MD11_EXTCTL_FUEL_FWDAUXR",
+];
+
+/// The kilograms of the fuel in one US gallon.
+///
+/// The original converts the amount of the fuel with this number.
+const KILOGRAMS_PER_US_GALLON: f64 = 3.028_328;
+
+/// The tolerance of the readback of the register of the fuel, in pounds.
+const TFDI_MD11_READBACK_TOLERANCE_LB: f64 = 50.0;
+
+/// The number of attempts to write the register of the fuel.
+const TFDI_MD11_READBACK_ATTEMPTS: usize = 3;
 
 /// The number of litres in one US gallon.
 const LITRES_PER_US_GALLON: f64 = 3.785_41;
@@ -172,6 +211,249 @@ pub(crate) fn total_target_adapter(route: &str) -> Option<TotalTargetAdapter> {
     }
 }
 
+/// Writes the fuel of the TFDi MD-11.
+///
+/// The original writes the register of the fuel of the electronic flight bag
+/// of the aircraft, reads it back and writes the tanks of the aircraft only
+/// when the register holds the amount that it asked for. It writes the fuel
+/// of the aircraft in pounds into the register and the tanks of the aircraft
+/// in US gallons.
+pub(crate) async fn write_tfdi_md11_fuel(
+    ops: &Arc<dyn AircraftOps>,
+    requested_kg: f64,
+) -> Result<TfdiMd11FuelPlan, String> {
+    if !requested_kg.is_finite() || requested_kg < 0.0 {
+        return Err(
+            "The amount of the fuel of the TFDi MD-11 must be a number of zero or more.".to_owned(),
+        );
+    }
+
+    let extended_range = tfdi_md11_extended_range(ops).await?;
+    let tanks = ops.fuel_tanks();
+    let plan = build_tfdi_md11_fuel_plan(&tanks, requested_kg, extended_range)?;
+
+    // The original writes the register of the fuel of the electronic flight
+    // bag of the aircraft and reads it back, before it writes the tanks. It
+    // tries three times, before it gives up.
+    let requested_lb = requested_kg * POUNDS_PER_KILOGRAM;
+    let mut verified = false;
+    for attempt in 1..=TFDI_MD11_READBACK_ATTEMPTS {
+        ops.set_local_variable(TFDI_MD11_FUEL_REGISTER, requested_lb)
+            .await?;
+        match ops.read_local_variable(TFDI_MD11_FUEL_REGISTER).await {
+            Ok(readback) => {
+                if readback.is_finite()
+                    && (readback - requested_lb).abs() <= TFDI_MD11_READBACK_TOLERANCE_LB
+                {
+                    verified = true;
+                    break;
+                }
+                tracing::warn!(
+                    attempt,
+                    readback,
+                    requested_lb,
+                    "the register of the fuel of the TFDi MD-11 did not hold the amount that it asked for"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    attempt,
+                    %error,
+                    "the register of the fuel of the TFDi MD-11 did not answer"
+                );
+            }
+        }
+    }
+    if !verified {
+        return Err("TFDi MD-11 EFB fuel register did not verify within 50lb. Direct tank writes cancelled to avoid READY subsequently clearing fuel.".to_owned());
+    }
+
+    for (variable, gallons) in &plan.fills {
+        ops.set_local_variable(variable, *gallons).await?;
+    }
+    Ok(plan)
+}
+
+/// The plan of the fuel of the TFDi MD-11.
+///
+/// The original spreads the amount of the fuel of the aircraft over its
+/// tanks: the two main tanks first, then the centre tanks and the tail tank,
+/// and at last the tanks of the extended range.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TfdiMd11FuelPlan {
+    /// The amount of the fuel of every tank of the aircraft in US gallons.
+    pub fills: Vec<(String, f64)>,
+    /// Whether the extended range of the aircraft is on.
+    pub extended_range: bool,
+}
+
+/// The amount of the fuel of the TFDi MD-11 in US gallons.
+fn tfdi_md11_gallons(kilograms: f64) -> f64 {
+    kilograms / KILOGRAMS_PER_US_GALLON
+}
+
+/// Reads the option of the extended range of the TFDi MD-11.
+///
+/// The original keeps the answer of the option for ten seconds, because the
+/// option of the aircraft does not change while the flight lasts.
+async fn tfdi_md11_extended_range(ops: &Arc<dyn AircraftOps>) -> Result<bool, String> {
+    let value = ops.read_local_variable(TFDI_MD11_ER_OPTION).await?;
+    if !value.is_finite() {
+        return Err("TFDi MD-11 did not return a valid MD11_OPT_ER option.".to_owned());
+    }
+    Ok(value > 0.0)
+}
+
+/// Spreads the amount of the fuel over the tanks of the TFDi MD-11.
+///
+/// The original reads the capacity of the tanks of the aircraft from the
+/// simulator and refuses an amount of the fuel that does not fit into them.
+fn build_tfdi_md11_fuel_plan(
+    tanks: &[FuelTankStatus],
+    requested_kg: f64,
+    extended_range: bool,
+) -> Result<TfdiMd11FuelPlan, String> {
+    let capacity_gallons = |tank: &str| -> Result<f64, String> {
+        let capacity_kg = tanks
+            .iter()
+            .find(|status| status.name.eq_ignore_ascii_case(tank))
+            .map(|status| status.capacity_kg)
+            .unwrap_or(0.0);
+        if !capacity_kg.is_finite() || capacity_kg <= 0.0 {
+            return Err(format!(
+                "TFDi MD-11 fuel tank {tank} capacity unavailable from SimConnect."
+            ));
+        }
+        Ok(tfdi_md11_gallons(capacity_kg))
+    };
+
+    let mut left = tfdi_md11_gallons(requested_kg);
+    let mut fills: Vec<(String, f64)> = Vec::with_capacity(TFDI_MD11_TANK_VARIABLES.len());
+
+    // The original fills the two main tanks with the same amount and keeps
+    // the third of the capacity of the left tank for the aircraft itself.
+    let mut main = (left.min(capacity_gallons("LEFT")? * 3.0)) / 3.0;
+    main = main.min(capacity_gallons("RIGHT")?);
+    fills.push((TFDI_MD11_TANK_VARIABLES[0].to_owned(), main));
+    left -= main;
+    fills.push((TFDI_MD11_TANK_VARIABLES[1].to_owned(), main));
+    left -= main;
+
+    for (variable, tank) in [
+        (TFDI_MD11_TANK_VARIABLES[2], "CENTER"),
+        (TFDI_MD11_TANK_VARIABLES[3], "CENTER2"),
+        (TFDI_MD11_TANK_VARIABLES[4], "CENTER3"),
+        (TFDI_MD11_TANK_VARIABLES[5], "EXTERNAL1"),
+    ] {
+        let amount = left.max(0.0).min(capacity_gallons(tank)?);
+        fills.push((variable.to_owned(), amount));
+        left -= amount;
+    }
+
+    if extended_range {
+        let total = left
+            .max(0.0)
+            .min(capacity_gallons("LEFTAUX")? + capacity_gallons("RIGHTAUX")?);
+        let each = total / 2.0;
+        fills.push((TFDI_MD11_TANK_VARIABLES[6].to_owned(), each));
+        fills.push((TFDI_MD11_TANK_VARIABLES[7].to_owned(), each));
+        left -= total;
+    }
+
+    if left > 0.5 {
+        return Err(format!(
+            "Requested MD-11 fuel exceeds {} tank capacity by {left:.1} US gal.",
+            if extended_range { "ER" } else { "standard" }
+        ));
+    }
+
+    Ok(TfdiMd11FuelPlan {
+        fills,
+        extended_range,
+    })
+}
+
+/// Writes the fuel of the TFDi MD-11.
+///
+/// The original writes the fuel of the aircraft at once for an order without
+/// a duration and ramps it up in the background for an order with a
+/// duration.
+async fn apply_tfdi_md11_fuel(
+    ops: &Arc<dyn AircraftOps>,
+    requested_total_kg: f64,
+    current_fuel_kg: f64,
+    delivery: &FuelDeliverySelection,
+) -> Result<Value, FuelFailure> {
+    let progressive = delivery.duration_seconds > 0;
+    if progressive {
+        spawn_tfdi_md11_progressive_fuel(
+            Arc::clone(ops),
+            current_fuel_kg,
+            requested_total_kg,
+            delivery.duration_seconds,
+        );
+    } else if let Err(detail) = write_tfdi_md11_fuel(ops, requested_total_kg).await {
+        return Err(failure_value(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            json!({
+                "success": false,
+                "error": "fuel_orchestrator_failed",
+                "detail": detail,
+            }),
+        ));
+    }
+
+    Ok(json!({
+        "success": true,
+        "aircraftTitle": ops.aircraft_title(),
+        "strategy": "tfdiMd11DirectTanks",
+        "method": delivery.method,
+        "methodNumber": delivery.method_number,
+        "mode": if progressive { "progressive" } else { "instant" },
+        "durationSeconds": if progressive { delivery.duration_seconds } else { 0 },
+        "currentFuelKg": round_to_even(current_fuel_kg, 1),
+        "requestedTotalKg": round_to_even(requested_total_kg, 1),
+        "appliedTotalKg": round_to_even(requested_total_kg, 1),
+        "targetFuelKg": round_to_even(requested_total_kg, 1),
+        "targetFuelLb": round_to_even(requested_total_kg * POUNDS_PER_KILOGRAM, 1),
+    }))
+}
+
+/// Ramps the fuel of the TFDi MD-11 up in the background.
+///
+/// The original writes the fuel of the aircraft once per second, while the
+/// amount of the fuel rises from the amount that the aircraft carries to the
+/// amount that the request asks for.
+pub(crate) fn spawn_tfdi_md11_progressive_fuel(
+    ops: Arc<dyn AircraftOps>,
+    start_fuel_kg: f64,
+    final_fuel_kg: f64,
+    duration_seconds: i32,
+) {
+    tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        let duration = duration_seconds.max(1) as f64;
+        let delta = final_fuel_kg - start_fuel_kg;
+        loop {
+            let elapsed = started.elapsed().as_secs_f64();
+            let final_step = elapsed >= duration;
+            let ratio = (elapsed / duration).clamp(0.0, 1.0);
+            let step = if final_step {
+                final_fuel_kg
+            } else {
+                start_fuel_kg + delta * ratio
+            };
+            if write_tfdi_md11_fuel(&ops, step).await.is_err() {
+                return;
+            }
+            if final_step {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
+}
+
 /// Writes the total fuel target of the aircraft.
 ///
 /// The original writes the total fuel of the BlueBird 757 into a local
@@ -259,10 +541,9 @@ pub(crate) async fn apply_fuel_adapter(
             route,
             "The PMDG aircraft write their fuel through the FS Actions tool, which the port does not speak yet.",
         )),
-        TFDI_MD11_FUEL_ROUTE => Err(unavailable_adapter(
-            route,
-            "The electronic flight bag of the TFDi MD-11 is not available to the port yet.",
-        )),
+        TFDI_MD11_FUEL_ROUTE => {
+            apply_tfdi_md11_fuel(ops, requested_total_kg, current_fuel_kg, delivery).await
+        }
         other => Err(failure_value(
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             json!({
@@ -1010,9 +1291,10 @@ pub(crate) fn csharp_double_to_u32(value: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_fbw_fuel_plan, clamp_fbw_fuel_kg, csharp_double_to_u32, fill_fbw_pair_gallons,
-        kg_to_us_gallons, total_target_adapter, us_gallons_to_kg, BBS_757_FUEL_ROUTE,
-        INIBUILDS_A220_FUEL_ROUTE, INIBUILDS_A380_FUEL_ROUTE, INIBUILDS_FUEL_ROUTE,
+        build_fbw_fuel_plan, build_tfdi_md11_fuel_plan, clamp_fbw_fuel_kg, csharp_double_to_u32,
+        fill_fbw_pair_gallons, kg_to_us_gallons, total_target_adapter, us_gallons_to_kg,
+        BBS_757_FUEL_ROUTE, INIBUILDS_A220_FUEL_ROUTE, INIBUILDS_A380_FUEL_ROUTE,
+        INIBUILDS_FUEL_ROUTE,
     };
     use crate::aircraft_ops::FuelTankStatus;
     use crate::sim_state::round_to_even;
@@ -1110,5 +1392,72 @@ mod tests {
         assert_eq!(csharp_double_to_u32(round_to_even(1200.5, 0)), 1200);
         assert_eq!(csharp_double_to_u32(round_to_even(1201.5, 0)), 1202);
         assert_eq!(csharp_double_to_u32(round_to_even(-5.0, 0)), 4_294_967_291);
+    }
+
+    /// The tanks of the TFDi MD-11.
+    fn md11_tanks() -> Vec<FuelTankStatus> {
+        [
+            ("LEFT", 25_000.0),
+            ("RIGHT", 25_000.0),
+            ("CENTER", 10_000.0),
+            ("CENTER2", 5_000.0),
+            ("CENTER3", 5_000.0),
+            ("EXTERNAL1", 3_000.0),
+            ("LEFTAUX", 2_000.0),
+            ("RIGHTAUX", 2_000.0),
+        ]
+        .into_iter()
+        .map(|(name, capacity_kg)| tank(name, capacity_kg))
+        .collect()
+    }
+
+    #[test]
+    fn spreads_the_fuel_of_the_md11_over_its_tanks() {
+        let plan = build_tfdi_md11_fuel_plan(&md11_tanks(), 10_000.0, false)
+            .expect("the plan of the fuel of the MD-11");
+        assert!(!plan.extended_range);
+        assert_eq!(plan.fills.len(), 6);
+
+        // The original fills the two main tanks with a third of the amount of
+        // the fuel and puts the rest into the centre tank.
+        let main = 10_000.0 / 3.028_328 / 3.0;
+        assert_eq!(plan.fills[0].0, "L:MD11_EXTCTL_FUEL_TANK1");
+        assert!((plan.fills[0].1 - main).abs() < 0.000_001);
+        assert_eq!(plan.fills[1].0, "L:MD11_EXTCTL_FUEL_TANK3");
+        assert!((plan.fills[1].1 - main).abs() < 0.000_001);
+        assert_eq!(plan.fills[2].0, "L:MD11_EXTCTL_FUEL_TANK2");
+        assert!((plan.fills[2].1 - main).abs() < 0.000_001);
+        assert_eq!(plan.fills[3].1, 0.0);
+        assert_eq!(plan.fills[4].1, 0.0);
+        assert_eq!(plan.fills[5].1, 0.0);
+    }
+
+    #[test]
+    fn fills_the_tanks_of_the_extended_range_of_the_md11() {
+        // The standard tanks of the aircraft hold seventy-three tonnes, so
+        // the amount of the fuel has to be larger, before the tanks of the
+        // extended range hold anything.
+        let plan = build_tfdi_md11_fuel_plan(&md11_tanks(), 76_000.0, true)
+            .expect("the plan of the fuel of the MD-11");
+        assert!(plan.extended_range);
+        assert_eq!(plan.fills.len(), 8);
+        assert_eq!(plan.fills[6].0, "L:MD11_EXTCTL_FUEL_FWDAUXL");
+        assert_eq!(plan.fills[7].0, "L:MD11_EXTCTL_FUEL_FWDAUXR");
+        assert!(plan.fills[6].1 > 0.0);
+        assert_eq!(plan.fills[6].1, plan.fills[7].1);
+    }
+
+    #[test]
+    fn refuses_the_fuel_of_the_md11_that_does_not_fit_into_its_tanks() {
+        let error = build_tfdi_md11_fuel_plan(&md11_tanks(), 500_000.0, true)
+            .expect_err("the fuel does not fit into the tanks");
+        assert!(error.contains("exceeds ER tank capacity"));
+    }
+
+    #[test]
+    fn refuses_the_fuel_of_the_md11_without_the_capacity_of_its_tanks() {
+        let error = build_tfdi_md11_fuel_plan(&[], 1_000.0, false)
+            .expect_err("the simulator did not report the tanks");
+        assert!(error.contains("capacity unavailable from SimConnect"));
     }
 }

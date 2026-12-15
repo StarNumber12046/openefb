@@ -2683,6 +2683,40 @@ impl FakeAircraft {
             .map(|events| events.clone())
             .unwrap_or_default()
     }
+
+    /// Gives the fake aircraft the tanks of an aircraft.
+    fn with_tanks(mut self, tanks: Vec<openefb_server::aircraft_ops::FuelTankStatus>) -> Self {
+        if !tanks.is_empty() {
+            self.tanks = tanks;
+        }
+        self
+    }
+}
+
+/// The tanks of the TFDi MD-11.
+///
+/// The original reads the capacity of the tanks of the aircraft from the
+/// simulator.
+fn tfdi_md11_tanks() -> Vec<openefb_server::aircraft_ops::FuelTankStatus> {
+    [
+        ("LEFT", 25_000.0),
+        ("RIGHT", 25_000.0),
+        ("CENTER", 10_000.0),
+        ("CENTER2", 5_000.0),
+        ("CENTER3", 5_000.0),
+        ("EXTERNAL1", 3_000.0),
+        ("LEFTAUX", 2_000.0),
+        ("RIGHTAUX", 2_000.0),
+    ]
+    .into_iter()
+    .map(
+        |(name, capacity_kg)| openefb_server::aircraft_ops::FuelTankStatus {
+            name,
+            capacity_kg,
+            level_kg: 0.0,
+        },
+    )
+    .collect()
 }
 
 impl openefb_server::AircraftOps for FakeAircraft {
@@ -2753,6 +2787,28 @@ impl openefb_server::AircraftOps for FakeAircraft {
                 written.push((name.to_owned(), value));
             }
             Ok(())
+        })
+    }
+
+    fn read_local_variable<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<f64, String>> {
+        Box::pin(async move {
+            // The fake answers with the value that the route wrote into the
+            // variable before, the way the simulator answers the register of
+            // the electronic flight bag of the aircraft.
+            let variables = self
+                .written_variables
+                .lock()
+                .map(|variables| variables.clone())
+                .unwrap_or_default();
+            Ok(variables
+                .iter()
+                .rev()
+                .find(|(written, _)| written == name)
+                .map(|(_, value)| *value)
+                .unwrap_or(0.0))
         })
     }
 
@@ -8561,13 +8617,23 @@ fn start_with_adapter_aircraft(
     frontend: &TestFrontend,
     folder: &str,
 ) -> (openefb_server::ServerHandle, Arc<FakeAircraft>) {
+    start_with_adapter_aircraft_and_tanks(frontend, folder, Vec::new())
+}
+
+/// Starts a server that believes that an aircraft of the adapters of the
+/// aircraft is loaded and that gives the aircraft its own tanks.
+fn start_with_adapter_aircraft_and_tanks(
+    frontend: &TestFrontend,
+    folder: &str,
+    tanks: Vec<openefb_server::aircraft_ops::FuelTankStatus>,
+) -> (openefb_server::ServerHandle, Arc<FakeAircraft>) {
     let server = frontend.start();
     server.bind_account("12345").expect("bind the test account");
     server.set_aircraft_profiles(Some(Arc::new(
         openefb_server::AircraftProfileCatalogue::parse(TEST_ADAPTER_AIRCRAFT_PROFILES)
             .expect("the test aircraft profiles of the adapters"),
     )));
-    let aircraft = Arc::new(FakeAircraft::new());
+    let aircraft = Arc::new(FakeAircraft::new().with_tanks(tanks));
     server.set_aircraft_ops(Arc::clone(&aircraft) as Arc<dyn openefb_server::AircraftOps>);
 
     let mut state = SimState {
@@ -9340,21 +9406,112 @@ fn reports_the_fuel_adapters_that_the_port_does_not_have_yet() {
 }
 
 #[test]
-fn reports_the_fuel_of_the_tfdi_md11_that_the_port_does_not_have_yet() {
+fn writes_the_fuel_of_the_tfdi_md11_through_its_electronic_flight_bag() {
     let frontend = TestFrontend::create();
-    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "tfdi-aircraft");
+    let (mut server, aircraft) =
+        start_with_adapter_aircraft_and_tanks(&frontend, "tfdi-aircraft", tfdi_md11_tanks());
     let token = shell_token(&server);
 
     let response = http_post(
         server.local_addr,
         "/efbx/fuel/set",
         &[("X-EFBX-Access", &token)],
-        br#"{"totalKg": 1000, "method": "instant"}"#,
+        br#"{"totalKg": 10000, "method": "instant"}"#,
     );
-    assert_eq!(response.status, 503);
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["strategy"], serde_json::json!("tfdiMd11DirectTanks"));
+    assert_eq!(body["mode"], serde_json::json!("instant"));
+    assert_eq!(body["durationSeconds"], serde_json::json!(0));
+    assert_eq!(body["targetFuelKg"], serde_json::json!(10000.0));
+    assert_eq!(body["targetFuelLb"], serde_json::json!(22046.2));
+
+    // The original writes the register of the fuel of the electronic flight
+    // bag of the aircraft in pounds and the tanks of the aircraft in US
+    // gallons.
+    let variables = aircraft.variables();
+    let register = variables
+        .iter()
+        .find(|(name, _)| name == "L:MD11_EFB_PAYLOAD_FUEL")
+        .expect("the register of the fuel");
+    assert!((register.1 - 10_000.0 * 2.204_622_621_85).abs() < 0.000_001);
+
+    let tank = |name: &str| -> f64 {
+        variables
+            .iter()
+            .find(|(written, _)| written == name)
+            .map(|(_, value)| *value)
+            .unwrap_or(f64::NAN)
+    };
+    // The original fills the two main tanks with a third of the amount of the
+    // fuel and puts the rest into the centre tank.
+    let main = 10_000.0 / 3.028_328 / 3.0;
+    assert!((tank("L:MD11_EXTCTL_FUEL_TANK1") - main).abs() < 0.000_001);
+    assert!((tank("L:MD11_EXTCTL_FUEL_TANK3") - main).abs() < 0.000_001);
+    assert!((tank("L:MD11_EXTCTL_FUEL_TANK2") - main).abs() < 0.000_001);
+    assert_eq!(tank("L:MD11_EXTCTL_FUEL_AUXUPR"), 0.0);
+    assert_eq!(tank("L:MD11_EXTCTL_FUEL_AUXLWR"), 0.0);
+    assert_eq!(tank("L:MD11_EXTCTL_FUEL_TAIL"), 0.0);
+    // The extended range of the aircraft is off, so the port does not write
+    // the tanks of the extended range.
+    assert!(tank("L:MD11_EXTCTL_FUEL_FWDAUXL").is_nan());
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_fuel_of_the_tfdi_md11_through_its_own_route() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) =
+        start_with_adapter_aircraft_and_tanks(&frontend, "tfdi-aircraft", tfdi_md11_tanks());
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/tfdi/md11/setfuel",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 5000}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid fuel JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["aircraft"], serde_json::json!("TFDi MD-11"));
+    assert_eq!(body["mode"], serde_json::json!("instant"));
+    assert_eq!(body["finalFuelKg"], serde_json::json!(5000.0));
+    assert_eq!(body["finalFuelLb"], serde_json::json!(11023.1));
+
+    let variables = aircraft.variables();
+    assert!(variables
+        .iter()
+        .any(|(name, _)| name == "L:MD11_EFB_PAYLOAD_FUEL"));
+    assert!(variables
+        .iter()
+        .any(|(name, _)| name == "L:MD11_EXTCTL_FUEL_TANK1"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_fuel_of_the_tfdi_md11_that_does_not_fit_into_its_tanks() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) =
+        start_with_adapter_aircraft_and_tanks(&frontend, "tfdi-aircraft", tfdi_md11_tanks());
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/tfdi/md11/setfuel",
+        &[("X-EFBX-Access", &token)],
+        br#"{"totalKg": 200000}"#,
+    );
+    assert_eq!(response.status, 500);
     let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
-    assert_eq!(body["error"], serde_json::json!("fuel_adapter_unavailable"));
-    assert_eq!(body["route"], serde_json::json!("tfdi_md11"));
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert!(body["error"]
+        .as_str()
+        .expect("the message of the failure")
+        .contains("exceeds standard tank capacity"));
 
     server.shutdown();
 }

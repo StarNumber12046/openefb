@@ -271,6 +271,14 @@ fn apply_command<T: SimConnectTransport>(adapter: &mut Adapter<T>, command: Airc
                 .map_err(|error| error.to_string());
             let _ = reply.send(result);
         }
+        AircraftCommand::ReadLocalVariable { name, reply } => {
+            // The original asks the simulator for the value of a variable and
+            // waits two seconds for the answer.
+            let result = adapter
+                .read_local_variable(&name)
+                .map_err(|error| error.to_string());
+            let _ = reply.send(result);
+        }
         AircraftCommand::SendSimEvent {
             event_id,
             name,

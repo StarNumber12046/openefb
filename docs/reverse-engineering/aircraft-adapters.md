@@ -41,7 +41,8 @@ the fuel. The original names the adapter in the field `strategy`:
 - `fbwA32nxDistributedFuelTargetLvars` and
   `fbwA380xTotalFuelTargetLvars` for the FlyByWire aircraft,
 - `fslabsSetFuelEndpoint` for the FS Labs aircraft,
-- `fenixGraphQlFuel` for the Fenix aircraft.
+- `fenixGraphQlFuel` for the Fenix aircraft,
+- `tfdiMd11DirectTanks` for the TFDi MD-11.
 
 ### The BlueBird 757
 
@@ -143,17 +144,26 @@ service that the simulator of the aircraft runs on the loopback interface:
    seconds, and reads it every quarter of a second,
 6. it switches the refuelling power of the aircraft off.
 
-### The PMDG aircraft and the TFDi MD-11
+### The PMDG aircraft
 
 The original writes the fuel of the PMDG 737 and the PMDG 777 through the FS
-Actions tool and the fuel of the TFDi MD-11 through the electronic flight bag
-of the aircraft. Both need a protocol that the connector drives with the
-SimConnect session.
+Actions tool. The connector drives the CDU of the aircraft with the events of
+the PMDG aircraft and reads the screen of the CDU back through the client data
+of the aircraft, so the protocol needs a screen that the port does not read
+yet.
 
-The MD-11 writes the amount of the fuel into the local variable
-`L:MD11_EFB_PAYLOAD_FUEL` in pounds, reads the variable back and refuses the
-write when the aircraft does not report the amount within fifty pounds. It
-then writes the direct tanks of the aircraft in US gallons:
+### The TFDi MD-11
+
+The original writes the fuel of the TFDi MD-11 through the electronic flight
+bag of the aircraft. The write has three steps:
+
+1. it reads the option of the extended range of the aircraft from the local
+   variable `L:MD11_OPT_ER` and keeps the answer for ten seconds,
+2. it writes the amount of the fuel into the local variable
+   `L:MD11_EFB_PAYLOAD_FUEL` in pounds, reads the variable back and refuses
+   the write when the aircraft does not report the amount within fifty pounds.
+   It tries three times,
+3. it writes the direct tanks of the aircraft in US gallons:
 
 | Variable | Tank |
 | --- | --- |
@@ -165,6 +175,36 @@ then writes the direct tanks of the aircraft in US gallons:
 | `L:MD11_EXTCTL_FUEL_TAIL` | the tail tank |
 | `L:MD11_EXTCTL_FUEL_FWDAUXL` | the left forward auxiliary tank of the ER |
 | `L:MD11_EXTCTL_FUEL_FWDAUXR` | the right forward auxiliary tank of the ER |
+
+The connector reads a local variable with a data definition of one number and
+the unit `number`, asks the simulator for the data of the user aircraft and
+waits two seconds for the answer.
+
+The amount of the fuel is spread over the tanks of the aircraft the way the
+original spreads it:
+
+1. the two main tanks receive the same amount. The amount is a third of the
+   amount of the fuel, at most the capacity of the main tank,
+2. the centre tank, the upper and the lower auxiliary tank and the tail tank
+   receive the rest of the amount of the fuel, one after the other,
+3. the tanks of the extended range receive the rest of the amount of the
+   fuel, when the option of the extended range is on.
+
+The connector reads the capacity of the tanks of the aircraft from the
+simulator and refuses the write when the simulator does not report the
+capacity of a tank of the aircraft. It also refuses an amount of the fuel
+that does not fit into the tanks of the aircraft.
+
+The original writes the fuel of the aircraft once per second, while the
+amount of the fuel rises from the amount that the aircraft carries to the
+amount that the request asks for, when the order carries a duration.
+
+The electronic flight bag of the aircraft also knows the weight of the
+aircraft without the fuel. The original writes the weight into the local
+variable `L:MD11_EFB_PAYLOAD_ZFW` in pounds, reads it back the same way and
+then pulses the local variable `L:MD11_EFB_READ_READY` from zero to one, so
+that the aircraft applies the load. The route of the fuel of the MD-11 does
+not need that step, because it writes the tanks of the aircraft itself.
 
 ## `POST /ini/setfuel`
 
@@ -214,7 +254,9 @@ The answer of the route follows this chain:
 4. an order without a duration writes the fuel at once, an order with a
    duration writes the fuel in the background. The answer names the mode in
    the field `mode` and the amount of the fuel in the fields `currentFuelKg`,
-   `finalFuelKg` and `finalFuelLb`.
+   `finalFuelKg` and `finalFuelLb`. A write that the aircraft does not
+   confirm answers `500` with the message of the failure in the field
+   `error`.
 
 ## `GET /efbx/fenix/fuel/capacity`
 
@@ -290,15 +332,18 @@ and the client of the service of the FS Labs aircraft lives in
 
 The port keeps the validation chain, the answers and the names of the
 adapters of the original. It writes the fuel of the BlueBird 757, the
-iniBuilds aircraft, the FlyByWire aircraft, the FS Labs aircraft and the
-Fenix aircraft.
+iniBuilds aircraft, the FlyByWire aircraft, the FS Labs aircraft, the Fenix
+aircraft and the TFDi MD-11.
 
 The port does not speak the CommBus of the simulator yet, so the iniBuilds
 A380 and the iniBuilds A220 report that honestly. It does not speak the FS
-Actions tool, so the PMDG aircraft report that honestly. It does not drive
-the electronic flight bag of the MD-11 yet, so the fuel of the TFDi MD-11
-reports that honestly and the route of the MD-11 keeps the validation chain
-of the original.
+Actions tool, so the PMDG aircraft report that honestly.
+
+The port reads a local variable of the simulator through the same seam that
+writes it: the SimConnect adapter asks the simulator for the data of the user
+aircraft with a data definition of one number and waits two seconds for the
+answer. The port reads the option of the extended range of the MD-11 on
+every order, where the original keeps the answer for ten seconds.
 
 The port does not hold a plan of SimBrief yet, because the import of the
 plan into the electronic flight bag of the Fenix aircraft needs the hidden

@@ -161,25 +161,65 @@ pub(crate) async fn tfdi_md11_set_fuel(
     let current_fuel_kg = current_total_fuel_kg(&state);
 
     // The original writes the fuel of the MD-11 through the electronic flight
-    // bag of the aircraft, which needs the register of the fuel, the direct
-    // tanks and the signal that the load is ready. The port does not speak
-    // that protocol yet.
-    let detail = "The electronic flight bag of the TFDi MD-11 is not available to the port yet.";
-    error_response(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        json!({
-            "success": false,
-            "error": detail,
+    // bag of the aircraft: it writes the register of the fuel, reads it back
+    // and writes the tanks of the aircraft only when the register holds the
+    // amount that it asked for.
+    let ops = match aircraft_ops(&state) {
+        Ok(ops) => ops,
+        Err(detail) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({
+                    "success": false,
+                    "error": detail,
+                }),
+            );
+        }
+    };
+
+    if duration > 0 {
+        // The original ramps the fuel of the aircraft up in the background
+        // and answers the request at once.
+        super::aircraft_fuel::spawn_tfdi_md11_progressive_fuel(
+            std::sync::Arc::clone(&ops),
+            current_fuel_kg,
+            final_fuel_kg,
+            duration,
+        );
+        return json_response(json!({
+            "success": true,
             "aircraft": "TFDi MD-11",
-            "mode": if duration <= 0 { "instant" } else { "progressive" },
+            "mode": "progressive",
             "currentFuelKg": round_to_even(current_fuel_kg, 1),
             "finalFuelKg": round_to_even(final_fuel_kg, 1),
             "finalFuelLb": round_to_even(
                 final_fuel_kg * super::aircraft_fuel::POUNDS_PER_KILOGRAM,
                 1,
             ),
-        }),
-    )
+            "duration": duration,
+        }));
+    }
+
+    match super::aircraft_fuel::write_tfdi_md11_fuel(&ops, final_fuel_kg).await {
+        Ok(_) => json_response(json!({
+            "success": true,
+            "aircraft": "TFDi MD-11",
+            "mode": "instant",
+            "currentFuelKg": round_to_even(current_fuel_kg, 1),
+            "finalFuelKg": round_to_even(final_fuel_kg, 1),
+            "finalFuelLb": round_to_even(
+                final_fuel_kg * super::aircraft_fuel::POUNDS_PER_KILOGRAM,
+                1,
+            ),
+        })),
+        Err(detail) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({
+                "success": false,
+                "error": detail,
+            }),
+        ),
+    }
 }
 
 /// The response of `GET /efbx/fenix/fuel/capacity`.
