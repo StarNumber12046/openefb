@@ -734,7 +734,7 @@ pub fn menu_entries(state: &Value) -> Vec<String> {
 }
 
 /// Whether the menu of GSX is shown.
-fn menu_shown(state: &Value) -> bool {
+pub fn menu_shown(state: &Value) -> bool {
     let snapshot = state.get("Snapshot").or_else(|| state.get("snapshot"));
     state
         .get("MenuShown")

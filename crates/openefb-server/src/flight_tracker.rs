@@ -353,6 +353,18 @@ struct TrackerState {
     live_track_revisions: Vec<TrackResponse>,
     /// The moment when the answer of the live track was built.
     live_track_built_at: Option<Instant>,
+    /// The flight of the pilot that the connector offered for the
+    /// disembarkation.
+    offered_arrival: Option<String>,
+}
+
+/// The arrival that the tracker finished.
+#[derive(Clone, Debug)]
+pub(crate) struct CompletedArrival {
+    /// The identifier of the flight.
+    pub id: String,
+    /// The reason why the flight of the pilot broke.
+    pub break_reason: Option<String>,
 }
 
 /// The tracker of the flight of the pilot.
@@ -392,6 +404,25 @@ impl FlightTracker {
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         guard.connected = false;
         guard.break_because_disconnected(utc);
+    }
+
+    /// The arrival that the tracker finished and that nobody offered yet.
+    ///
+    /// The original offers the disembarkation of an arrival when it writes
+    /// the flight of the pilot into the logbook of the account.
+    pub(crate) fn take_completed_arrival(&self) -> Option<CompletedArrival> {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let current = guard.current.as_ref()?;
+        current.completed_utc.as_ref()?;
+        if guard.offered_arrival.as_deref() == Some(current.id.as_str()) {
+            return None;
+        }
+        let arrival = CompletedArrival {
+            id: current.id.clone(),
+            break_reason: current.break_reason.clone(),
+        };
+        guard.offered_arrival = Some(arrival.id.clone());
+        Some(arrival)
     }
 
     /// The flight that the connector follows.

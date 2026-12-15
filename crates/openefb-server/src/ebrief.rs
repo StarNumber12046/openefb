@@ -142,15 +142,24 @@ fn turnaround(state: &AppState) -> (Value, i64, SystemTime) {
     let reset_safe = reset_reason.is_none();
     let reset_reason = reset_reason.unwrap_or_default();
 
-    // The port does not run the disembarkation of an arrival yet, so the
-    // phase of the disembarkation is always the idle phase.
-    let arrival_id = String::new();
-    let disembarkation_phase = IDLE;
-    let disembarkation_error = String::new();
-    let secure_phase = NOT_AVAILABLE;
+    // The original publishes the offer of the disembarkation of the arrival
+    // beside the state of the turnaround.
+    let facts = state.disembarkation().facts();
+    let arrival_id = facts.id.clone();
+    let disembarkation_phase = if facts.id.is_empty() {
+        IDLE.to_owned()
+    } else {
+        facts.phase.clone()
+    };
+    let disembarkation_error = facts.error.clone();
+    let secure_phase = if facts.id.is_empty() {
+        NOT_AVAILABLE.to_owned()
+    } else {
+        facts.secure_phase.clone()
+    };
 
     let disembarkation_owned = matches!(
-        disembarkation_phase,
+        disembarkation_phase.as_str(),
         "requesting" | "triggered" | "completing" | "failed"
     );
     let departure_owned = !matches!(
@@ -164,9 +173,9 @@ fn turnaround(state: &AppState) -> (Value, i64, SystemTime) {
         gsx_recovery,
         reset_safe: &reset_safe,
         reset_reason: &reset_reason,
-        disembarkation_phase,
+        disembarkation_phase: &disembarkation_phase,
         disembarkation_error: &disembarkation_error,
-        secure_phase,
+        secure_phase: &secure_phase,
         arrival_shutdown_pending: false,
         departure_phase: &departure_phase,
         gsx_job_active,
@@ -181,8 +190,8 @@ fn turnaround(state: &AppState) -> (Value, i64, SystemTime) {
         &phase,
         &owner,
         &arrival_id,
-        disembarkation_phase,
-        secure_phase,
+        &disembarkation_phase,
+        &secure_phase,
         &gsx_job_id,
         &gsx_job_phase,
         &plan_id,
@@ -654,30 +663,137 @@ fn busy_service(snapshot: Option<&Value>) -> bool {
     })
 }
 
-/// The response of `GET /efbx/disembarkation/status`.
+/// The response of `POST /efbx/turnaround/action`.
 ///
-/// The original publishes the state of the disembarkation that the operator
-/// started for the arrival.
-pub(crate) async fn disembarkation_status(
-    State(_state): State<AppState>,
+/// The original lets the operator press one of the two buttons of the
+/// electronic briefing. The route refuses the action when the state of the
+/// turnaround changed since the frontend read it, or when the button of the
+/// action is not one of the buttons that the connector offers.
+pub(crate) async fn turnaround_action(
+    State(state): State<AppState>,
     method: Method,
+    request: Request,
 ) -> Response {
-    if method != Method::GET {
-        return super::frontend_api::unknown_post_endpoint("/efbx/disembarkation/status");
+    if method != Method::POST {
+        return super::frontend_api::unknown_post_endpoint("/efbx/turnaround/action");
     }
 
-    // The port does not start the disembarkation of an arrival yet, so the
-    // offer of the disembarkation is always empty.
-    let payload = json!({
-        "id": "",
-        "phase": IDLE,
-        "method": "",
-        "error": "",
-        "securePhase": NOT_AVAILABLE,
-        "secureError": "",
-    });
+    let body = match read_json_object(request).await {
+        Ok(body) => body,
+        Err(message) => {
+            let (payload, _, _) = turnaround(&state);
+            return conflict(json!({
+                "success": false,
+                "error": message,
+                "status": payload,
+            }));
+        }
+    };
 
-    json_response(StatusCode::OK, payload, 0, SystemTime::now())
+    // The original reads the revision of the state and refuses the action
+    // when the state changed since the frontend read it.
+    let revision = body.get("revision").and_then(Value::as_i64).unwrap_or(-1);
+    let action = body
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+
+    let (payload, current_revision, _) = turnaround(&state);
+    if revision != current_revision {
+        return conflict(json!({
+            "success": false,
+            "error": "turnaround_state_changed",
+            "status": payload,
+        }));
+    }
+
+    // The original accepts the action when one of the buttons of the state
+    // carries its name and when the button is enabled.
+    let authorised = enabled_button(&payload, &action);
+    // The original also accepts the decision of the cleanup of the arrival
+    // while the arrival waits for it.
+    let cleanup_decision = payload
+        .get("phase")
+        .and_then(Value::as_str)
+        .is_some_and(|phase| phase == "ARRIVAL_CLEANUP")
+        && matches!(
+            action.as_str(),
+            "arrival.cleanup.decline" | "arrival.cleanup.secure"
+        );
+    if !authorised && !cleanup_decision {
+        return conflict(json!({
+            "success": false,
+            "error": "turnaround_action_unavailable",
+            "status": payload,
+        }));
+    }
+
+    if action == "arrival.cleanup.decline" {
+        // The original refuses the decision when the disembarkation of the
+        // arrival does not wait for it any more.
+        if let Err(message) = state.disembarkation().decline_cleanup() {
+            let (payload, _, _) = turnaround(&state);
+            return conflict(json!({
+                "success": false,
+                "error": message,
+                "status": payload,
+            }));
+        }
+    }
+
+    let (payload, _, _) = turnaround(&state);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "success": true,
+            "authorised": true,
+            "status": payload,
+        }),
+        current_revision,
+        SystemTime::now(),
+    )
+}
+
+/// Whether one of the buttons of the state of the turnaround carries the name
+/// of the action and is enabled.
+fn enabled_button(status: &Value, action: &str) -> bool {
+    let Some(actions) = status.get("actions").and_then(Value::as_object) else {
+        return false;
+    };
+    actions.values().any(|button| {
+        button
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && button
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id == action)
+    })
+}
+
+/// Reads the body of a request as a JSON object.
+async fn read_json_object(request: Request) -> Result<Value, String> {
+    let body = axum::body::to_bytes(request.into_body(), 64 * 1024)
+        .await
+        .map_err(|_| "The request body is too large.".to_owned())?;
+    let text = String::from_utf8_lossy(&body);
+    if text.trim().is_empty() {
+        return Ok(Value::Object(serde_json::Map::new()));
+    }
+    match serde_json::from_str::<Value>(&text) {
+        Ok(value) if value.is_object() => Ok(value),
+        _ => Err("The request body could not be read.".to_owned()),
+    }
+}
+
+/// A JSON answer with the status of the connector.
+fn conflict(value: Value) -> Response {
+    let mut response = json_response(StatusCode::CONFLICT, value, 0, SystemTime::now());
+    *response.status_mut() = StatusCode::CONFLICT;
+    response
 }
 
 /// The response of `GET /efbx/msfs/jetway`.

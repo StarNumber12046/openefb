@@ -35,7 +35,7 @@ use super::AppState;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 /// The detail of an aircraft that eBrief does not support.
-const UNSUPPORTED_AIRCRAFT: &str =
+pub(crate) const UNSUPPORTED_AIRCRAFT: &str =
     "This aircraft is not supported by eBrief, or its aircraft folder has not been identified yet.";
 
 /// The response of `POST /efbx/fuel/set`.
@@ -420,8 +420,28 @@ pub(crate) async fn reset_aircraft(
     let preserve_fuel_levels =
         options.get("preserveFuelLevels").and_then(Value::as_bool) == Some(true);
 
+    let (status, payload) = reset_aircraft_state(&state, preserve_fuel_levels).await;
+    let mut response = json_response(payload);
+    *response.status_mut() = status;
+    response
+}
+
+/// Resets the fuel and the payload of the aircraft.
+///
+/// The original answers the route of the reset with the state of the fuel and
+/// the state of the payload. The disembarkation of an arrival calls the same
+/// route of the original, so the port shares the same work with it.
+pub(crate) async fn reset_aircraft_state(
+    state: &AppState,
+    preserve_fuel_levels: bool,
+) -> (StatusCode, Value) {
+    let routes = aircraft_routes(state);
+    if !routes.supported {
+        return reset_failure_value(UNSUPPORTED_AIRCRAFT);
+    }
+
     if let Some(reason) = aircraft_reset_block_reason(&state.sim_state.snapshot()) {
-        return error_response(
+        return (
             StatusCode::CONFLICT,
             json!({
                 "success": false,
@@ -434,7 +454,7 @@ pub(crate) async fn reset_aircraft(
     }
 
     let Some(ops) = state.aircraft_ops() else {
-        return reset_failure("SimConnect is not connected.");
+        return reset_failure_value("SimConnect is not connected.");
     };
 
     let tanks = ops.fuel_tanks();
@@ -446,7 +466,7 @@ pub(crate) async fn reset_aircraft(
     if !preserve_fuel_levels
         && (!total_fuel_capacity_kg.is_finite() || total_fuel_capacity_kg <= 0.0)
     {
-        return error_response(
+        return (
             StatusCode::CONFLICT,
             json!({
                 "success": false,
@@ -491,30 +511,34 @@ pub(crate) async fn reset_aircraft(
         "One or more aircraft reset routes failed."
     };
 
-    let mut response = json_response(json!({
-        "success": success,
-        "error": if success { Value::Null } else { Value::String("aircraft_reset_partially_failed".to_owned()) },
-        "detail": detail,
-        "aircraftReset": success,
-        "totalFuelCapacityKg": if preserve_fuel_levels {
-            Value::Null
-        } else {
-            Value::from(round_to_even(total_fuel_capacity_kg, 1))
-        },
-        "targetFuelKg": match target_fuel_kg {
-            Some(value) => Value::from(value),
-            None => Value::Null,
-        },
-        "fuelLevelsPreserved": preserve_fuel_levels,
-        "passengerCount": 0,
-        "cargoWeightKg": 0,
-        "fuel": fuel_result.clone().unwrap_or(Value::Null),
-        "payload": payload_result.clone().unwrap_or(Value::Null),
-    }));
-    if !success {
-        *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-    }
-    response
+    let status = if success {
+        StatusCode::OK
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    (
+        status,
+        json!({
+            "success": success,
+            "error": if success { Value::Null } else { Value::String("aircraft_reset_partially_failed".to_owned()) },
+            "detail": detail,
+            "aircraftReset": success,
+            "totalFuelCapacityKg": if preserve_fuel_levels {
+                Value::Null
+            } else {
+                Value::from(round_to_even(total_fuel_capacity_kg, 1))
+            },
+            "targetFuelKg": match target_fuel_kg {
+                Some(value) => Value::from(value),
+                None => Value::Null,
+            },
+            "fuelLevelsPreserved": preserve_fuel_levels,
+            "passengerCount": 0,
+            "cargoWeightKg": 0,
+            "fuel": fuel_result.clone().unwrap_or(Value::Null),
+            "payload": payload_result.clone().unwrap_or(Value::Null),
+        }),
+    )
 }
 
 /// The routes of the loaded aircraft.
@@ -799,15 +823,24 @@ fn loading_check_failure(detail: &str) -> Response {
 
 /// The answer of the connector when the aircraft reset failed.
 fn reset_failure(detail: &str) -> Response {
-    let mut response = json_response(json!({
-        "success": false,
-        "error": "aircraft_reset_failed",
-        "detail": detail,
-        "formResetAllowed": true,
-        "aircraftReset": false,
-    }));
-    *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+    let (status, payload) = reset_failure_value(detail);
+    let mut response = json_response(payload);
+    *response.status_mut() = status;
     response
+}
+
+/// The answer of the connector when the aircraft reset failed.
+fn reset_failure_value(detail: &str) -> (StatusCode, Value) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        json!({
+            "success": false,
+            "error": "aircraft_reset_failed",
+            "detail": detail,
+            "formResetAllowed": true,
+            "aircraftReset": false,
+        }),
+    )
 }
 
 /// A JSON response with the content type of the original connector.

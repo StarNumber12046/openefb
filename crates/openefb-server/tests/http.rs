@@ -9554,13 +9554,429 @@ fn publishes_the_state_of_the_disembarkation() {
     );
     assert_eq!(response.status, 200);
     let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
-    // The port does not start the disembarkation of an arrival yet.
+    // The original publishes an empty offer when no arrival waits for its
+    // disembarkation.
     assert_eq!(body["id"], serde_json::json!(""));
     assert_eq!(body["phase"], serde_json::json!("idle"));
     assert_eq!(body["method"], serde_json::json!(""));
     assert_eq!(body["error"], serde_json::json!(""));
     assert_eq!(body["securePhase"], serde_json::json!("not_available"));
     assert_eq!(body["secureError"], serde_json::json!(""));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_disembarkation_of_an_unsupported_aircraft() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/disembarkation/start",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"flight-1","method":"msfs_instant"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["code"],
+        serde_json::json!("disembarkation_start_failed")
+    );
+    assert_eq!(
+        body["error"],
+        serde_json::json!(
+            "This aircraft is not supported by eBrief, or its aircraft folder has not been identified yet."
+        )
+    );
+    assert_eq!(body["status"]["phase"], serde_json::json!("idle"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_disembarkation_with_an_unknown_method() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "ini-a220");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/disembarkation/start",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"flight-1","method":"telepathy"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Choose GSX or MSFS Instant to commence disembarkation.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_disembarkation_without_a_current_arrival() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "ini-a220");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/disembarkation/start",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"flight-1","method":"msfs_instant"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("This arrival is no longer current.")
+    );
+    assert_eq!(body["status"]["phase"], serde_json::json!("idle"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_disembarkation_of_an_aircraft_that_moves() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "ini-a220");
+    let token = shell_token(&server);
+    server.offer_disembarkation("flight-1", None, "Adapter Aircraft");
+
+    let mut state = server.sim_state();
+    state.location.ground_speed = 3.0;
+    server.publish_sim_state(state);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/disembarkation/start",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"flight-1","method":"msfs_instant"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("The aircraft is moving (3.0 kt).")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn completes_the_disembarkation_of_msfs_instant() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_adapter_aircraft(&frontend, "ini-a220");
+    let token = shell_token(&server);
+    server.offer_disembarkation("flight-1", None, "Adapter Aircraft");
+
+    // The original publishes the offer of the arrival beside the state of
+    // the turnaround.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/disembarkation/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["id"], serde_json::json!("flight-1"));
+    assert_eq!(body["phase"], serde_json::json!("offered"));
+    assert_eq!(body["method"], serde_json::json!(""));
+    assert_eq!(body["securePhase"], serde_json::json!("not_requested"));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/turnaround/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    let status: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(status["phase"], serde_json::json!("ARRIVAL_READY"));
+    assert_eq!(
+        status["actions"]["right"]["id"],
+        serde_json::json!("disembarkation.start")
+    );
+
+    // The instant disembarkation clears the payload of the aircraft.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/disembarkation/start",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"flight-1","method":"msfs_instant"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["id"], serde_json::json!("flight-1"));
+    assert_eq!(body["phase"], serde_json::json!("completed"));
+    assert_eq!(body["error"], serde_json::json!(""));
+    assert_eq!(
+        aircraft
+            .written_payload
+            .lock()
+            .map(|payload| payload.len())
+            .unwrap_or_default(),
+        2
+    );
+
+    // The original waits for the cleanup of the aircraft.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/turnaround/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    let status: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(status["phase"], serde_json::json!("ARRIVAL_CLEANUP"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_completion_without_a_current_arrival() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "ini-a220");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/disembarkation/complete",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"flight-1"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("This arrival is no longer current.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_completion_of_an_arrival_that_does_not_deboard() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "ini-a220");
+    let token = shell_token(&server);
+    server.offer_disembarkation("flight-1", None, "Adapter Aircraft");
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/disembarkation/complete",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"flight-1"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("GSX deboarding is not currently active.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_security_of_the_aircraft_without_a_current_arrival() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "ini-a220");
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/disembarkation/secure-aircraft",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"flight-1"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("This completed disembarkation is no longer current.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_turnaround_action_of_a_changed_state() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/turnaround/action",
+        &[("X-EFBX-Access", &token)],
+        br#"{"revision":9999,"action":"order"}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("turnaround_state_changed"));
+    assert!(body["status"]["phase"].is_string(), "{body}");
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_turnaround_action_that_the_connector_does_not_offer() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/turnaround/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    let status: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    let revision = status["revision"]
+        .as_i64()
+        .expect("a revision of the state");
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/turnaround/action",
+        &[("X-EFBX-Access", &token)],
+        format!(r#"{{"revision":{revision},"action":"nonsense"}}"#).as_bytes(),
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("turnaround_action_unavailable")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn accepts_the_order_of_the_turnaround() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/turnaround/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    let status: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    let revision = status["revision"]
+        .as_i64()
+        .expect("a revision of the state");
+    // The original accepts the action of one of the buttons that it offers
+    // and that it enables.
+    let action = ["left", "right"]
+        .iter()
+        .find_map(|side| {
+            let button = &status["actions"][side];
+            if button["enabled"] == serde_json::json!(true) {
+                button["id"].as_str().map(str::to_owned)
+            } else {
+                None
+            }
+        })
+        .expect("an enabled button of the turnaround");
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/turnaround/action",
+        &[("X-EFBX-Access", &token)],
+        format!(r#"{{"revision":{revision},"action":"{action}"}}"#).as_bytes(),
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["authorised"], serde_json::json!(true));
+    assert!(body["status"]["phase"].is_string(), "{body}");
+
+    server.shutdown();
+}
+
+#[test]
+fn declines_the_cleanup_of_the_arrival() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "ini-a220");
+    let token = shell_token(&server);
+    server.offer_disembarkation("flight-1", None, "Adapter Aircraft");
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/disembarkation/start",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"flight-1","method":"msfs_instant"}"#,
+    );
+    assert_eq!(response.status, 200);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/turnaround/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    let status: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(status["phase"], serde_json::json!("ARRIVAL_CLEANUP"));
+    let revision = status["revision"]
+        .as_i64()
+        .expect("a revision of the state");
+
+    // The original accepts the decision of the cleanup of the arrival while
+    // the arrival waits for it.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/turnaround/action",
+        &[("X-EFBX-Access", &token)],
+        format!(r#"{{"revision":{revision},"action":"arrival.cleanup.decline"}}"#).as_bytes(),
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["authorised"], serde_json::json!(true));
+    assert_eq!(
+        body["status"]["disembarkation"]["securePhase"],
+        serde_json::json!("declined")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn forgets_the_offer_of_the_disembarkation_when_the_aircraft_moves() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "ini-a220");
+    let token = shell_token(&server);
+    server.offer_disembarkation("flight-1", None, "Adapter Aircraft");
+
+    let mut state = server.sim_state();
+    state.location.ground_speed = 4.0;
+    server.publish_sim_state(state);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/disembarkation/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["id"], serde_json::json!(""));
+    assert_eq!(body["phase"], serde_json::json!("idle"));
+    assert_eq!(body["securePhase"], serde_json::json!("not_available"));
 
     server.shutdown();
 }

@@ -34,6 +34,7 @@ mod cloud_api;
 mod connector_api;
 mod connector_http;
 mod device_identity;
+mod disembarkation;
 mod door_api;
 mod door_core;
 mod ebrief;
@@ -151,6 +152,8 @@ pub struct ServerHandle {
     sim_state: Arc<sim_state::SimStateStore>,
     /// The tracker of the flight of the pilot.
     flight_tracker: Arc<flight_tracker::FlightTracker>,
+    /// The offer of the disembarkation of an arrival.
+    disembarkation: Arc<disembarkation::Disembarkation>,
     account_status: Arc<std::sync::RwLock<sim_state::AccountStatus>>,
     nav_packs: Arc<nav_pack::NavPackStore>,
     simulator: Option<sim_bridge::SimulatorHandle>,
@@ -283,12 +286,34 @@ impl ServerHandle {
         // The original hands every snapshot of the simulator to the tracker
         // of the flight, so the port does the same.
         self.flight_tracker.observe(&state);
+        // The original offers the disembarkation of an arrival when the
+        // flight of the pilot ends.
+        if let Some(arrival) = self.flight_tracker.take_completed_arrival() {
+            let aircraft = state.title.clone().unwrap_or_default();
+            self.disembarkation
+                .offer(&arrival.id, arrival.break_reason.as_deref(), &aircraft);
+        }
         self.sim_state.publish(state);
     }
 
     /// Removes the published snapshot of the simulator.
     pub fn clear_sim_state(&self) {
         self.sim_state.clear();
+    }
+
+    /// Offers the disembarkation of an arrival.
+    ///
+    /// The original offers the disembarkation of an arrival when the flight
+    /// of the pilot ends, and it forgets the offer when the flight broke.
+    /// The port offers it from the tracker of the flight, and this seam lets
+    /// the shell and the tests offer an arrival directly.
+    pub fn offer_disembarkation(
+        &self,
+        flight_id: &str,
+        break_reason: Option<&str>,
+        aircraft: &str,
+    ) {
+        self.disembarkation.offer(flight_id, break_reason, aircraft);
     }
 
     /// The published snapshot of the simulator.
@@ -963,6 +988,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // `FlightTracker`, so the port keeps the tracker in the state of the
     // server.
     let flight_tracker = Arc::new(flight_tracker::FlightTracker::default());
+    // The original keeps the offer of the disembarkation of an arrival in a
+    // static field, so the port keeps it in the state of the server.
+    let disembarkation = Arc::new(disembarkation::Disembarkation::new());
     let account_status = Arc::new(std::sync::RwLock::new(sim_state::AccountStatus::default()));
     let nav_packs = Arc::new(nav_pack::default_store(config.frontend_root.clone()));
     // The original keeps the lifecycle of the connector in the process, so it
@@ -1080,6 +1108,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         gsx_restart_gate: Arc::new(tokio::sync::Mutex::new(())),
         gsx_turnaround: Arc::new(gsx::Turnaround::new()),
         ebrief_turnaround: Arc::new(ebrief::TurnaroundStatus::new()),
+        disembarkation: Arc::clone(&disembarkation),
         cloud: Arc::clone(&cloud),
         weather: Arc::clone(&weather),
         backgrounds: Arc::new(backgrounds::BackgroundSync::default()),
@@ -1139,6 +1168,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         session_authenticated,
         sim_state,
         flight_tracker,
+        disembarkation: Arc::clone(&disembarkation),
         account_status,
         nav_packs,
         simulator: None,
@@ -1315,7 +1345,15 @@ async fn dispatch(
         "/efbx/screenshots/delete" => screenshots::delete(State(state), method, request).await,
         "/efbx/screenshots/share" => screenshots::share(State(state), method, request).await,
         "/efbx/turnaround/status" => ebrief::turnaround_status(State(state), method).await,
-        "/efbx/disembarkation/status" => ebrief::disembarkation_status(State(state), method).await,
+        "/efbx/turnaround/action" => ebrief::turnaround_action(State(state), method, request).await,
+        "/efbx/disembarkation/status" => disembarkation::status(State(state), method).await,
+        "/efbx/disembarkation/start" => disembarkation::start(State(state), method, request).await,
+        "/efbx/disembarkation/complete" => {
+            disembarkation::complete(State(state), method, request).await
+        }
+        "/efbx/disembarkation/secure-aircraft" => {
+            disembarkation::secure_aircraft(State(state), method, request).await
+        }
         "/efbx/msfs/jetway" => {
             if method == Method::POST {
                 ebrief::native_jetway_post(State(state), method, request).await
@@ -1545,6 +1583,8 @@ struct AppState {
     gsx_turnaround: Arc<gsx::Turnaround>,
     /// The state of the turnaround that the electronic briefing publishes.
     ebrief_turnaround: Arc<ebrief::TurnaroundStatus>,
+    /// The offer of the disembarkation of an arrival.
+    disembarkation: Arc<disembarkation::Disembarkation>,
     /// The client and the endpoints of the efbX backend.
     cloud: Arc<cloud_api::CloudService>,
     /// The client and the endpoints of the services of the weather.
@@ -1812,6 +1852,14 @@ impl AppState {
     /// number of its changes in static fields.
     fn turnaround_status(&self) -> Arc<ebrief::TurnaroundStatus> {
         Arc::clone(&self.ebrief_turnaround)
+    }
+
+    /// The offer of the disembarkation of an arrival.
+    ///
+    /// The original keeps the offer in a static field and guards it with a
+    /// lock.
+    fn disembarkation(&self) -> Arc<disembarkation::Disembarkation> {
+        Arc::clone(&self.disembarkation)
     }
 
     /// The answer of the routes of the departure of GSX.

@@ -222,6 +222,14 @@ are defined in the [backend specification](backend-spec.md).
         and the two buttons of the operator.
   - [x] `GET /efbx/disembarkation/status` publishes the offer of the
         disembarkation of the arrival.
+  - [x] `POST /efbx/disembarkation/start` starts the disembarkation of the
+        arrival, either with GSX or with the instant reset of MSFS.
+  - [x] `POST /efbx/disembarkation/complete` ends the deboarding of GSX early
+        and clears the payload of the aircraft.
+  - [x] `POST /efbx/disembarkation/secure-aircraft` removes the equipment of
+        the passengers and closes the doors of the aircraft.
+  - [x] `POST /efbx/turnaround/action` accepts the order of the operator and
+        the decision of the cleanup of the arrival.
   - [x] `GET /efbx/msfs/jetway` and `POST /efbx/msfs/jetway` read and move
         the jetway of the simulator. They read the jetway data and the
         facilities of the extension of SimConnect that the original uses.
