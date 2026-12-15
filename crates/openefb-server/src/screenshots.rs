@@ -44,6 +44,13 @@ const METADATA_FILE: &str = "metadata.json";
 /// The name of the folder that holds the thumbnails of the screenshots.
 const THUMBNAIL_FOLDER: &str = ".thumb-cache";
 
+/// The largest picture that the share with the friends of the pilot accepts.
+const MAX_FRIEND_IMAGE_BYTES: usize = 1_572_864;
+
+/// The largest thumbnail that the share with the friends of the pilot
+/// accepts.
+const MAX_FRIEND_THUMBNAIL_BYTES: usize = 262_144;
+
 /// The caption that the original draws on the picture of a free account.
 const FREE_CAPTION: &str = "TAKEN IN EFBX FREE";
 
@@ -390,10 +397,12 @@ pub(crate) async fn delete(
 
 /// The response of `POST /efbx/screenshots/share`.
 ///
-/// The original shares a screenshot with the friends of the pilot. The
-/// account needs the Premium Apps entitlement and the sharing must be allowed
-/// in the settings of the account. The call to the backend of efbX waits for
-/// the replacement of the origin.
+/// The original shares a screenshot with the friends of the pilot. It asks
+/// the backend of efbX for the addresses of the files, sends the picture and
+/// its thumbnail to the storage and tells the backend that the share is
+/// complete. The account needs the Premium Apps entitlement and the address
+/// of the backend of efbX is configurable, because that backend is to be
+/// replaced.
 pub(crate) async fn share(
     State(state): State<AppState>,
     method: Method,
@@ -424,16 +433,209 @@ pub(crate) async fn share(
     let Some(root) = screenshots_root(&state) else {
         return share_error(&id, "Screenshot sharing settings are unavailable.");
     };
-    if find_image(&root, &safe_id).is_none() {
+    let Some(path) = find_image(&root, &safe_id) else {
         return share_error(&id, "Screenshot not found.");
-    }
-    if !sharing_allowed(&state) {
+    };
+    let Some(location_mode) = sharing_location(&state) else {
         return share_error(&id, "Screenshot sharing settings are unavailable.");
+    };
+
+    match share_with_friends(&state, &root, &path, &safe_id, &location_mode).await {
+        Ok(()) => json_response(
+            StatusCode::OK,
+            json!({
+                "success": true,
+                "id": id,
+                "error": Value::Null,
+            }),
+        ),
+        Err(error) => share_error(&id, &error),
+    }
+}
+
+/// Shares a screenshot with the friends of the pilot.
+///
+/// The original asks the backend of efbX to prepare the share, sends the
+/// picture and its thumbnail to the storage that the backend names and then
+/// tells the backend that the share is complete.
+async fn share_with_friends(
+    state: &AppState,
+    root: &Path,
+    path: &Path,
+    client_id: &str,
+    location_mode: &str,
+) -> Result<(), String> {
+    let Some(token) = state.social_access_token() else {
+        return Err("Not signed in".to_owned());
+    };
+    let Some(origin) = state.origin_proxy().social() else {
+        return Err("Screenshot sharing failed".to_owned());
+    };
+
+    let prepared = post_social(
+        state,
+        &token,
+        &format!("{origin}social/prepareScreenshotShare.php"),
+        &json!({ "clientScreenshotId": client_id }),
+    )
+    .await?;
+
+    // The original does not send the picture again when the backend says that
+    // the picture is already shared.
+    if prepared.get("alreadyShared").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
     }
 
-    // The original asks the backend of efbX for the share of the picture.
-    // The call waits for the replacement of the origin.
-    share_error(&id, "Screenshot sharing is unavailable.")
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let picture = image::load_from_memory(&bytes).map_err(|error| error.to_string())?;
+    let image = friend_jpeg(&picture, 1920, 1080, 82);
+    let thumbnail = friend_jpeg(&picture, 360, 240, 76);
+    if image.len() > MAX_FRIEND_IMAGE_BYTES || thumbnail.len() > MAX_FRIEND_THUMBNAIL_BYTES {
+        return Err("Compressed screenshot exceeds cloud sharing limits".to_owned());
+    }
+
+    upload_friend_object(state, &text_of(&prepared, "imageUploadUrl"), &image).await?;
+    upload_friend_object(state, &text_of(&prepared, "thumbnailUploadUrl"), &thumbnail).await?;
+
+    let metadata = read_metadata(root);
+    let entry = metadata.get(client_id).cloned().unwrap_or(Value::Null);
+    let taken_at = entry
+        .get("Timestamp")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| modified_time_utc(path))
+        .unwrap_or_default();
+
+    post_social(
+        state,
+        &token,
+        &format!("{origin}social/completeScreenshotShare.php"),
+        &json!({
+            "shareToken": text_of(&prepared, "shareToken"),
+            "flightId": entry
+                .get("FlightId")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            "aircraft": entry
+                .get("Aircraft")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown"),
+            "latitude": entry.get("Latitude").cloned().unwrap_or(Value::Null),
+            "longitude": entry.get("Longitude").cloned().unwrap_or(Value::Null),
+            "locationMode": location_mode,
+            "takenAt": taken_at,
+        }),
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// Asks the social service of efbX for the share of a screenshot.
+///
+/// The original reads the answer as a document of JSON and refuses it when
+/// the service does not say that it succeeded.
+async fn post_social(
+    state: &AppState,
+    token: &str,
+    url: &str,
+    payload: &Value,
+) -> Result<Value, String> {
+    let response = state
+        .origin_proxy()
+        .client()
+        .post(url)
+        .bearer_auth(token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_owned()))
+        .send()
+        .await
+        .map_err(|_| "Screenshot sharing failed".to_owned())?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|_| "Screenshot sharing failed".to_owned())?;
+    let document: Value = if text.trim().is_empty() {
+        Value::Object(Map::new())
+    } else {
+        serde_json::from_str(&text).map_err(|_| "Screenshot sharing failed".to_owned())?
+    };
+    if !status.is_success() || document.get("success").and_then(Value::as_bool) != Some(true) {
+        let message = document
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| document.get("error").and_then(Value::as_str))
+            .unwrap_or("Screenshot sharing failed");
+        return Err(message.to_owned());
+    }
+    Ok(document)
+}
+
+/// Sends a picture to the storage that the backend of efbX names.
+///
+/// The original accepts only the addresses of the storage of Cloudflare. The
+/// port accepts the addresses of any secure storage, because the storage of
+/// the replacement backend may be another one, and it accepts the addresses
+/// of the local host, so that the tests may use a mock.
+async fn upload_friend_object(state: &AppState, url: &str, bytes: &[u8]) -> Result<(), String> {
+    if !is_upload_url(url) {
+        return Err("Invalid screenshot upload URL".to_owned());
+    }
+    let response = state
+        .origin_proxy()
+        .client()
+        .put(url)
+        .header(header::CONTENT_TYPE, "image/jpeg")
+        .body(bytes.to_vec())
+        .send()
+        .await
+        .map_err(|_| "Screenshot storage upload failed".to_owned())?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Screenshot storage upload failed: {}",
+            response.status().as_u16()
+        ));
+    }
+    Ok(())
+}
+
+/// Tells whether an address names a storage that may hold a screenshot.
+///
+/// The original accepts only the addresses of HTTPS. The port accepts the
+/// addresses of the local host as well, so that the tests may use a mock.
+fn is_upload_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => !parsed.host_str().unwrap_or_default().is_empty(),
+        "http" => {
+            let Some(host) = parsed.host_str() else {
+                return false;
+            };
+            host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        }
+        _ => false,
+    }
+}
+
+/// Compresses a picture for the share with the friends of the pilot.
+///
+/// The original scales the picture down to the given size, keeps its shape
+/// and writes it as a JPEG document of the given quality.
+fn friend_jpeg(picture: &DynamicImage, max_width: u32, max_height: u32, quality: u8) -> Vec<u8> {
+    let scale = (max_width as f64 / picture.width() as f64)
+        .min(max_height as f64 / picture.height() as f64)
+        .min(1.0);
+    let width = ((picture.width() as f64 * scale).round() as u32).max(1);
+    let height = ((picture.height() as f64 * scale).round() as u32).max(1);
+    let small = picture
+        .resize_exact(width, height, image::imageops::FilterType::Triangle)
+        .to_rgb8();
+    let mut bytes = Vec::new();
+    let _ = write_jpeg_to(&small, &mut bytes, quality);
+    bytes
 }
 
 /// The full catalogue of the screenshots of the account.
@@ -1180,33 +1382,35 @@ fn query_value(query: &str, name: &str) -> Option<String> {
     })
 }
 
-/// Tells whether the account allows the sharing of the screenshots.
-fn sharing_allowed(state: &AppState) -> bool {
-    let Some(path) = state.app_data.settings_path() else {
-        return false;
-    };
-    let Ok(bytes) = std::fs::read(path) else {
-        return false;
-    };
-    let Ok(settings) = serde_json::from_slice::<Value>(&bytes) else {
-        return false;
-    };
-    let Some(root) = settings.get("root") else {
-        return false;
-    };
-    let Some(user) = root.get("loggedInUserID").and_then(Value::as_str) else {
-        return false;
-    };
-    let Some(screenshots) = settings.get(user).and_then(|user| user.get("screenshots")) else {
-        // The original allows the sharing when the account holds no setting
-        // of its own.
-        return true;
-    };
-    match screenshots.get("friendShareEnabled") {
-        Some(Value::Bool(enabled)) => *enabled,
-        Some(Value::String(enabled)) => enabled.eq_ignore_ascii_case("true"),
-        _ => false,
+/// Reads the setting of the sharing of the screenshots with the friends of
+/// the pilot.
+///
+/// The original reads the settings of the account from the file
+/// `Settings.json` and refuses the share when the file is missing, when the
+/// file does not name the signed-in account or when the file does not hold
+/// the account. The original does not ask whether the account allows the
+/// share, because the pilot asked for it by hand, but it reads the mode of
+/// the place of the picture.
+fn sharing_location(state: &AppState) -> Option<String> {
+    let path = state.app_data.settings_path()?;
+    let bytes = std::fs::read(path).ok()?;
+    let settings: Value = serde_json::from_slice(&bytes).ok()?;
+    let root = settings.get("root")?;
+    let user = root.get("loggedInUserID").and_then(Value::as_str)?;
+    if user.trim().is_empty() {
+        return None;
     }
+    let account = settings.get(user)?;
+    let Some(screenshots) = account.get("screenshots") else {
+        // The original allows the share when the account holds no setting of
+        // its own.
+        return Some("exact".to_owned());
+    };
+    let hidden = screenshots
+        .get("friendShareLocation")
+        .and_then(Value::as_str)
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("hidden"));
+    Some(if hidden { "hidden" } else { "exact" }.to_owned())
 }
 
 /// Rounds a number to the even neighbour, like .NET does.

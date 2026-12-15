@@ -4,10 +4,11 @@ The chart routes of the connector turn a chart of PDF into something the
 frontend can draw. Two of them work entirely on the local machine: the route
 that reads the geometry of a page and the route that returns the chart in the
 colours of the night. The third one, `GET /efbx/charts`, is a proxy of the
-efbX origin and is not part of the port yet.
+backend of efbX, and two more routes carry the tiles of the map and the tiles
+of the significant weather of SimBrief.
 
-The sources are the decompiled `ChartPdfGeometry.cs`, `ChartPdfTheme.cs` and
-`WebServer.cs` of `efbPro_Connector` under
+The sources are the decompiled `ChartPdfGeometry.cs`, `ChartPdfTheme.cs`,
+`ChartFileCache.cs` and `WebServer.cs` of `efbPro_Connector` under
 `tools/work/decompiled/efbX/efbPro_Connector/`.
 
 ## Access
@@ -305,6 +306,150 @@ The connector holds two gates and two caches.
 The theme holds a second gate of one place around the conversion itself. The
 answers that the cache holds are left out first in the order of their use.
 
+## `GET /efbx/charts`
+
+The route asks the backend of efbX for the list of the charts of the account
+and for the files of the charts. The query of the request names the endpoint
+of the service and the parameters of the call. The service answers with the
+list of the charts, with the chapters of a manual or with the bytes of a
+file.
+
+The endpoints that the original accepts are:
+
+| The endpoint | The answer |
+| --- | --- |
+| `listCharts` | the list of the charts of the account |
+| `airportCharts` | the list of the charts of an airport |
+| `chartFile` | the file of a chart |
+| `file` | a file of the service |
+| `manualChapters` | the chapters of a manual |
+| `manualPages` | the pages of a manual |
+| `manualFile` | the file of a manual |
+
+### Failures
+
+1. A request with a method other than `GET` answers `404` with the JSON of an
+   unknown endpoint.
+2. A request without a signed-in account answers `401` with
+   `{"status":"unauthorized","error":"Signed-in user unavailable"}`.
+3. A query whose endpoint is not one of the seven answers `400` with
+   `{"status":"invalid","error":"Invalid endpoint"}`.
+4. A service that does not answer in time answers `504` with
+   `{"status":"error","error":"Chart service timed out"}`.
+5. A service that cannot be reached answers `502` with
+   `{"status":"error","error":"Unable to reach chart service"}`.
+
+### The request of the service
+
+The connector copies the query of the request to the address of the service,
+so the service sees the same endpoint and the same parameters. It adds the
+access code of the account as a bearer token and the origin of the connector
+as the `Origin` header. It copies the `Accept` header of the request.
+
+The service is `https://api2.efbx.io/charts/getCharts.php`.
+
+### The answer of the service
+
+The connector forwards the status of the service and the bytes of its answer.
+It adds the headers:
+
+- `Content-Type` of the service, or `application/octet-stream`,
+- `Content-Disposition` of the service, when the service sends one,
+- `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`,
+- `Pragma: no-cache`,
+- `X-efbX-Chart-File-Cache: Hit` or `Miss`.
+
+### The cache of the files
+
+The connector keeps the files of the charts, but not the lists. The endpoints
+`chartFile`, `file` and `manualFile` are cached. The key of the cache is the
+SHA-256 of the access code, a newline, the address of the service, a newline
+and the `Accept` header of the request.
+
+The cache holds at most fifteen files and 134,217,728 bytes, and it refuses
+the files that are larger than 16,777,216 bytes.
+
+## `GET /efbx/tiles/*`
+
+The route carries the archives of the tiles of the map. The path holds the
+folder of the archive and the name of the file:
+
+```
+/efbx/tiles/<the folder>/<the archive>.pmtiles
+```
+
+### Failures
+
+1. A method other than `GET` or `HEAD` answers `405` with the header
+   `Allow: GET, HEAD` and the JSON `{"error":"Method not allowed"}`.
+2. A path that does not name an archive of the navigation data answers `400`
+   with `{"error":"Invalid tile archive path"}`.
+3. An archive of the navigation data that the original removed answers `410`
+   with `{"error":"Trial navigation archive has been removed."}`. The removed
+   archives are `airspaces/airways.pmtiles`,
+   `airspaces/waypoints_2608.pmtiles` and `airspaces/navaids_2608.pmtiles`.
+4. A service that cannot be reached answers `502` with
+   `{"error":"Tile server unavailable"}` and `Cache-Control: no-store`.
+
+The path of the archive must match:
+
+```
+\A(?:pmtiles3|airspaces)/[A-Za-z0-9_][A-Za-z0-9_. -]*\.pmtiles\z
+```
+
+### The request of the service
+
+The connector copies the query of the request to the address of the service
+and escapes the name of the archive. It asks for the archive without a
+compression, so that the ranges of the bytes stay the ranges of the file, and
+it copies the headers `Range`, `If-Range`, `If-None-Match` and
+`If-Modified-Since`.
+
+The service is `https://tiles.efbx.io/<the folder>/<the archive>`.
+
+### The answer of the service
+
+The connector forwards the status of the service, the type of the file and the
+headers `Accept-Ranges`, `Content-Range`, `ETag`, `Last-Modified`,
+`Cache-Control`, `Expires`, `Content-Encoding` and `Vary`. It adds the header
+`Access-Control-Expose-Headers` with the names of the headers that the
+frontend may read.
+
+## `GET /efbx/sigwx/*`
+
+The route carries the tiles of the significant weather of SimBrief. The path
+holds the key of the cycle, the zoom and the position of the tile:
+
+```
+/efbx/sigwx/<the key of the cycle>/<the zoom>/<the column>_<the row>.png
+```
+
+### Failures
+
+1. A method other than `GET` or `HEAD` answers `405` with the header
+   `Allow: GET, HEAD`.
+2. A path that does not hold a tile, a zoom that is not between 0 and 12, or a
+   tile that is outside the map answers `400`.
+3. A service that does not answer in time answers `504`.
+4. A service that cannot be reached answers `502`.
+
+### The request of the service
+
+The connector asks for the tile with the header
+`Accept: image/png,image/*;q=0.8,*/*;q=0.5` and the user agent
+`efbX SIGWX tile proxy`.
+
+The service is
+`https://www.simbrief.com/ofp/sigwx/tiling/tiles/<the key>/<the zoom>/<the
+column>_<the row>.png`.
+
+### The answer of the service
+
+The connector forwards the status and the type of the file. It adds the header
+`X-Content-Type-Options: nosniff` and the caching
+`Cache-Control: public, max-age=21600, immutable` for an answer that
+succeeded, or `Cache-Control: no-store` for an answer that failed.
+
 ## The port
 
 The Rust connector keeps the two local routes in
@@ -320,3 +465,8 @@ does not need.
 The port keeps the gate of the theme of two places and the gate of the
 conversion of one place. The gate of the geometry of one place answers `503`
 when a request waits for it for more than 30 seconds, as the original does.
+
+The three relays are in `crates/openefb-server/src/origin_proxy.rs`. The
+addresses of the services are the addresses of efbX and of its partners, and
+the environment may replace every address. The file `vendor.rs` holds the
+addresses and the names of their environment variables.

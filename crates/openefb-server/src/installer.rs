@@ -54,7 +54,7 @@ const ROUTE_MANUAL_REPO: &str = "WGE2Y4D";
 
 /// The reason that the port cannot write the record of an uninstall.
 const CLOUD_UNINSTALL_RECORD_UNAVAILABLE: &str =
-    "The application was removed locally; the record of the uninstall waits for the replacement of the origin.";
+    "The application was removed locally; the service of efbX for the record of the uninstall is not configured.";
 
 /// The state of the installation of an application.
 ///

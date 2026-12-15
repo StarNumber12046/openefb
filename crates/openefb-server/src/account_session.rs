@@ -11,11 +11,6 @@ use super::app_catalogue::AppCatalogueEntry;
 use super::device_identity::DeviceIdentityStore;
 use super::settings_file::{SettingsError, SettingsFile};
 
-const VALIDATE_URL: &str = "https://api2.efbx.io/auth/validate.php";
-const REFRESH_URL: &str = "https://api2.efbx.io/auth/refreshTokens.php";
-const APP_STREAM_URL: &str = "https://api2.efbx.io/version/checkVersion.php";
-const APP_CATALOGUE_URL: &str = "https://efbx.io/php/getUserApps.php";
-
 /// The user group that the original reports before the version check ran.
 const UNKNOWN_USER_GROUP: i64 = -1;
 
@@ -62,14 +57,37 @@ impl Default for AccountSessionConfig {
         Self {
             settings_path: app_data.join("efbX").join("Settings.json"),
             device_identity_path: local_app_data.join("efbX").join("DeviceIdentity.json"),
-            validate_url: VALIDATE_URL.to_owned(),
-            refresh_url: REFRESH_URL.to_owned(),
-            app_stream_url: APP_STREAM_URL.to_owned(),
-            app_catalogue_url: APP_CATALOGUE_URL.to_owned(),
+            validate_url: configured_address(
+                super::vendor::VALIDATE_VARIABLE,
+                super::vendor::VALIDATE,
+            ),
+            refresh_url: configured_address(
+                super::vendor::REFRESH_VARIABLE,
+                super::vendor::REFRESH,
+            ),
+            app_stream_url: configured_address(
+                super::vendor::APP_STREAM_VARIABLE,
+                super::vendor::APP_STREAM,
+            ),
+            app_catalogue_url: configured_address(
+                super::vendor::APP_CATALOGUE_VARIABLE,
+                super::vendor::APP_CATALOGUE,
+            ),
             time_zone: local_time_zone(),
             device_identity: None,
         }
     }
+}
+
+/// The address of a service of efbX, as the environment names it.
+///
+/// The original names the addresses of the services of efbX in its own code,
+/// and the port keeps them, so that the port works against the services of
+/// efbX. The environment may replace every address, so that the port may work
+/// against another backend later. An empty value in the environment disables
+/// the service that the address serves.
+fn configured_address(variable: &str, default: &str) -> String {
+    super::vendor::address(variable, default).unwrap_or_default()
 }
 
 /// The original `%APPDATA%\efbX` directory.

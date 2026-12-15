@@ -94,7 +94,7 @@ The service is `https://atis.info/api/<the name>` and it answers an array.
 The answer stays in the cache for 30 seconds under the key
 `faa-atis:<the name>`.
 
-## The routes that wait for the origin
+## The routes of the origin
 
 ### `POST /efbx/weather/metar`
 
@@ -107,15 +107,32 @@ request holds the names of the airports in `dataICAO`, separated by commas.
    airport whose name does not hold four letters or digits answers `400` with
    `{"error":"invalid_weather_stations"}`.
 3. A service that does not answer in time answers `504` with
-   `{"error":"weather_upstream_timeout"}`.
-4. A service that answers with a failure, with a body that is not JSON, or
-   with a JSON that is not an object answers `502` with
-   `{"error":"weather_upstream_error"}` or with
+   `{"error":"weather_upstream_error"}`.
+4. A service that answers with a failure answers `502` with
+   `{"error":"weather_upstream_error"}`.
+5. A service that answers with a body that is not JSON, or with a JSON that is
+   not an object, answers `502` with
    `{"error":"weather_upstream_invalid_response"}`.
-5. A failure of the relay answers `502` with
-   `{"error":"weather_upstream_unavailable"}`.
+
+The connector trims the names of the airports, writes them in upper case and
+keeps every name once.
+
+### The request of the service
+
+The connector asks for the weather with the header `Accept: application/json`
+and the user agent `efbX connector weather relay`.
 
 The service is `https://weather.efbx.io/v1/aviation?ids=<the airports>`.
+
+### The answer of the service
+
+The connector forwards the body of the service unchanged. It adds the headers:
+
+- `Content-Type: application/json; charset=utf-8`,
+- `Cache-Control: no-store`,
+- `X-Content-Type-Options: nosniff`,
+- `X-EFBX-Weather-Cache` and `X-EFBX-Weather-Partial`, when the service names
+  them.
 
 ### `GET /efbx/weather/precipitation/*`
 
@@ -128,15 +145,16 @@ the column and the row of the tile:
 
 1. A method other than `GET` or `HEAD` answers `405` with the header
    `Allow: GET, HEAD`.
-2. A path that does not hold a tile, a zoom that is not between 0 and 9, or a
-   tile that is outside the map answers `400` with `Cache-Control: no-store`.
+2. A path that does not hold a tile, or a zoom that is not between 0 and 9,
+   answers `400` with `Cache-Control: no-store`.
 3. A request without a signed-in account answers `401` with
    `Cache-Control: no-store`.
 4. A service that does not answer in time answers `504`.
-5. A failure of the relay answers `502`.
+5. A service that cannot be reached answers `502`.
 
 The answer carries the type, the caching and the entity tag of the service.
-A service that answers `304` answers `304` itself.
+A service that answers `304` answers `304` itself. The connector copies the
+header `If-None-Match` of the request.
 
 The service is `https://api2.efbx.io/weather/tile.php?z=<the zoom>&x=<the
 column>&y=<the row>` and it needs the access code of the account.
@@ -150,6 +168,10 @@ weather, the gate of every key and the endpoints of the services.
 The endpoints of the services default to the public services of the weather.
 The test suite points them at a mock service through
 `ServerHandle::set_weather_endpoints`.
+
+The two relays of the origin are in
+`crates/openefb-server/src/origin_proxy.rs`. Their addresses are the addresses
+of efbX, and the environment may replace every address.
 
 The port keeps the rounding of the middle of a number to the even neighbour,
 the way .NET rounds it, so that the key of the cache of the daylight stays

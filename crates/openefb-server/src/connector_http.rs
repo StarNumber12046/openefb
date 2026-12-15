@@ -24,7 +24,28 @@ const CACHE_CONTROL: HeaderName = HeaderName::from_static("cache-control");
 const ACCESS_ERROR: HeaderName = HeaderName::from_static("x-efbx-access-error");
 
 /// The only origin that may read the device identity from the connector.
-const ACCOUNT_PORTAL_ORIGIN: &str = "https://account.efbx.io";
+///
+/// The original names the portal of the account, and the port keeps the
+/// address of the original. The environment may replace it, so that the port
+/// may work against another portal later.
+const ACCOUNT_PORTAL_ORIGIN: &str = super::vendor::ACCOUNT_PORTAL;
+
+/// The address of the portal of the account.
+///
+/// The original names the portal of the account in the headers of the answer
+/// of the identity of the device. The environment may replace it.
+fn account_portal_origin() -> &'static str {
+    // The address of the environment lives as long as the process, so the
+    // port keeps it in a value that never changes.
+    static ORIGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ORIGIN.get_or_init(|| {
+        super::vendor::address(
+            super::vendor::ACCOUNT_PORTAL_VARIABLE,
+            ACCOUNT_PORTAL_ORIGIN,
+        )
+        .unwrap_or_else(|| ACCOUNT_PORTAL_ORIGIN.to_owned())
+    })
+}
 
 /// The route that serves the device identity to the account portal.
 const DEVICE_IDENTITY_ROUTE: &str = "/efbx/admin/macent";
@@ -72,10 +93,9 @@ fn apply_cors(headers: &mut HeaderMap, path: &str, enforcing: bool) {
     );
 
     if path == DEVICE_IDENTITY_ROUTE {
-        headers.insert(
-            ALLOW_ORIGIN,
-            HeaderValue::from_static(ACCOUNT_PORTAL_ORIGIN),
-        );
+        if let Ok(origin) = HeaderValue::from_str(account_portal_origin()) {
+            headers.insert(ALLOW_ORIGIN, origin);
+        }
         headers.insert(ALLOW_PRIVATE_NETWORK, HeaderValue::from_static("true"));
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return;

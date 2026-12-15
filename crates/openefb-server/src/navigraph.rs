@@ -83,10 +83,18 @@ impl Default for NavigraphStore {
 
 impl NavigraphStore {
     /// Builds the store of the credentials.
+    ///
+    /// The original names the address of the service of efbX in its own code,
+    /// and the port keeps it, so that the port works against the service of
+    /// efbX. The environment or the caller may replace it, so that the port
+    /// may work against another service later.
     pub(crate) fn new() -> Self {
         Self {
             users_root: RwLock::new(None),
-            origin: RwLock::new(None),
+            origin: RwLock::new(super::vendor::folder(
+                super::vendor::NAVIGRAPH_VARIABLE,
+                super::vendor::NAVIGRAPH,
+            )),
             client: Client::builder()
                 .timeout(AUTH_TIMEOUT)
                 .build()

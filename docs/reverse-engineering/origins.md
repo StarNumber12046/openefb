@@ -1,0 +1,107 @@
+# The addresses of the services of efbX
+
+The original connector names the addresses of the services of efbX and of its
+partners in its own code. The port keeps the same addresses, so that the port
+works against the services of efbX, and it lets the environment replace every
+address, so that the port may work against another backend later.
+
+The addresses and the names of their environment variables are in
+`crates/openefb-server/src/vendor.rs`. Every component of the connector that
+talks to a service reads its address from that file when it is built.
+
+## The rule of the environment
+
+Every address has the name of an environment variable. The port uses these
+rules:
+
+- The environment does not name the address: the port uses the address of the
+  original.
+- The environment names an address: the port uses that address.
+- The environment names an empty address: the port disables the service that
+  the address serves, as if the service could not be reached. The routes that
+  need the service answer the failure of the original.
+
+No address of the environment holds a token or another secret. The access code
+of the account and the token of the session travel in the requests, the way
+the original sends them.
+
+## The addresses
+
+| The variable | The address of the original | The service |
+| --- | --- | --- |
+| `OPENEFB_ORIGIN_REPOSITORY` | `https://repo.efbx.io/` | the packages of the applications |
+| `OPENEFB_ORIGIN_RECORDS` | `https://api2.efbx.io/` | the records of the installations |
+| `OPENEFB_ORIGIN_ORDER` | `https://efbx.io/php/` | the order of the applications |
+| `OPENEFB_ORIGIN_CHARTS` | `https://api2.efbx.io/charts/` | the charts of the account |
+| `OPENEFB_ORIGIN_TILES` | `https://tiles.efbx.io/` | the archives of the tiles of the map |
+| `OPENEFB_ORIGIN_SIGWX` | `https://www.simbrief.com/ofp/sigwx/tiling/tiles/` | the tiles of the significant weather |
+| `OPENEFB_ORIGIN_WEATHER` | `https://weather.efbx.io/v1/` | the weather of the airports |
+| `OPENEFB_ORIGIN_WEATHER_TILES` | `https://api2.efbx.io/weather/` | the tiles of the rain |
+| `OPENEFB_ORIGIN_SOCIAL` | `https://api2.efbx.io/` | the social network of efbX |
+| `OPENEFB_ORIGIN_NAVIGRAPH` | `https://efbx.io/php/` | the connection of Navigraph |
+| `OPENEFB_ORIGIN_HISTORY` | `https://vatsim-history.efbx.io/history/v1/` | the history of VATSIM |
+| `OPENEFB_ORIGIN_VALIDATE` | `https://api2.efbx.io/auth/validate.php` | the validation of the session |
+| `OPENEFB_ORIGIN_REFRESH` | `https://api2.efbx.io/auth/refreshTokens.php` | the renewal of the session |
+| `OPENEFB_ORIGIN_APP_STREAM` | `https://api2.efbx.io/version/checkVersion.php` | the stream of the installation |
+| `OPENEFB_ORIGIN_APP_CATALOGUE` | `https://efbx.io/php/getUserApps.php` | the catalogue of the applications of the account |
+| `OPENEFB_ORIGIN_APP_STORE` | `https://efbx.io/php/getAppStoreData.php` | the catalogue of the application store |
+| `OPENEFB_ORIGIN_BILLING` | `https://api2.efbx.io/billing/summary-paddle.php` | the summary of the billing account |
+| `OPENEFB_ORIGIN_ACCOUNT_PORTAL` | `https://account.efbx.io` | the portal of the account, which may read the identity of the device |
+
+The address of the repository, of the records and of the order is a folder, so
+that the port may append the name of a file to it. The address of the
+validation, of the renewal, of the stream, of the catalogue, of the store and
+of the billing is the whole address of the service.
+
+## The addresses of the original
+
+The sources are the decompiled `WebServer.cs`, `Program.cs`,
+`VatsimHistoryCache.cs` and `AirlineBackgroundSelection.cs` of
+`efbPro_Connector` under `tools/work/decompiled/efbX/efbPro_Connector/`.
+
+| The service | The address in the original |
+| --- | --- |
+| the package of an application | `https://repo.efbx.io/download.php?file=<the application>.zip&stream=<the stream>` |
+| the record of an installation | `https://api2.efbx.io/apps/addUserApp.php?stream=<the stream>` |
+| the record of a removal | `https://api2.efbx.io/apps/removeUserApp.php?stream=<the stream>` |
+| the stream of the installation | `https://api2.efbx.io/stream/update.php` |
+| the order of the applications | `https://efbx.io/php/updateUserApp.php?stream=<the stream>` |
+| the charts of the account | `https://api2.efbx.io/charts/getCharts.php` |
+| the archives of the tiles | `https://tiles.efbx.io/<the folder>/<the archive>` |
+| the tiles of the significant weather | `https://www.simbrief.com/ofp/sigwx/tiling/tiles/<the key>/<the zoom>/<the column>_<the row>.png` |
+| the weather of the airports | `https://weather.efbx.io/v1/aviation?ids=<the airports>` |
+| the tiles of the rain | `https://api2.efbx.io/weather/tile.php?z=<the zoom>&x=<the column>&y=<the row>` |
+| the share of a screenshot | `https://api2.efbx.io/social/prepareScreenshotShare.php` and `https://api2.efbx.io/social/completeScreenshotShare.php` |
+| the validation of the session | `https://api2.efbx.io/auth/validate.php` |
+| the renewal of the session | `https://api2.efbx.io/auth/refreshTokens.php` |
+| the version of the connector | `https://api2.efbx.io/version/checkVersion.php` |
+| the catalogue of the applications of the account | `https://efbx.io/php/getUserApps.php` |
+| the catalogue of the application store | `https://efbx.io/php/getAppStoreData.php` |
+| the summary of the billing account | `https://api2.efbx.io/billing/summary-paddle.php` |
+| the history of VATSIM | `https://vatsim-history.efbx.io/history/v1/` |
+
+## The origin of the account portal
+
+The original writes the address of the portal of the account in the header
+`Access-Control-Allow-Origin` of the answer of the identity of the device, so
+that only the portal may read it. The port keeps the address of the original
+and the environment may replace it.
+
+## The setters of the server
+
+The port also lets a program replace the address of a service while it runs.
+The test suite uses these setters to point a route at a mock service:
+
+- `ServerHandle::set_app_repository_origin`,
+- `ServerHandle::set_app_records_origin`,
+- `ServerHandle::set_app_order_origin`,
+- `ServerHandle::set_charts_origin`,
+- `ServerHandle::set_tiles_origin`,
+- `ServerHandle::set_sigwx_origin`,
+- `ServerHandle::set_weather_origin`,
+- `ServerHandle::set_weather_tiles_origin`,
+- `ServerHandle::set_social_origin`,
+- `ServerHandle::set_navigraph_origin`,
+- `ServerHandle::set_vatsim_history_origin`,
+- `ServerHandle::set_app_store_url`,
+- `ServerHandle::set_billing_summary_url`.

@@ -110,7 +110,7 @@ are defined in the [backend specification](backend-spec.md).
         manual of the installation and tells the backend of efbX about it.
   - [x] `GET /efbx/apps/stream` publishes the stream of the repository that the
         account may use.
-- [ ] Update check and installer coordination.
+- [x] Update check and installer coordination.
   - [x] `GET /efbx/apps/install/status` reports the state of the installation.
   - [x] `GET /efbx/apps/install/bin` serves the archive of an installed
         application.
@@ -167,30 +167,30 @@ are defined in the [backend specification](backend-spec.md).
         follows.
   - [x] `GET /efbx/flights/current/track` reports the live track of the route
         of the flight and the difference of its points.
-- [ ] Charts.
+- [x] Charts.
   - [x] `POST /efbx/charts/pdf-geometry` reads the straight lines of a page of a
         chart for the viewer of PDF.
   - [x] `POST /efbx/charts/theme` returns a chart in the colours of the night.
-  - [ ] `GET /efbx/charts` answers the list of the charts of the origin. It
-        waits for the replacement of the origin.
-  - [ ] `GET /efbx/tiles/*` and `GET /efbx/sigwx/*` proxy the tiles and the
-        weather of the origin. They wait for the replacement of the origin.
+  - [x] `GET /efbx/charts` answers the list of the charts of the origin. It
+        keeps the files of the charts in a cache, the way the original does.
+  - [x] `GET /efbx/tiles/*` and `GET /efbx/sigwx/*` proxy the tiles and the
+        weather of the origin.
 - [x] The manuals of the account (`/efbx/manuals/get`,
       `/efbx/manuals/render`, `/efbx/manuals/upload`,
       `/efbx/manuals/createfolder`, `/efbx/manuals/rename`,
       `/efbx/manuals/delete`, `/efbx/manuals/move`).
-- [ ] Weather.
+- [x] Weather.
   - [x] `GET /efbx/weather/vatsim-atis` relays the ATIS of every airport of
         VATSIM.
   - [x] `GET /efbx/weather/daylight` relays the sunrise and the sunset of a
         place.
   - [x] `GET /efbx/weather/faa-atis` relays the ATIS of an airport of the
         FAA.
-  - [ ] `POST /efbx/weather/metar` relays the weather of the airports to the
-        origin. It waits for the replacement of the origin.
-  - [ ] `GET /efbx/weather/precipitation/*` proxies the tiles of the rain of
-        the origin. It waits for the replacement of the origin.
-- [ ] Performance.
+  - [x] `POST /efbx/weather/metar` relays the weather of the airports to the
+        origin.
+  - [x] `GET /efbx/weather/precipitation/*` proxies the tiles of the rain of
+        the origin.
+- [x] Performance.
   - [x] `GET /efbx/runways` publishes the runways of the dataset of
         OurAirports.
   - [x] `GET /efbx/runways/intersections` names the taxiways that meet the
@@ -206,7 +206,7 @@ are defined in the [backend specification](backend-spec.md).
 
   The weather of the airports (`POST /efbx/weather/metar`) belongs to the
   weather milestone above.
-- [ ] Screenshots and electronic briefing.
+- [x] Screenshots and electronic briefing.
   - [x] `GET /efbx/screenshots/get` publishes the catalogue of the screenshots
         of the account, with the compact form and its entity tag.
   - [x] `GET /efbx/screenshots/render` publishes the picture of a screenshot
@@ -216,8 +216,9 @@ are defined in the [backend specification](backend-spec.md).
   - [x] `POST /efbx/screenshots/save` saves the picture that the pilot edited.
   - [x] `POST /efbx/screenshots/delete` removes the picture of a screenshot
         and its metadata.
-  - [ ] `POST /efbx/screenshots/share` shares a picture with the friends of
-        the pilot. It waits for the replacement of the origin.
+  - [x] `POST /efbx/screenshots/share` shares a picture with the friends of
+        the pilot. It sends the picture and its thumbnail to the storage that
+        the backend names.
   - [x] `GET /efbx/turnaround/status` publishes the phase of the turnaround
         and the two buttons of the operator.
   - [x] `GET /efbx/disembarkation/status` publishes the offer of the

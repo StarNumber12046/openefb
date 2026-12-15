@@ -471,19 +471,25 @@ fn enforces_the_original_frontend_api_access_contract() {
         Some("cross_origin")
     );
 
+    // The original answers the charts with the failure of the signed-in user,
+    // because it needs the token of the account.
     let authorized = http_request(
         server.local_addr,
         "GET",
         "/efbx/charts",
         &[("X-EFBX-Access", &token)],
     );
-    assert_eq!(authorized.status, 404);
+    assert_eq!(authorized.status, 401);
+    assert_eq!(
+        authorized.body,
+        br#"{"status":"unauthorized","error":"Signed-in user unavailable"}"#
+    );
 
     let public_simbrief = http_get(server.local_addr, "/efbx/simbrief/json");
     assert_eq!(public_simbrief.status, 404);
 
     let loopback_development = http_get(server.local_addr, "/efbx/charts?dev=1");
-    assert_eq!(loopback_development.status, 404);
+    assert_eq!(loopback_development.status, 401);
 
     let duplicate_development = http_get(server.local_addr, "/efbx/charts?dev=1&dev=1");
     assert_eq!(duplicate_development.status, 403);
@@ -530,6 +536,8 @@ fn enforces_the_original_frontend_api_access_contract() {
     assert!(auth_url.contains("client_id=1796"));
     assert!(auth_url.contains("code_challenge_method=S256"));
 
+    // The original refuses the paths of the tiles that do not name an
+    // archive of the navigation data.
     let resource = http_request(
         server.local_addr,
         "GET",
@@ -539,7 +547,8 @@ fn enforces_the_original_frontend_api_access_contract() {
             ("Referer", &format!("http://{}/", server.local_addr)),
         ],
     );
-    assert_eq!(resource.status, 404);
+    assert_eq!(resource.status, 400);
+    assert_eq!(resource.body, br#"{"error":"Invalid tile archive path"}"#);
 
     let invalid_cookie = http_request(
         server.local_addr,
@@ -5786,6 +5795,9 @@ fn starts_the_installation_of_an_application() {
         .apply_session(&test_session(), &[])
         .expect("apply the test session");
     server.set_app_stream(Some("public".to_owned()));
+    // The test does not reach the repository of efbX, so it disables it.
+    server.set_app_repository_origin(None);
+    server.set_app_records_origin(None);
     let index = http_get(server.local_addr, "/");
     let token = bootstrap_token(&index);
 
@@ -5800,9 +5812,9 @@ fn starts_the_installation_of_an_application() {
     assert_eq!(response.header("content-type"), Some("application/json"));
     assert_eq!(response.body, br#"{"started":true}"#);
 
-    // The port cannot download the package of the repository until the origin
-    // of efbX is replaced, so the installation fails at the download and the
-    // status route names the reason of the failure.
+    // The port cannot download the package of the repository, because the
+    // test disables the repository, so the installation fails at the download
+    // and the status route names the reason of the failure.
     let mut status = None;
     for _ in 0..300 {
         let response = http_request(
@@ -5889,7 +5901,8 @@ fn removes_an_application_and_names_the_missing_cloud_record() {
     // The original removes the folder of the application, drops its archive
     // and writes the record of the uninstall to the backend of efbX. The port
     // removes the folder and names the failure of the record, because the
-    // backend waits for the replacement of the origin.
+    // test disables the backend.
+    server.set_app_records_origin(None);
     let response = http_post(
         server.local_addr,
         "/efbx/apps/uninstall",
@@ -5900,7 +5913,7 @@ fn removes_an_application_and_names_the_missing_cloud_record() {
     assert_eq!(response.header("content-type"), Some("text/plain"));
     let message = String::from_utf8_lossy(&response.body);
     assert!(message.starts_with("Uninstall failed:"));
-    assert!(message.contains("waits for the replacement of the origin"));
+    assert!(message.contains("is not configured"));
     assert!(!frontend.root.join("eBrief").exists());
 
     server.shutdown();
@@ -5927,8 +5940,9 @@ fn reads_the_stream_of_the_installation() {
     assert_eq!(body["success"], serde_json::json!(false));
     assert_eq!(body["error"], serde_json::json!("missing_userID"));
 
-    // The port cannot read the stream of the installation until the origin of
-    // efbX is replaced.
+    // The port cannot read the stream of the installation, because the test
+    // disables the service of efbX.
+    server.set_app_records_origin(None);
     let response = http_request(
         server.local_addr,
         "GET",
@@ -5984,8 +5998,9 @@ fn writes_the_stream_of_the_installation() {
     assert_eq!(response.status, 400);
     assert_eq!(String::from_utf8_lossy(&response.body), "Invalid stream");
 
-    // The port cannot write the stream of the installation until the origin
-    // of efbX is replaced.
+    // The port cannot write the stream of the installation, because the test
+    // disables the backend of efbX.
+    server.set_app_records_origin(None);
     let response = http_post(
         server.local_addr,
         "/efbx/admin/installstream",
@@ -5995,7 +6010,7 @@ fn writes_the_stream_of_the_installation() {
     assert_eq!(response.status, 500);
     assert_eq!(
         String::from_utf8_lossy(&response.body),
-        "Install stream update failed: The stream of the installation waits for the replacement of the origin of efbX."
+        "Install stream update failed: The service of efbX for the stream of the installation is not configured."
     );
 
     server.shutdown();
@@ -8874,8 +8889,9 @@ fn reports_the_unavailable_service_of_navigraph() {
     let mut server = frontend.start();
     let token = shell_token(&server);
 
-    // The origin of the service of efbX waits for the replacement, so the
-    // route reports that the service is unavailable.
+    // The test disables the service of efbX, so the route reports that the
+    // service is unavailable.
+    server.set_navigraph_origin(None);
     let response = http_post(
         server.local_addr,
         "/efbx/navigraph/auth",
@@ -9089,6 +9105,9 @@ fn reports_the_unavailable_service_of_the_renewal_of_navigraph() {
     server.set_oauth_user_data_root(Some(users_root.clone()));
     write_navigraph_credentials(&users_root, "12345", "12345");
 
+    // The test disables the service of efbX, so the route reports that the
+    // service is unavailable.
+    server.set_navigraph_origin(None);
     let response = http_post(
         server.local_addr,
         "/efbx/navigraph/refresh",
@@ -10733,6 +10752,9 @@ fn reports_the_history_of_vatsim_that_is_not_configured() {
     let mut server = frontend.start();
     let token = shell_token(&server);
 
+    // The test disables the service of efbX, so the route reports that the
+    // service is unavailable.
+    server.set_vatsim_history_origin(None);
     let response = http_request(
         server.local_addr,
         "GET",
@@ -14060,8 +14082,9 @@ fn names_the_failure_of_the_stream_of_the_installation() {
     let mut server = frontend.start();
     let token = shell_token(&server);
 
-    // The port cannot read the stream of the installation until the origin of
-    // efbX is replaced.
+    // The port cannot read the stream of the installation, because the test
+    // disables the service of efbX.
+    server.set_app_records_origin(None);
     let response = http_request(
         server.local_addr,
         "GET",
@@ -14119,8 +14142,9 @@ fn refuses_the_install_stream_without_the_origin() {
     let mut server = frontend.start();
     let token = shell_token(&server);
 
-    // The port cannot write the stream of the installation until the origin
-    // of efbX is replaced.
+    // The port cannot write the stream of the installation, because the test
+    // disables the backend of efbX.
+    server.set_app_records_origin(None);
     let response = http_post(
         server.local_addr,
         "/efbx/admin/installstream",
@@ -14130,7 +14154,7 @@ fn refuses_the_install_stream_without_the_origin() {
     assert_eq!(response.status, 500);
     assert_eq!(
         String::from_utf8_lossy(&response.body),
-        "Install stream update failed: The stream of the installation waits for the replacement of the origin of efbX."
+        "Install stream update failed: The service of efbX for the stream of the installation is not configured."
     );
 
     server.shutdown();
@@ -14220,4 +14244,662 @@ async fn refuses_an_installer_that_is_not_an_executable() {
         error.to_string(),
         "Downloaded updater is not a Windows executable."
     );
+}
+
+/// An answer of the mock of the services of efbX and of its partners.
+struct MockAnswer {
+    /// The method of the request that the answer serves.
+    method: String,
+    /// The path of the request that the answer serves, without the query.
+    path: String,
+    /// The status of the answer.
+    status: u16,
+    /// The type of the content of the answer.
+    content_type: String,
+    /// The bytes of the answer.
+    body: Vec<u8>,
+}
+
+impl MockAnswer {
+    /// An answer that holds a document of JSON.
+    fn json(method: &str, path: &str, status: u16, body: &str) -> Self {
+        Self {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            status,
+            content_type: "application/json".to_owned(),
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    /// An answer that holds bytes of any kind.
+    fn bytes(method: &str, path: &str, status: u16, content_type: &str, body: &[u8]) -> Self {
+        Self {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            status,
+            content_type: content_type.to_owned(),
+            body: body.to_vec(),
+        }
+    }
+}
+
+/// A mock of the services of efbX and of its partners.
+///
+/// The mock answers every request with the first answer whose method and
+/// path match the request, and it records the requests, so that the test may
+/// assert on them. The text `__ADDRESS__` of the body of an answer names the
+/// address of the mock.
+struct MockOrigin {
+    address: SocketAddr,
+    requests: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl MockOrigin {
+    fn start(answers: Vec<MockAnswer>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the mock service");
+        let address = listener.local_addr().expect("mock service address");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let recorded = Arc::clone(&requests);
+        std::thread::spawn(move || loop {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let request = read_request(&mut stream);
+            if let Ok(mut recorded) = recorded.lock() {
+                recorded.push(request.clone());
+            }
+            let mut parts = request.split_whitespace();
+            let method = parts.next().unwrap_or_default().to_owned();
+            let target = parts.next().unwrap_or_default().to_owned();
+            let path = target.split('?').next().unwrap_or_default().to_owned();
+            let answer = answers
+                .iter()
+                .find(|answer| answer.method == method && answer.path == path)
+                .or_else(|| answers.iter().find(|answer| answer.path == "*"));
+            let (status, content_type, body) = match answer {
+                Some(answer) => (
+                    answer.status,
+                    answer.content_type.clone(),
+                    answer.body.clone(),
+                ),
+                None => (404, "text/plain".to_owned(), b"not found".to_vec()),
+            };
+            let body = String::from_utf8_lossy(&body).replace("__ADDRESS__", &address.to_string());
+            let response = format!(
+                "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                reason_phrase(status),
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        });
+
+        Self { address, requests }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .map(|requests| requests.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// A session of an account that holds the Premium Apps entitlement.
+fn premium_session() -> AuthenticatedSession {
+    AuthenticatedSession {
+        access_token: "stored-access-token".to_owned(),
+        refresh_token: None,
+        user_id: "12345".to_owned(),
+        aes_key_base64: None,
+        username: "tester".to_owned(),
+        email: "tester@example.invalid".to_owned(),
+        first_name: "Test".to_owned(),
+        last_name: "User".to_owned(),
+        image: String::new(),
+        premium: true,
+        founder: false,
+        developer: false,
+        device_identity: "a".repeat(64),
+    }
+}
+
+#[test]
+fn refuses_the_charts_without_a_signed_in_user() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/charts?endpoint=listCharts",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 401);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["status"], serde_json::json!("unauthorized"));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Signed-in user unavailable")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_an_unknown_endpoint_of_the_charts() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the session of the account");
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/charts?endpoint=listNothing",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["status"], serde_json::json!("invalid"));
+    assert_eq!(body["error"], serde_json::json!("Invalid endpoint"));
+
+    server.shutdown();
+}
+
+#[test]
+fn carries_the_charts_of_the_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the session of the account");
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "GET",
+        "/getCharts.php",
+        200,
+        r#"{"charts":[{"icao":"EGLL"}]}"#,
+    )]);
+    server.set_charts_origin(Some(format!("http://{}/", service.address)));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/charts?endpoint=listCharts&icao=EGLL",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200, "body: {:?}", response.body);
+    assert_eq!(response.body, br#"{"charts":[{"icao":"EGLL"}]}"#);
+    let requests = service.requests();
+    assert_eq!(requests.len(), 1, "requests: {requests:?}");
+    assert!(requests[0].starts_with("GET /getCharts.php?endpoint=listCharts&icao=EGLL"));
+    // The original carries the token of the account and the address of the
+    // connector.
+    assert!(requests[0]
+        .to_ascii_lowercase()
+        .contains("authorization: bearer stored-access-token"));
+    assert!(requests[0]
+        .to_ascii_lowercase()
+        .contains("origin: http://localhost:35810"));
+
+    server.shutdown();
+}
+
+#[test]
+fn keeps_the_files_of_the_charts_in_a_cache() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the session of the account");
+
+    let service = MockOrigin::start(vec![MockAnswer::bytes(
+        "GET",
+        "/getCharts.php",
+        200,
+        "application/pdf",
+        b"%PDF-1.4 chart",
+    )]);
+    server.set_charts_origin(Some(format!("http://{}/", service.address)));
+
+    let path = "/efbx/charts?endpoint=chartFile&id=EGLL";
+    let first = http_request(server.local_addr, "GET", path, &[("X-EFBX-Access", &token)]);
+    assert_eq!(first.status, 200);
+    assert_eq!(first.header("x-efbx-chart-file-cache"), Some("Miss"));
+    assert_eq!(first.body, b"%PDF-1.4 chart");
+
+    let second = http_request(server.local_addr, "GET", path, &[("X-EFBX-Access", &token)]);
+    assert_eq!(second.status, 200);
+    assert_eq!(second.header("x-efbx-chart-file-cache"), Some("Hit"));
+    assert_eq!(second.body, b"%PDF-1.4 chart");
+    // The original asks the service only once for a file that it keeps.
+    assert_eq!(service.requests().len(), 1);
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_path_of_the_tiles_that_leaves_the_folder() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    for path in [
+        "/efbx/tiles/other/airport.pmtiles",
+        "/efbx/tiles/pmtiles3/airport.pmtiles.txt",
+        "/efbx/tiles/pmtiles3/../secret.pmtiles",
+    ] {
+        let response = http_request(server.local_addr, "GET", path, &[("X-EFBX-Access", &token)]);
+        assert_eq!(response.status, 400, "the path {path}");
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid answer JSON");
+        assert_eq!(
+            body["error"],
+            serde_json::json!("Invalid tile archive path")
+        );
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_archives_of_the_navigation_data_that_the_original_removed() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/tiles/airspaces/airways.pmtiles",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 410);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Trial navigation archive has been removed.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn carries_the_archives_of_the_tiles() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![MockAnswer::bytes(
+        "GET",
+        "/pmtiles3/airport.pmtiles",
+        200,
+        "application/octet-stream",
+        b"pmtiles-archive",
+    )]);
+    server.set_tiles_origin(Some(format!("http://{}/", service.address)));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/tiles/pmtiles3/airport.pmtiles",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, b"pmtiles-archive");
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_tile_of_the_significant_weather_that_lies_outside_of_the_square() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    for path in [
+        "/efbx/sigwx/250725/3/8_5.png",
+        "/efbx/sigwx/250725/13/4_5.png",
+        "/efbx/sigwx/25072/3/4_5.png",
+    ] {
+        let response = http_request(server.local_addr, "GET", path, &[("X-EFBX-Access", &token)]);
+        assert_eq!(response.status, 400, "the path {path}");
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn carries_the_tiles_of_the_significant_weather() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![MockAnswer::bytes(
+        "GET",
+        "/250725/3/4_5.png",
+        200,
+        "image/png",
+        b"sigwx-tile",
+    )]);
+    server.set_sigwx_origin(Some(format!("http://{}/", service.address)));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/sigwx/250725/3/4_5.png",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, b"sigwx-tile");
+    assert_eq!(
+        response.header("cache-control"),
+        Some("public, max-age=21600, immutable")
+    );
+    let requests = service.requests();
+    assert!(requests[0]
+        .to_ascii_lowercase()
+        .contains("user-agent: efbx sigwx tile proxy"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_stations_of_the_weather_that_the_original_refuses() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    for body in ["dataICAO=", "dataICAO=EGLLX", "dataICAO=EG"] {
+        let response = http_post(
+            server.local_addr,
+            "/efbx/weather/metar",
+            &[("X-EFBX-Access", &token)],
+            body.as_bytes(),
+        );
+        assert_eq!(response.status, 400, "the body {body}");
+        let answer: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid answer JSON");
+        assert_eq!(
+            answer["error"],
+            serde_json::json!("invalid_weather_stations")
+        );
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn relays_the_weather_of_the_airports() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "GET",
+        "/aviation",
+        200,
+        r#"{"EGLL":{"wind":"240/10"}}"#,
+    )]);
+    server.set_weather_origin(Some(format!("http://{}/", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/weather/metar",
+        &[("X-EFBX-Access", &token)],
+        b"dataICAO=egll%2CKBOS%2Cegll",
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, br#"{"EGLL":{"wind":"240/10"}}"#);
+    let requests = service.requests();
+    assert!(requests[0].starts_with("GET /aviation?ids=EGLL%2CKBOS"));
+    assert!(requests[0]
+        .to_ascii_lowercase()
+        .contains("user-agent: efbx connector weather relay"));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_weather_of_the_service_that_cannot_be_reached() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The test disables the service of the weather, so the route reports that
+    // the service cannot be reached.
+    server.set_weather_origin(None);
+    let response = http_post(
+        server.local_addr,
+        "/efbx/weather/metar",
+        &[("X-EFBX-Access", &token)],
+        b"dataICAO=EGLL",
+    );
+    assert_eq!(response.status, 502);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("weather_upstream_error"));
+
+    server.shutdown();
+}
+
+#[test]
+fn carries_the_tiles_of_the_rain() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the session of the account");
+
+    let service = MockOrigin::start(vec![MockAnswer::bytes(
+        "GET",
+        "/tile.php",
+        200,
+        "image/png",
+        b"rain-tile",
+    )]);
+    server.set_weather_tiles_origin(Some(format!("http://{}/", service.address)));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/weather/precipitation/2/1/3.png",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, b"rain-tile");
+    assert!(service.requests()[0].starts_with("GET /tile.php?z=2&x=1&y=3"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_tiles_of_the_rain_without_a_signed_in_user() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/weather/precipitation/2/1/3.png",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 401);
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_share_of_a_screenshot_without_the_premium_apps() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+    server
+        .apply_session(&test_session(), &[])
+        .expect("apply the session of the account");
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/screenshots/share",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"shot1"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Premium Apps is required for screenshot sharing.")
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn shares_a_screenshot_with_the_friends_of_the_pilot() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+    server.set_account_status(openefb_server::AccountStatus {
+        user_group: 2,
+        is_premium: true,
+        is_founder: false,
+    });
+
+    // The original reads the account and the mode of the place of the picture
+    // from the settings of the account.
+    fs::write(
+        app_data.join("Settings.json"),
+        r#"{"root":{"loggedInUserID":"12345"},"12345":{"screenshots":{"friendShareLocation":"hidden"}}}"#,
+    )
+    .expect("write the settings of the account");
+
+    let screenshots = app_data.join("Screenshots");
+    fs::create_dir_all(&screenshots).expect("create the folder of the screenshots");
+    let mut picture = image::RgbImage::new(64, 48);
+    picture.put_pixel(0, 0, image::Rgb([12, 34, 56]));
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgb8(picture)
+        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Jpeg)
+        .expect("write the screenshot");
+    fs::write(screenshots.join("shot1.jpg"), bytes).expect("write the screenshot");
+
+    let service = MockOrigin::start(vec![
+        MockAnswer::json(
+            "POST",
+            "/social/prepareScreenshotShare.php",
+            200,
+            r#"{"success":true,"shareToken":"share-token","imageUploadUrl":"http://__ADDRESS__/upload/image","thumbnailUploadUrl":"http://__ADDRESS__/upload/thumbnail"}"#,
+        ),
+        MockAnswer::bytes("PUT", "/upload/image", 200, "text/plain", b"stored"),
+        MockAnswer::bytes("PUT", "/upload/thumbnail", 200, "text/plain", b"stored"),
+        MockAnswer::json(
+            "POST",
+            "/social/completeScreenshotShare.php",
+            200,
+            r#"{"success":true}"#,
+        ),
+    ]);
+    server.set_social_origin(Some(format!("http://{}/", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/screenshots/share",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"shot1"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["id"], serde_json::json!("shot1"));
+    assert!(body["error"].is_null());
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].starts_with("POST /social/prepareScreenshotShare.php"));
+    assert!(requests[0].contains("\"clientScreenshotId\":\"shot1\""));
+    assert!(requests[1].starts_with("PUT /upload/image"));
+    assert!(requests[2].starts_with("PUT /upload/thumbnail"));
+    assert!(requests[3].starts_with("POST /social/completeScreenshotShare.php"));
+    assert!(requests[3].contains("\"shareToken\":\"share-token\""));
+    assert!(requests[3].contains("\"locationMode\":\"hidden\""));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_share_of_a_screenshot_that_the_service_refuses() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    fs::write(
+        app_data.join("Settings.json"),
+        r#"{"root":{"loggedInUserID":"12345"},"12345":{}}"#,
+    )
+    .expect("write the settings of the account");
+
+    let screenshots = app_data.join("Screenshots");
+    fs::create_dir_all(&screenshots).expect("create the folder of the screenshots");
+    let picture = image::RgbImage::new(64, 48);
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgb8(picture)
+        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Jpeg)
+        .expect("write the screenshot");
+    fs::write(screenshots.join("shot1.jpg"), bytes).expect("write the screenshot");
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "POST",
+        "/social/prepareScreenshotShare.php",
+        200,
+        r#"{"success":false,"error":"The picture is too large."}"#,
+    )]);
+    server.set_social_origin(Some(format!("http://{}/", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/screenshots/share",
+        &[("X-EFBX-Access", &token)],
+        br#"{"id":"shot1"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("The picture is too large.")
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
 }

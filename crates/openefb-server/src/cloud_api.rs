@@ -18,12 +18,6 @@ use serde_json::{json, Value};
 use super::json_text;
 use super::AppState;
 
-/// The catalogue of the application store of efbX.
-const APP_STORE_URL: &str = "https://efbx.io/php/getAppStoreData.php";
-
-/// The summary of the billing account of efbX.
-const BILLING_SUMMARY_URL: &str = "https://api2.efbx.io/billing/summary-paddle.php";
-
 /// The identifier of the retired application of the route manual.
 const RETIRED_APP_ID: &str = "RMLITE";
 
@@ -41,12 +35,24 @@ pub(crate) struct CloudService {
 }
 
 impl CloudService {
+    /// Builds the client of the backend of efbX.
+    ///
+    /// The original names the addresses of the services of efbX in its own
+    /// code, and the port keeps them, so that the port works against the
+    /// services of efbX. The environment or the caller may replace every
+    /// address, so that the port may work against another backend later.
     pub(crate) fn new() -> Result<Self, reqwest::Error> {
         let client = Client::builder().timeout(Duration::from_secs(15)).build()?;
         Ok(Self {
             client,
-            app_store_url: RwLock::new(APP_STORE_URL.to_owned()),
-            billing_summary_url: RwLock::new(BILLING_SUMMARY_URL.to_owned()),
+            app_store_url: RwLock::new(
+                super::vendor::address(super::vendor::APP_STORE_VARIABLE, super::vendor::APP_STORE)
+                    .unwrap_or_default(),
+            ),
+            billing_summary_url: RwLock::new(
+                super::vendor::address(super::vendor::BILLING_VARIABLE, super::vendor::BILLING)
+                    .unwrap_or_default(),
+            ),
         })
     }
 
@@ -54,25 +60,25 @@ impl CloudService {
         self.app_store_url
             .read()
             .map(|url| url.clone())
-            .unwrap_or_else(|_| APP_STORE_URL.to_owned())
+            .unwrap_or_else(|_| super::vendor::APP_STORE.to_owned())
     }
 
     fn billing_summary_url(&self) -> String {
         self.billing_summary_url
             .read()
             .map(|url| url.clone())
-            .unwrap_or_else(|_| BILLING_SUMMARY_URL.to_owned())
+            .unwrap_or_else(|_| super::vendor::BILLING.to_owned())
     }
 
     pub(crate) fn set_app_store_url(&self, url: Option<String>) {
         if let Ok(mut configured) = self.app_store_url.write() {
-            *configured = url.unwrap_or_else(|| APP_STORE_URL.to_owned());
+            *configured = url.unwrap_or_else(|| super::vendor::APP_STORE.to_owned());
         }
     }
 
     pub(crate) fn set_billing_summary_url(&self, url: Option<String>) {
         if let Ok(mut configured) = self.billing_summary_url.write() {
-            *configured = url.unwrap_or_else(|| BILLING_SUMMARY_URL.to_owned());
+            *configured = url.unwrap_or_else(|| super::vendor::BILLING.to_owned());
         }
     }
 }

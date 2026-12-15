@@ -95,6 +95,11 @@ impl std::fmt::Debug for AppRepository {
 
 impl AppRepository {
     /// Builds the repository of the packages.
+    ///
+    /// The original names the addresses of the services of efbX in its own
+    /// code, and the port keeps them, so that the port works against the
+    /// services of efbX. The environment may replace every address, so that
+    /// the port may work against another backend later.
     pub(crate) fn new() -> Self {
         let client = Client::builder()
             .timeout(DOWNLOAD_TIMEOUT)
@@ -102,16 +107,26 @@ impl AppRepository {
             .unwrap_or_default();
         Self {
             client,
-            repository: RwLock::new(None),
-            records: RwLock::new(None),
-            order: RwLock::new(None),
+            repository: RwLock::new(super::vendor::folder(
+                super::vendor::REPOSITORY_VARIABLE,
+                super::vendor::REPOSITORY,
+            )),
+            records: RwLock::new(super::vendor::folder(
+                super::vendor::RECORDS_VARIABLE,
+                super::vendor::RECORDS,
+            )),
+            order: RwLock::new(super::vendor::folder(
+                super::vendor::ORDER_VARIABLE,
+                super::vendor::ORDER,
+            )),
         }
     }
 
     /// Selects the address of the repository of the packages.
     ///
-    /// The original names the repository of efbX. The port has no address of
-    /// its own, because the repository is to be replaced, so a missing value
+    /// The original names the repository of efbX. The port keeps the address
+    /// of the original, and the environment or the caller may replace it, so
+    /// that the port may work against another repository. A missing value
     /// disables the download of the packages.
     pub(crate) fn set_repository_origin(&self, origin: Option<String>) {
         if let Ok(mut configured) = self.repository.write() {
@@ -121,9 +136,10 @@ impl AppRepository {
 
     /// Selects the address of the service of the records of the installations.
     ///
-    /// The original names the backend of efbX. The port has no address of its
-    /// own, because the backend is to be replaced, so a missing value disables
-    /// the records of the installations.
+    /// The original names the backend of efbX. The port keeps the address of
+    /// the original, and the environment or the caller may replace it, so that
+    /// the port may work against another backend. A missing value disables the
+    /// records of the installations.
     pub(crate) fn set_records_origin(&self, origin: Option<String>) {
         if let Ok(mut configured) = self.records.write() {
             *configured = origin.map(with_trailing_slash);
@@ -132,9 +148,10 @@ impl AppRepository {
 
     /// Selects the address of the service of the order of the applications.
     ///
-    /// The original names the web service of efbX. The port has no address of
-    /// its own, because the service is to be replaced, so a missing value
-    /// keeps the order of the applications on the disk of the account.
+    /// The original names the web service of efbX. The port keeps the address
+    /// of the original, and the environment or the caller may replace it, so
+    /// that the port may work against another service. A missing value keeps
+    /// the order of the applications on the disk of the account.
     pub(crate) fn set_order_origin(&self, origin: Option<String>) {
         if let Ok(mut configured) = self.order.write() {
             *configured = origin.map(with_trailing_slash);
@@ -181,7 +198,7 @@ impl AppRepository {
 
         let Some(origin) = self.repository() else {
             return Err(PackageError::Fatal(
-                "The package of the repository cannot be downloaded until the origin of efbX is replaced."
+                "The package of the repository cannot be downloaded, because the service of efbX is not configured."
                     .to_owned(),
             ));
         };
@@ -404,7 +421,7 @@ impl AppRepository {
     ) -> Result<i64, String> {
         let Some(origin) = self.records() else {
             return Err(
-                "The record of the installation waits for the replacement of the origin of efbX."
+                "The service of efbX for the record of the installation is not configured."
                     .to_owned(),
             );
         };
@@ -453,7 +470,7 @@ impl AppRepository {
     ) -> Result<(), String> {
         let Some(origin) = self.records() else {
             return Err(
-                "The record of the onboarding waits for the replacement of the origin of efbX."
+                "The service of efbX for the record of the onboarding is not configured."
                     .to_owned(),
             );
         };
@@ -512,8 +529,7 @@ impl AppRepository {
     ) -> Result<i64, String> {
         let Some(origin) = self.records() else {
             return Err(
-                "The record of the uninstall waits for the replacement of the origin of efbX."
-                    .to_owned(),
+                "The service of efbX for the record of the uninstall is not configured.".to_owned(),
             );
         };
         let url = format!(
@@ -560,7 +576,7 @@ impl AppRepository {
     ) -> Result<(reqwest::StatusCode, Vec<u8>), String> {
         let Some(origin) = self.records() else {
             return Err(
-                "The stream of the installation waits for the replacement of the origin of efbX."
+                "The service of efbX for the stream of the installation is not configured."
                     .to_owned(),
             );
         };
@@ -592,7 +608,7 @@ impl AppRepository {
     ) -> Result<(), String> {
         let Some(origin) = self.records() else {
             return Err(
-                "The stream of the installation waits for the replacement of the origin of efbX."
+                "The service of efbX for the stream of the installation is not configured."
                     .to_owned(),
             );
         };
@@ -634,7 +650,7 @@ impl AppRepository {
     ) -> Result<Value, String> {
         let Some(origin) = self.order() else {
             return Err(
-                "The order of the applications waits for the replacement of the origin of efbX."
+                "The service of efbX for the order of the applications is not configured."
                     .to_owned(),
             );
         };

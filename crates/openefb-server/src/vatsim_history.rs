@@ -145,9 +145,17 @@ pub(crate) struct VatsimHistoryCache {
 
 impl VatsimHistoryCache {
     /// Builds the cache of the history.
+    ///
+    /// The original names the address of the service of efbX in its own code,
+    /// and the port keeps it, so that the port works against the service of
+    /// efbX. The environment or the caller may replace it, so that the port
+    /// may work against another service later.
     pub(crate) fn new(directory: PathBuf) -> Self {
         Self {
-            origin: RwLock::new(None),
+            origin: RwLock::new(super::vendor::folder(
+                super::vendor::VATSIM_HISTORY_VARIABLE,
+                super::vendor::VATSIM_HISTORY,
+            )),
             directory: RwLock::new(directory),
             client: Client::builder()
                 // The original refuses to follow the redirects of the service.
@@ -161,9 +169,10 @@ impl VatsimHistoryCache {
 
     /// Selects the address of the service that holds the history.
     ///
-    /// The original names the service of efbX. The port has no address of its
-    /// own, because the service of efbX is to be replaced, so a missing
-    /// value disables the routes of the history.
+    /// The original names the service of efbX. The port keeps the address of
+    /// the original, and the environment or the caller may replace it, so that
+    /// the port may work against another service. A missing value disables the
+    /// routes of the history.
     pub(crate) fn set_origin(&self, origin: Option<String>) {
         if let Ok(mut configured) = self.origin.write() {
             *configured = origin.map(|origin| {

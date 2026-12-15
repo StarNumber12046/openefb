@@ -62,6 +62,7 @@ mod nav_api;
 mod nav_pack;
 mod navigraph;
 mod oauth;
+mod origin_proxy;
 mod payload_api;
 pub mod pmdg_cdu;
 mod runway_intersections;
@@ -83,6 +84,7 @@ mod static_files;
 mod updater;
 mod utc;
 mod vatsim_history;
+mod vendor;
 mod verified_session;
 mod version_api;
 mod visited_countries;
@@ -200,6 +202,8 @@ pub struct ServerHandle {
     vatsim_history: Arc<vatsim_history::VatsimHistoryCache>,
     /// The seams of the routes of the local preferences.
     local_preferences: local_preferences::LocalPreferences,
+    /// The relays of the services of efbX and of its partners.
+    origin_proxy: Arc<origin_proxy::OriginProxy>,
 }
 
 impl ServerHandle {
@@ -780,6 +784,76 @@ impl ServerHandle {
         self.navigraph.set_origin(origin);
     }
 
+    /// Selects the address of the service that holds the charts of the
+    /// account.
+    ///
+    /// The original asks the backend of efbX for the charts of the account.
+    /// The address is configurable so that the tests may point the route at a
+    /// mock service and so that the backend may be replaced. A missing address
+    /// answers the failure of the original, as if the service could not be
+    /// reached.
+    pub fn set_charts_origin(&self, origin: Option<String>) {
+        self.origin_proxy.set_charts_origin(origin);
+    }
+
+    /// Selects the address of the service that holds the archives of the tiles
+    /// of the map.
+    ///
+    /// The original asks the service of the tiles of efbX for the archives.
+    /// The address is configurable so that the tests may point the route at a
+    /// mock service and so that the service may be replaced. A missing address
+    /// answers the failure of the original, as if the service could not be
+    /// reached.
+    pub fn set_tiles_origin(&self, origin: Option<String>) {
+        self.origin_proxy.set_tiles_origin(origin);
+    }
+
+    /// Selects the address of the service that holds the tiles of the
+    /// significant weather.
+    ///
+    /// The original asks SimBrief for the tiles of the significant weather.
+    /// The address is configurable so that the tests may point the route at a
+    /// mock service and so that the service may be replaced. A missing address
+    /// answers the failure of the original, as if the service could not be
+    /// reached.
+    pub fn set_sigwx_origin(&self, origin: Option<String>) {
+        self.origin_proxy.set_sigwx_origin(origin);
+    }
+
+    /// Selects the address of the service that holds the weather of the
+    /// airports.
+    ///
+    /// The original asks the service of the weather of efbX for the weather of
+    /// the airports. The address is configurable so that the tests may point
+    /// the route at a mock service and so that the service may be replaced. A
+    /// missing address answers the failure of the original, as if the service
+    /// could not be reached.
+    pub fn set_weather_origin(&self, origin: Option<String>) {
+        self.origin_proxy.set_weather_origin(origin);
+    }
+
+    /// Selects the address of the service that holds the tiles of the rain.
+    ///
+    /// The original asks the backend of efbX for the tiles of the rain. The
+    /// address is configurable so that the tests may point the route at a mock
+    /// service and so that the backend may be replaced. A missing address
+    /// answers the failure of the original, as if the service could not be
+    /// reached.
+    pub fn set_weather_tiles_origin(&self, origin: Option<String>) {
+        self.origin_proxy.set_weather_tiles_origin(origin);
+    }
+
+    /// Selects the address of the service of the social network of efbX.
+    ///
+    /// The original asks the backend of efbX for the share of a screenshot
+    /// with the friends of the pilot. The address is configurable so that the
+    /// tests may point the route at a mock service and so that the backend
+    /// may be replaced. A missing address refuses the share, as if the
+    /// service could not be reached.
+    pub fn set_social_origin(&self, origin: Option<String>) {
+        self.origin_proxy.set_social_origin(origin);
+    }
+
     /// Names the stream of the repository of the applications.
     ///
     /// The original resolves the stream once and keeps it until the device
@@ -1064,6 +1138,10 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // The original registers efbX in the start of Windows and asks the
     // window of the connector for a folder.
     let local_preferences = local_preferences::LocalPreferences::default();
+    // The original relays the services of efbX and of its partners. Their
+    // addresses are configurable, because the services of efbX are to be
+    // replaced.
+    let origin_proxy = Arc::new(origin_proxy::OriginProxy::new());
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -1129,6 +1207,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         wf2024: Arc::clone(&wf2024),
         vatsim_history: Arc::clone(&vatsim_history),
         local_preferences: local_preferences.clone(),
+        origin_proxy: Arc::clone(&origin_proxy),
     };
     let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1200,6 +1279,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         wf2024: Arc::clone(&wf2024),
         vatsim_history: Arc::clone(&vatsim_history),
         local_preferences: local_preferences.clone(),
+        origin_proxy: Arc::clone(&origin_proxy),
     })
 }
 
@@ -1316,7 +1396,9 @@ async fn dispatch(
         "/efbx/manuals/move" => manuals::move_document(State(state), method, request).await,
         "/efbx/charts/pdf-geometry" => charts::pdf_geometry(method, request).await,
         "/efbx/charts/theme" => charts::theme(State(state), method, headers, request).await,
+        "/efbx/charts" => origin_proxy::charts(State(state), method, request).await,
         "/efbx/weather/vatsim-atis" => weather::vatsim_atis(State(state), method).await,
+        "/efbx/weather/metar" => origin_proxy::metar(State(state), method, request).await,
         "/efbx/runways" | "/efbx/runways/" => {
             runways_api::runways(State(state), method, request.uri().query()).await
         }
@@ -1518,6 +1600,15 @@ async fn dispatch(
         }
         "/efbx/navigation/search" => nav_api::navigation_search().await,
         _ if path.starts_with("/efbx/navdata/") => nav_api::nav_asset(State(state), request).await,
+        _ if path.starts_with("/efbx/tiles/") => {
+            origin_proxy::tiles(State(state), method, request).await
+        }
+        _ if path.starts_with("/efbx/sigwx/") => {
+            origin_proxy::sigwx(State(state), method, request).await
+        }
+        _ if path.starts_with("/efbx/weather/precipitation/") => {
+            origin_proxy::precipitation(State(state), method, request).await
+        }
         _ if path.starts_with("/efbx/wf2024/data/") => {
             wf2024::data_resource(State(state), method, request).await
         }
@@ -1635,6 +1726,8 @@ struct AppState {
     vatsim_history: Arc<vatsim_history::VatsimHistoryCache>,
     /// The seams of the routes of the local preferences.
     local_preferences: local_preferences::LocalPreferences,
+    /// The relays of the services of efbX and of its partners.
+    origin_proxy: Arc<origin_proxy::OriginProxy>,
 }
 
 impl AppState {
@@ -1860,6 +1953,14 @@ impl AppState {
     /// lock.
     fn disembarkation(&self) -> Arc<disembarkation::Disembarkation> {
         Arc::clone(&self.disembarkation)
+    }
+
+    /// The relays of the services of efbX and of its partners.
+    ///
+    /// The original names the addresses of the services in the fields of the
+    /// configuration, and the port keeps them in the state of the server.
+    fn origin_proxy(&self) -> Arc<origin_proxy::OriginProxy> {
+        Arc::clone(&self.origin_proxy)
     }
 
     /// The answer of the routes of the departure of GSX.
