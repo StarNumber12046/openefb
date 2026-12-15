@@ -281,8 +281,9 @@ impl FuelingStatusStore {
             .passengers_loaded
             .clamp(0, status.payload.passengers_target);
         status.payload.cargo_target_kg = progress.cargo_target_kg.max(0.0);
-        status.payload.cargo_loaded_kg =
-            progress.cargo_loaded_kg.clamp(0.0, status.payload.cargo_target_kg);
+        status.payload.cargo_loaded_kg = progress
+            .cargo_loaded_kg
+            .clamp(0.0, status.payload.cargo_target_kg);
         status.payload.delivery_method = progress.delivery_method.clone();
         status.payload.route = progress.route.clone();
     }

@@ -184,9 +184,10 @@ are defined in the [backend specification](backend-spec.md).
         Navigraph of the account.
   - [x] `POST /efbx/navigraph/disconnect` removes the connection of Navigraph
         of the account.
-  - [ ] `POST /efbx/navigraph/auth` and `POST /efbx/navigraph/refresh` ask the
-        backend of efbX for the connection. They wait for the replacement of
-        the origin.
+  - [x] `POST /efbx/navigraph/auth` and `POST /efbx/navigraph/refresh` ask the
+        service for the connection and for the renewal of the token. The
+        address of the service is configurable, so the routes wait for the
+        replacement of the origin.
 
   The weather of the airports (`POST /efbx/weather/metar`) belongs to the
   weather milestone above.

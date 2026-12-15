@@ -39,6 +39,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The local data of the WF2024 application](wf2024-data.md)
 - [The local preferences of the connector](local-preferences.md)
 - [The legacy fuel routes of the simulator](simdata-fuel.md)
+- [The connection of Navigraph](navigraph-auth.md)
 - [Application package (`app.bin`) format](app-bin-format.md)
 - [Installed frontend application payloads](frontend-app-payloads.md)
 

@@ -736,6 +736,17 @@ impl ServerHandle {
         self.vatsim_history.set_origin(origin);
     }
 
+    /// Selects the address of the service that connects Navigraph.
+    ///
+    /// The original asks the service of efbX for the connection of the device
+    /// and for the renewal of the token. The address is configurable so that
+    /// the tests may point the routes at a mock service and so that the
+    /// service may be replaced. A missing address disables the routes of the
+    /// connection.
+    pub fn set_navigraph_origin(&self, origin: Option<String>) {
+        self.navigraph.set_origin(origin);
+    }
+
     /// Selects the folder of the cache of the history of VATSIM.
     ///
     /// The original keeps the cache in the folder `cache` of the account. The
@@ -1219,6 +1230,8 @@ async fn dispatch(
             runways_api::intersections(State(state), method, request.uri().query()).await
         }
         "/efbx/navigraph/session" => navigraph::session(State(state), method).await,
+        "/efbx/navigraph/auth" => navigraph::auth(State(state), method, request).await,
+        "/efbx/navigraph/refresh" => navigraph::refresh(State(state), method, request).await,
         "/efbx/navigraph/disconnect" => navigraph::disconnect(State(state), method).await,
         "/efbx/simbrief" | "/efbx/simbrief/json" => simbrief::plan(State(state), method).await,
         "/efbx/simbrief/xml" => simbrief::xml(State(state), method).await,

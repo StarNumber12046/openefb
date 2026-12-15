@@ -8473,6 +8473,96 @@ fn reports_the_intersections_of_an_airport_that_is_not_ready() {
     server.shutdown();
 }
 
+/// A tiny HTTP/1.1 mock of the service that connects Navigraph.
+///
+/// The mock answers one request per connection with a scripted status and
+/// body and records the requests that it received, so the test can assert on
+/// them after the route answered.
+struct MockNavigraph {
+    address: SocketAddr,
+    requests: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl MockNavigraph {
+    fn start(responses: Vec<(u16, String)>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the mock service");
+        let address = listener.local_addr().expect("mock service address");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let recorded = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for (status, body) in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let request = read_request(&mut stream);
+                if let Ok(mut recorded) = recorded.lock() {
+                    recorded.push(request);
+                }
+                let response = format!(
+                    "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    reason_phrase(status),
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        Self { address, requests }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .map(|requests| requests.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The reason of a status of the mock.
+fn reason_phrase(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        504 => "Gateway Timeout",
+        _ => "Status",
+    }
+}
+
+/// Reads a whole request of the mock, headers and body.
+fn read_request(stream: &mut TcpStream) -> String {
+    let mut request = Vec::new();
+    let mut buffer = [0_u8; 1024];
+    loop {
+        let read = match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(_) => break,
+        };
+        request.extend_from_slice(&buffer[..read]);
+
+        let Some(separator) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
+            continue;
+        };
+        let headers = String::from_utf8_lossy(&request[..separator]).to_ascii_lowercase();
+        let length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or_default();
+        if request.len() >= separator + 4 + length {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&request).into_owned()
+}
+
 /// Writes the credentials of the connection of Navigraph of an account.
 fn write_navigraph_credentials(users_root: &Path, folder: &str, owner: &str) -> PathBuf {
     let folder = users_root.join(folder);
@@ -8687,6 +8777,329 @@ fn refuses_the_wrong_method_of_the_routes_of_navigraph() {
         Some("page_not_allowed")
     );
 
+    for path in ["/efbx/navigraph/auth", "/efbx/navigraph/refresh"] {
+        let response = http_request(server.local_addr, "GET", path, &[("X-EFBX-Access", &token)]);
+        assert_eq!(response.status, 403, "the route {path}");
+        assert_eq!(
+            response.header("x-efbx-access-error"),
+            Some("page_not_allowed")
+        );
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn connects_navigraph_with_the_device() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let users_root = test_app_data();
+    server.set_oauth_user_data_root(Some(users_root.clone()));
+
+    let service = MockNavigraph::start(vec![(
+        200,
+        r#"{"status":"approved","access_token":"access","refresh_token":"refresh","token_type":"Bearer","expires_in":"3600"}"#
+            .to_owned(),
+    )]);
+    server.set_navigraph_origin(Some(format!("http://{}/php/", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigraph/auth",
+        &[("X-EFBX-Access", &token)],
+        b"action=start",
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["connected"], serde_json::json!(true));
+    assert_eq!(body["refresh_token_available"], serde_json::json!(true));
+    assert_eq!(body["access_token"], serde_json::json!("access"));
+    assert_eq!(body["token_type"], serde_json::json!("Bearer"));
+    assert_eq!(body["expires_in"], serde_json::json!("3600"));
+    // The original hides the token of the renewal from the frontend.
+    assert!(body.get("refresh_token").is_none());
+
+    // The original hands the body of the request to the service.
+    let requests = service.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("POST /php/simbriefDeviceAuth.php"));
+    assert!(requests[0].contains("action=start"));
+
+    // The original keeps the tokens of the connection in the folder of the
+    // account.
+    let stored = fs::read_to_string(users_root.join("12345").join("Navigraph.json"))
+        .expect("the credentials of the account");
+    let stored: serde_json::Value = serde_json::from_str(&stored).expect("valid credentials");
+    assert_eq!(stored["ownerUserId"], serde_json::json!("12345"));
+    assert_eq!(stored["simbrief_access_token"], serde_json::json!("access"));
+    assert_eq!(
+        stored["simbrief_refresh_token"],
+        serde_json::json!("refresh")
+    );
+
+    let _ = fs::remove_dir_all(&users_root);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_wrong_action_of_navigraph() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockNavigraph::start(vec![(200, r#"{"status":"pending"}"#.to_owned())]);
+    server.set_navigraph_origin(Some(format!("http://{}/php/", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigraph/auth",
+        &[("X-EFBX-Access", &token)],
+        b"action=unknown",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_action"));
+
+    // The original refuses the request before it asks the service.
+    assert!(service.requests().is_empty());
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_unavailable_service_of_navigraph() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The origin of the service of efbX waits for the replacement, so the
+    // route reports that the service is unavailable.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigraph/auth",
+        &[("X-EFBX-Access", &token)],
+        b"action=start",
+    );
+    assert_eq!(response.status, 502);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("auth_unavailable"));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_invalid_answer_of_the_service_of_navigraph() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let users_root = test_app_data();
+    server.set_oauth_user_data_root(Some(users_root.clone()));
+
+    let service = MockNavigraph::start(vec![(200, "not a document of JSON".to_owned())]);
+    server.set_navigraph_origin(Some(format!("http://{}/php/", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigraph/auth",
+        &[("X-EFBX-Access", &token)],
+        b"action=poll",
+    );
+    assert_eq!(response.status, 502);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_auth_response"));
+
+    let _ = fs::remove_dir_all(&users_root);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_to_keep_the_tokens_of_navigraph_without_an_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let users_root = test_app_data();
+    server.set_oauth_user_data_root(Some(users_root.clone()));
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let service = MockNavigraph::start(vec![(
+        200,
+        r#"{"status":"approved","access_token":"access","refresh_token":"refresh"}"#.to_owned(),
+    )]);
+    server.set_navigraph_origin(Some(format!("http://{}/php/", service.address)));
+
+    // The original keeps the tokens of the connection in the folder of the
+    // account, so it refuses them when no account is signed in.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigraph/auth",
+        &[("X-EFBX-Access", &token)],
+        b"action=start",
+    );
+    assert_eq!(response.status, 502);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("auth_tokens_not_saved"));
+    assert!(!users_root.join("12345").join("Navigraph.json").exists());
+
+    let _ = fs::remove_dir_all(&users_root);
+    server.shutdown();
+}
+
+#[test]
+fn renews_the_token_of_navigraph() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let users_root = test_app_data();
+    server.set_oauth_user_data_root(Some(users_root.clone()));
+    write_navigraph_credentials(&users_root, "12345", "12345");
+
+    let service = MockNavigraph::start(vec![(
+        200,
+        r#"{"access_token":"access2","refresh_token":"refresh2","token_type":"Bearer","expires_in":"7200"}"#
+            .to_owned(),
+    )]);
+    server.set_navigraph_origin(Some(format!("http://{}/php/", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigraph/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["connected"], serde_json::json!(true));
+    assert_eq!(body["refresh_token_available"], serde_json::json!(true));
+    assert_eq!(body["access_token"], serde_json::json!("access2"));
+    assert_eq!(body["expires_in"], serde_json::json!("7200"));
+    assert!(body.get("refresh_token").is_none());
+
+    // The original hands the token of the renewal to the service.
+    let requests = service.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("POST /php/refreshAccessToken.php"));
+    assert!(requests[0].contains("refreshToken=refresh"));
+
+    let stored =
+        fs::read_to_string(users_root.join("12345").join("Navigraph.json")).expect("the tokens");
+    let stored: serde_json::Value = serde_json::from_str(&stored).expect("valid credentials");
+    assert_eq!(
+        stored["simbrief_access_token"],
+        serde_json::json!("access2")
+    );
+    assert_eq!(
+        stored["simbrief_refresh_token"],
+        serde_json::json!("refresh2")
+    );
+
+    let _ = fs::remove_dir_all(&users_root);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_renewal_of_navigraph_without_a_connection() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockNavigraph::start(vec![(200, r#"{"access_token":"access2"}"#.to_owned())]);
+    server.set_navigraph_origin(Some(format!("http://{}/php/", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigraph/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(response.status, 401);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("not_connected"));
+
+    // The original refuses the request before it asks the service.
+    assert!(service.requests().is_empty());
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_refusal_of_the_service_of_navigraph() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let users_root = test_app_data();
+    server.set_oauth_user_data_root(Some(users_root.clone()));
+    write_navigraph_credentials(&users_root, "12345", "12345");
+
+    let service = MockNavigraph::start(vec![(
+        401,
+        r#"{"error":"invalid_grant","refresh_token":"refresh2"}"#.to_owned(),
+    )]);
+    server.set_navigraph_origin(Some(format!("http://{}/php/", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigraph/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(response.status, 401);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_grant"));
+    // The original hides the token of the renewal from the frontend.
+    assert!(body.get("refresh_token").is_none());
+
+    let _ = fs::remove_dir_all(&users_root);
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_invalid_answer_of_the_renewal_of_navigraph() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let users_root = test_app_data();
+    server.set_oauth_user_data_root(Some(users_root.clone()));
+    write_navigraph_credentials(&users_root, "12345", "12345");
+
+    let service = MockNavigraph::start(vec![(200, "not a document of JSON".to_owned())]);
+    server.set_navigraph_origin(Some(format!("http://{}/php/", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigraph/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(response.status, 502);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_refresh_response"));
+
+    let _ = fs::remove_dir_all(&users_root);
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_unavailable_service_of_the_renewal_of_navigraph() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let users_root = test_app_data();
+    server.set_oauth_user_data_root(Some(users_root.clone()));
+    write_navigraph_credentials(&users_root, "12345", "12345");
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigraph/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(response.status, 502);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("refresh_unavailable"));
+
+    let _ = fs::remove_dir_all(&users_root);
     server.shutdown();
 }
 
