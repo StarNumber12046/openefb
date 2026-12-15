@@ -6,17 +6,29 @@
 //! coordinator when the versions differ.
 //!
 //! The port performs the same check with the session of the account and
-//! reports the result to the shell. The port does not download and install
-//! the update: the installer of efbX replaces the installed application of
-//! the vendor and the address of the installer is published by the backend
-//! of efbX.
+//! reports the result to the shell. The port also downloads the installer of
+//! the update and verifies it against the manifest of the release, the way
+//! the original launcher does. The port does not run the installer: the
+//! installer of efbX replaces the installed application of the vendor and the
+//! packaging of the launcher is still open.
 //!
 //! The source is the decompiled `Program.cs` of the launcher under
 //! `tools/work/decompiled/launcher/efbXLauncher/`.
 
+use std::path::PathBuf;
+use std::time::Duration;
+
+use reqwest::Client;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::account_session::{AccountSessionService, AuthenticatedSession};
+
+/// The time that the client of the installer waits for the download.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The largest installer that the port accepts.
+const INSTALLER_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 
 /// The report of the update check of the coordinator.
 ///
@@ -220,9 +232,176 @@ fn is_sha256_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// The failure of the download of the installer of the update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallerError {
+    /// The network or the disk failed.
+    Transport(String),
+    /// The installer does not match the manifest of the release.
+    Rejected(String),
+}
+
+impl std::fmt::Display for InstallerError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(message) | Self::Rejected(message) => formatter.write_str(message),
+        }
+    }
+}
+
+/// Downloads the installer of the update and verifies it.
+///
+/// The original launcher downloads the installer of the update into the
+/// temporary folder of efbX, checks the size that the manifest of the
+/// release publishes, checks that the file is a Windows executable and checks
+/// the digest of the file against the manifest. The port performs the same
+/// steps and answers the path of the verified installer.
+pub async fn download_installer(
+    download_url: &str,
+    latest_version: &str,
+    expected_sha256: Option<&str>,
+    expected_size_bytes: Option<i64>,
+) -> Result<PathBuf, InstallerError> {
+    let safe_version = safe_file_name(latest_version);
+    let download_folder = std::env::temp_dir()
+        .join("efbX")
+        .join("updates")
+        .join(unique_folder());
+    std::fs::create_dir_all(&download_folder)
+        .map_err(|error| InstallerError::Transport(error.to_string()))?;
+    let installer_path = download_folder.join(format!("efbX_Updater_{safe_version}.exe"));
+
+    let client = Client::builder()
+        .timeout(DOWNLOAD_TIMEOUT)
+        .build()
+        .map_err(|error| InstallerError::Transport(error.to_string()))?;
+    let response = client
+        .get(download_url)
+        .send()
+        .await
+        .map_err(|error| InstallerError::Transport(error.to_string()))?;
+    if !response.status().is_success() {
+        return Err(InstallerError::Transport(format!(
+            "The update server answered with the status {}.",
+            response.status().as_u16()
+        )));
+    }
+
+    let total_bytes = response.content_length();
+    if let (Some(expected), Some(total)) = (expected_size_bytes, total_bytes) {
+        if expected >= 0 && total != expected as u64 {
+            return Err(InstallerError::Rejected(
+                "Update download size does not match the release manifest.".to_owned(),
+            ));
+        }
+    }
+
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut first_byte = 0_u8;
+    let mut second_byte = 0_u8;
+    let mut response = response;
+    loop {
+        let Some(part) = response
+            .chunk()
+            .await
+            .map_err(|error| InstallerError::Transport(error.to_string()))?
+        else {
+            break;
+        };
+        if bytes.is_empty() {
+            if let Some(byte) = part.first() {
+                first_byte = *byte;
+            }
+            if let Some(byte) = part.get(1) {
+                second_byte = *byte;
+            }
+        }
+        if bytes.len() as u64 + part.len() as u64 > INSTALLER_LIMIT {
+            return Err(InstallerError::Rejected(
+                "The installer of the update is too large.".to_owned(),
+            ));
+        }
+        bytes.extend_from_slice(&part);
+    }
+
+    let downloaded_bytes = bytes.len() as u64;
+    if downloaded_bytes < 2 || first_byte != b'M' || second_byte != b'Z' {
+        return Err(InstallerError::Rejected(
+            "Downloaded updater is not a Windows executable.".to_owned(),
+        ));
+    }
+    if let Some(expected) = expected_size_bytes {
+        if expected >= 0 && downloaded_bytes != expected as u64 {
+            return Err(InstallerError::Rejected(
+                "Downloaded updater size does not match the release manifest.".to_owned(),
+            ));
+        }
+    }
+    if let Some(expected) = expected_sha256 {
+        if !expected.trim().is_empty() {
+            let actual = hex(&Sha256::digest(&bytes));
+            if !actual.eq_ignore_ascii_case(expected.trim()) {
+                return Err(InstallerError::Rejected(
+                    "Downloaded updater hash does not match the release manifest.".to_owned(),
+                ));
+            }
+        }
+    }
+
+    std::fs::write(&installer_path, &bytes)
+        .map_err(|error| InstallerError::Transport(error.to_string()))?;
+    Ok(installer_path)
+}
+
+/// The name of a file that the file system of Windows accepts.
+///
+/// The original replaces every character that Windows does not accept in the
+/// name of a file with an underline.
+fn safe_file_name(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if matches!(
+                character,
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
+            ) || (character as u32) < 0x20
+            {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// The name of the temporary folder of the download.
+///
+/// The original names the folder with a GUID.
+fn unique_folder() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos())
+        .unwrap_or_default();
+    format!("{:x}{:x}{:x}", std::process::id(), nanos, counter)
+}
+
+/// The hexadecimal text of a digest.
+fn hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{normalise_version, parse_version_check, versions_match, UpdateReport};
+    use super::{
+        hex, normalise_version, parse_version_check, safe_file_name, versions_match, UpdateReport,
+    };
 
     /// The answer of the backend that names an update.
     fn answer() -> String {
@@ -358,5 +537,18 @@ mod tests {
         assert!(!report.update_required);
         assert_eq!(report.source, "version_check_failed");
         assert_eq!(report.detail, "no backend");
+    }
+
+    #[test]
+    fn names_the_file_of_the_installer_the_way_windows_accepts_it() {
+        assert_eq!(safe_file_name("1.2.0"), "1.2.0");
+        assert_eq!(safe_file_name("1.2.0/beta"), "1.2.0_beta");
+        assert_eq!(safe_file_name("1.2.0:beta"), "1.2.0_beta");
+        assert_eq!(safe_file_name("1.2.0?beta"), "1.2.0_beta");
+    }
+
+    #[test]
+    fn writes_the_digest_of_a_digest() {
+        assert_eq!(hex(&[0x00, 0x0f, 0xff]), "000fff");
     }
 }

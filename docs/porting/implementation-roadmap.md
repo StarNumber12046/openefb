@@ -98,22 +98,35 @@ are defined in the [backend specification](backend-spec.md).
 
 - [x] Login/session/token refresh.
 - [x] Publish the version check of the account (`/efbx/version`).
+- [x] The application store of the account.
+  - [x] `POST /efbx/apps/reorder` and `POST /efbx/apps/draft-order` remember the
+        order that the pilot chose, in the draft of the account and in the
+        backend of efbX.
+  - [x] `POST /efbx/apps/onboarding/install` installs an application of the
+        onboarding and keeps it in the journal of the onboarding.
+  - [x] `POST /efbx/apps/onboarding/commit` tells the backend of efbX about
+        every application of the journal and removes the journal.
+  - [x] `POST /efbx/apps/retire-routemanual-lite` removes the retired route
+        manual of the installation and tells the backend of efbX about it.
+  - [x] `GET /efbx/apps/stream` publishes the stream of the repository that the
+        account may use.
 - [ ] Update check and installer coordination.
   - [x] `GET /efbx/apps/install/status` reports the state of the installation.
   - [x] `GET /efbx/apps/install/bin` serves the archive of an installed
         application.
   - [x] `POST /efbx/apps/install` validates the request and starts the
         installation in the background.
-  - [ ] `POST /efbx/apps/install` downloads the package of the repository. It
-        waits for the replacement of the origin.
+  - [x] `POST /efbx/apps/install` downloads the package of the repository,
+        verifies it against the hash that the repository publishes and replaces
+        the folder of the application.
   - [x] `POST /efbx/apps/uninstall` removes the folder of the application
         locally and drops its archive.
-  - [ ] `POST /efbx/apps/uninstall` writes the record of the removal. It waits
-        for the replacement of the origin.
+  - [x] `POST /efbx/apps/uninstall` writes the record of the removal to the
+        backend of efbX.
   - [x] `GET /efbx/admin/installstream` and `POST /efbx/admin/installstream`
         validate the request.
-  - [ ] The stream of the installation is read from and written to the origin.
-        It waits for the replacement of the origin.
+  - [x] The stream of the installation is read from and written to the backend
+        of efbX.
 - [ ] Launcher and update coordinator behavior.
   - [x] `POST /efbx/launcher` starts the simulator that the request names.
   - [x] `GET /efbx/admin/msfslauncher` reports the simulator of the settings
@@ -122,8 +135,10 @@ are defined in the [backend specification](backend-spec.md).
         the pilot.
   - [x] The coordinator checks the version of the connector and reports the
         update.
-  - [ ] The coordinator downloads the installer of the update, verifies it and
-        installs it. It waits for the packaging of the launcher.
+  - [x] The coordinator downloads the installer of the update and verifies it
+        against the manifest of the release.
+  - [ ] The coordinator runs the installer of the update. It waits for the
+        packaging of the launcher.
 - [x] vPilot bridge compatibility.
 
 ## Phase 6 — feature parity

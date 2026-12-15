@@ -180,6 +180,8 @@ struct RestoredSession {
     failure: Option<&'static str>,
     /// The report of the update check of the coordinator.
     update: Option<UpdateReport>,
+    /// The installer of the update that was downloaded and verified.
+    installer: Option<std::path::PathBuf>,
 }
 
 fn restore_session(installed_version: Option<&str>) -> Option<RestoredSession> {
@@ -216,6 +218,7 @@ fn restore_session(installed_version: Option<&str>) -> Option<RestoredSession> {
                     user_group,
                     failure: Some(error.failure_reason()),
                     update: None,
+                    installer: None,
                 });
             }
         };
@@ -247,6 +250,12 @@ fn restore_session(installed_version: Option<&str>) -> Option<RestoredSession> {
             );
         }
 
+        // The original launcher downloads the installer of the update and
+        // verifies it against the manifest of the release before it starts
+        // the installer. The port downloads and verifies the installer and
+        // waits for the packaging of the launcher before it runs it.
+        let installer = download_update_installer(&update).await;
+
         let user_group = service.user_group();
         Some(RestoredSession {
             service,
@@ -255,8 +264,41 @@ fn restore_session(installed_version: Option<&str>) -> Option<RestoredSession> {
             user_group,
             failure: None,
             update: Some(update),
+            installer,
         })
     })
+}
+
+/// Downloads the installer of the update and verifies it.
+///
+/// The original launcher downloads the installer of the update into the
+/// temporary folder of efbX and checks it against the manifest of the
+/// release. The port performs the same steps.
+async fn download_update_installer(update: &UpdateReport) -> Option<std::path::PathBuf> {
+    if !update.update_required {
+        return None;
+    }
+    let url = update.auto_download.as_deref()?;
+    match openefb_server::download_installer(
+        url,
+        update.latest_version.as_deref().unwrap_or_default(),
+        update.updater_sha256.as_deref(),
+        update.updater_size_bytes,
+    )
+    .await
+    {
+        Ok(path) => {
+            info!(
+                path = %path.display(),
+                "The installer of the update was downloaded and verified"
+            );
+            Some(path)
+        }
+        Err(error) => {
+            warn!(%error, "The installer of the update could not be downloaded");
+            None
+        }
+    }
 }
 
 /// The way that Windows started efbX.
@@ -372,6 +414,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                 server.set_session_failure(failure);
             }
             update_report = restored.update.clone();
+            if let Some(installer) = restored.installer.as_ref() {
+                info!(
+                    path = %installer.display(),
+                    "The verified installer of the update is ready"
+                );
+            }
         }
         None => {
             server.set_session_failure("sign_in_required");

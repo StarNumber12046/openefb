@@ -22,6 +22,9 @@ mod airports;
 mod airports_api;
 mod app_archive;
 mod app_catalogue;
+mod app_repository;
+mod app_routes;
+mod app_store;
 mod backgrounds;
 mod chart_geometry;
 mod chart_pdf;
@@ -107,7 +110,7 @@ pub use oauth::OAuthConfig;
 pub use pmdg_cdu::{PmdgCduKey, PmdgCduScreen};
 pub use runways::{Runway, RunwayCache, RunwayDataset};
 pub use sim_state::{AccountStatus, Location, PayloadStation, SimState};
-pub use updater::{check_update, UpdateReport};
+pub use updater::{check_update, download_installer, InstallerError, UpdateReport};
 pub use verified_session::VerifiedSession;
 
 pub const CONNECTOR_PORT: u16 = 35810;
@@ -137,6 +140,10 @@ pub struct ServerHandle {
     archives: Arc<app_archive::AppArchiveStore>,
     api_access: Arc<connector_api::ConnectorApiAccess>,
     app_catalogue: Arc<app_catalogue::AppCatalogue>,
+    /// The repository of the packages of the application store.
+    app_repository: Arc<app_repository::AppRepository>,
+    /// The order of the applications and the journal of the onboarding.
+    app_store: Arc<app_store::AppStore>,
     oauth: Arc<oauth::OAuthService>,
     app_data: frontend_api::AppDataPaths,
     device_identity: Arc<std::sync::RwLock<Option<String>>>,
@@ -623,6 +630,7 @@ impl ServerHandle {
     /// it starts.
     pub fn set_app_data_root(&self, root: Option<std::path::PathBuf>) {
         self.app_data.set_root(root.clone());
+        self.app_store.set_root(root.clone());
         if let Some(root) = root {
             settings_file::SettingsFile::ensure_healthy_on_startup(&root.join("Settings.json"));
             // The original keeps the answers of the airports of the runways
@@ -745,6 +753,51 @@ impl ServerHandle {
     /// connection.
     pub fn set_navigraph_origin(&self, origin: Option<String>) {
         self.navigraph.set_origin(origin);
+    }
+
+    /// Names the stream of the repository of the applications.
+    ///
+    /// The original resolves the stream once and keeps it until the device
+    /// identity of the installation changes. The port publishes the stream
+    /// that the session of the account names, and it accepts the stream as a
+    /// hint, so that the tests may point the routes of the application store
+    /// at a mock service.
+    pub fn set_app_stream(&self, stream: Option<String>) {
+        self.app_store.set_stream(stream);
+    }
+
+    /// Selects the address of the repository of the packages of the
+    /// applications.
+    ///
+    /// The original downloads the package of an application from the
+    /// repository of efbX. The address is configurable so that the tests may
+    /// point the route at a mock service and so that the repository may be
+    /// replaced. A missing address disables the download of the packages.
+    pub fn set_app_repository_origin(&self, origin: Option<String>) {
+        self.app_repository.set_repository_origin(origin);
+    }
+
+    /// Selects the address of the service that keeps the records of the
+    /// installations.
+    ///
+    /// The original writes the record of an installation and the record of a
+    /// removal to the backend of efbX and reads the stream of the
+    /// installation from it. The address is configurable so that the tests may
+    /// point the routes at a mock service and so that the backend may be
+    /// replaced. A missing address disables the records.
+    pub fn set_app_records_origin(&self, origin: Option<String>) {
+        self.app_repository.set_records_origin(origin);
+    }
+
+    /// Selects the address of the service that keeps the order of the
+    /// applications.
+    ///
+    /// The original writes the order of the applications to the web service of
+    /// efbX. The address is configurable so that the tests may point the route
+    /// at a mock service and so that the service may be replaced. A missing
+    /// address keeps the order on the disk of the account.
+    pub fn set_app_order_origin(&self, origin: Option<String>) {
+        self.app_repository.set_order_origin(origin);
     }
 
     /// Selects the folder of the cache of the history of VATSIM.
@@ -937,6 +990,13 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let runway_cache = Arc::new(std::sync::RwLock::new(None));
     let intersections = Arc::new(runway_intersections::IntersectionService::new());
     let navigraph = Arc::new(navigraph::NavigraphStore::new());
+    // The original downloads the packages of the applications from the
+    // repository of efbX and writes the records of the installations to its
+    // backend.
+    let app_repository = Arc::new(app_repository::AppRepository::new());
+    // The original keeps the order of the applications and the journal of the
+    // onboarding on the disk of the account.
+    let app_store = Arc::new(app_store::AppStore::default());
     let loaded_shell_stream = Arc::new(std::sync::RwLock::new(None));
     let installed_version = Arc::new(std::sync::RwLock::new(None));
     let session = Arc::new(std::sync::RwLock::new(None));
@@ -984,6 +1044,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         archives: Arc::clone(&archives),
         api_access: Arc::clone(&api_access),
         app_catalogue: Arc::clone(&app_catalogue),
+        app_repository: Arc::clone(&app_repository),
+        app_store: Arc::clone(&app_store),
         oauth: Arc::clone(&oauth),
         app_data: app_data.clone(),
         device_identity: Arc::clone(&device_identity),
@@ -1069,6 +1131,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         archives,
         api_access,
         app_catalogue,
+        app_repository,
+        app_store,
         oauth,
         app_data,
         device_identity,
@@ -1292,13 +1356,26 @@ async fn dispatch(
         "/efbx/apps/install/bin" => {
             installer::install_bin(State(state), method, request.uri().query()).await
         }
-        "/efbx/apps/install" => installer::install_app(State(state), method, request).await,
+        "/efbx/apps/install" => installer::install_app(State(state), method, request, false).await,
+        "/efbx/apps/onboarding/install" => {
+            installer::install_app(State(state), method, request, true).await
+        }
+        "/efbx/apps/onboarding/commit" => {
+            app_routes::onboarding_commit(State(state), method, request).await
+        }
+        "/efbx/apps/reorder" | "/efbx/apps/draft-order" => {
+            app_routes::reorder_apps(State(state), method, request).await
+        }
+        "/efbx/apps/retire-routemanual-lite" => {
+            app_routes::retire_route_manual_lite(State(state), method, request).await
+        }
+        "/efbx/apps/stream" => installer::apps_stream(State(state), method).await,
         "/efbx/apps/uninstall" => installer::uninstall_app(State(state), method, request).await,
         "/efbx/admin/installstream" => {
             if method == Method::POST {
-                installer::install_stream_post(method, request).await
+                installer::install_stream_post(State(state), method, request).await
             } else {
-                installer::install_stream_get(method, request.uri().query()).await
+                installer::install_stream_get(State(state), method, request.uri().query()).await
             }
         }
         "/efbx/version" => version_api::version(State(state), method).await,
@@ -1419,6 +1496,10 @@ struct AppState {
     archives: Arc<app_archive::AppArchiveStore>,
     api_access: Arc<connector_api::ConnectorApiAccess>,
     app_catalogue: Arc<app_catalogue::AppCatalogue>,
+    /// The repository of the packages of the application store.
+    app_repository: Arc<app_repository::AppRepository>,
+    /// The order of the applications and the journal of the onboarding.
+    app_store: Arc<app_store::AppStore>,
     oauth: Arc<oauth::OAuthService>,
     app_data: frontend_api::AppDataPaths,
     device_identity: Arc<std::sync::RwLock<Option<String>>>,
@@ -1554,10 +1635,70 @@ impl AppState {
         let Some(session) = self.verified_account_session() else {
             return Err(SessionError::SignInRequired);
         };
-        let catalogue = service.load_catalogue(&session).await?;
+        let (catalogue, revision) = service.load_catalogue_with_revision(&session).await?;
         self.app_catalogue.replace(&catalogue);
+        self.app_store.set_revision(revision);
+        self.apply_pending_app_order();
         self.refresh_local_app_catalogue().await;
         Ok(())
+    }
+
+    /// Applies the draft of the order of the applications.
+    ///
+    /// The original reads the draft of the order when it loads the catalogue
+    /// of the account, rebases it on the order of the backend and applies it
+    /// to the programs of the frontend.
+    fn apply_pending_app_order(&self) {
+        let Some(draft) = self.app_store.read_draft() else {
+            return;
+        };
+        let cloud_order: Vec<String> = self
+            .app_catalogue
+            .ids()
+            .as_array()
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let old_ids: std::collections::HashSet<&String> = draft.base_order.iter().collect();
+        let current_ids: std::collections::HashSet<&String> = cloud_order.iter().collect();
+        let changed = !draft
+            .base_order
+            .iter()
+            .filter(|id| current_ids.contains(id))
+            .eq(cloud_order.iter().filter(|id| old_ids.contains(id)));
+
+        let mut rebased: Vec<String> = draft
+            .order
+            .iter()
+            .filter(|id| current_ids.contains(id))
+            .cloned()
+            .collect();
+        for id in &cloud_order {
+            if !rebased.iter().any(|known| known == id) {
+                rebased.push(id.clone());
+            }
+        }
+
+        // The original drops the draft when the order of the backend changed
+        // or when the rebased order is the order of the backend.
+        let keep = !changed && rebased != cloud_order;
+        let kept = keep.then(|| app_store::AppOrderDraft {
+            base_revision: self.app_store.revision(),
+            base_order: cloud_order.clone(),
+            order: rebased.clone(),
+        });
+        if let Err(error) = self.app_store.persist_draft(kept.as_ref()) {
+            tracing::warn!(%error, "the draft of the order of the applications could not be written");
+            return;
+        }
+        if keep {
+            self.app_store.apply_order(&rebased);
+        }
     }
 
     /// Refreshes the catalogue of locally installed applications.
@@ -1727,6 +1868,18 @@ impl AppState {
         self.manual_door_commands.fetch_add(1, Ordering::AcqRel) + 1
     }
 
+    /// The identity of the device of the installation.
+    ///
+    /// The original names the machine entropy of the installation in every
+    /// request that it sends to the backend of efbX.
+    fn device_identity_string(&self) -> String {
+        self.device_identity
+            .read()
+            .ok()
+            .and_then(|identity| identity.clone())
+            .unwrap_or_default()
+    }
+
     /// The access code of the account, as the original reads it.
     ///
     /// The original reads the access code from the root of the settings
@@ -1760,12 +1913,27 @@ impl AppState {
     /// The original resolves the stream once and keeps it until the device
     /// identity of the installation changes.
     async fn app_stream(&self) -> Option<String> {
+        if let Some(stream) = self.app_store.stream() {
+            return Some(stream);
+        }
         let service = self.account_session_service()?;
         if let Some(stream) = service.app_stream() {
+            self.app_store.set_stream(Some(stream.clone()));
             return Some(stream);
         }
         let session = self.verified_account_session()?;
-        service.resolve_app_stream(&session).await.ok()
+        let stream = service.resolve_app_stream(&session).await.ok()?;
+        self.app_store.set_stream(Some(stream.clone()));
+        Some(stream)
+    }
+
+    /// The stream that the catalogue of the account uses.
+    ///
+    /// The original names the stream when it loads the catalogue of the
+    /// account and refuses the onboarding of the applications when the stream
+    /// is not one that the account may use.
+    fn app_store_stream(&self) -> Option<String> {
+        self.app_store.stream()
     }
 
     /// The settings of the account that the frontend may read.

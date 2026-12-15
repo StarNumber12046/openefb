@@ -40,6 +40,8 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The local preferences of the connector](local-preferences.md)
 - [The legacy fuel routes of the simulator](simdata-fuel.md)
 - [The connection of Navigraph](navigraph-auth.md)
+- [The downloads of the applications](app-downloads.md)
+- [The flow of the updates](updates-flow.md)
 - [Application package (`app.bin`) format](app-bin-format.md)
 - [Installed frontend application payloads](frontend-app-payloads.md)
 

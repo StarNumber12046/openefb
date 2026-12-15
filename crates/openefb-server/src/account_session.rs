@@ -320,6 +320,20 @@ impl AccountSessionService {
         &self,
         session: &AuthenticatedSession,
     ) -> Result<Vec<AppCatalogueEntry>, SessionError> {
+        self.load_catalogue_with_revision(session)
+            .await
+            .map(|(entries, _revision)| entries)
+    }
+
+    /// Loads the catalogue of the account and the revision of its order.
+    ///
+    /// The original reads the revision of the order of the backend from the
+    /// header `X-Efbx-App-Order-Revision` of the answer of the catalogue. The
+    /// revision belongs to the draft of the order of the account.
+    pub async fn load_catalogue_with_revision(
+        &self,
+        session: &AuthenticatedSession,
+    ) -> Result<(Vec<AppCatalogueEntry>, Option<String>), SessionError> {
         let stream = self.resolve_app_stream(session).await?;
         let response = self
             .client
@@ -342,11 +356,15 @@ impl AccountSessionService {
             return Err(SessionError::AuthenticationUnavailable);
         }
 
+        // The original keeps the revision of the order of the backend when the
+        // header names a digest of 64 hexadecimal characters.
+        let revision = read_app_revision(response.headers(), "x-efbx-app-order-revision");
+
         let body = response
             .text()
             .await
             .map_err(|error| SessionError::Http(error.to_string()))?;
-        parse_catalogue(&body)
+        parse_catalogue(&body).map(|entries| (entries, revision))
     }
 
     /// Resolves the efbX application repository stream for this account.
@@ -796,6 +814,18 @@ fn founder_status(values: &Map<String, Value>) -> bool {
     false
 }
 
+/// Reads the revision of the order of the applications from an answer.
+///
+/// The original keeps the value of the header only when it names a digest of
+/// 64 hexadecimal characters.
+fn read_app_revision(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String> {
+    let value = headers.get(name)?.to_str().ok()?;
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
 fn parse_catalogue(body: &str) -> Result<Vec<AppCatalogueEntry>, SessionError> {
     let body = body
         .trim_start_matches(|character: char| character == '\u{feff}' || character.is_whitespace());
@@ -870,10 +900,47 @@ fn local_time_zone() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        founder_status, parse_catalogue, parse_response_map, premium_status, validated_value,
-        SettingsRoot,
+        founder_status, parse_catalogue, parse_response_map, premium_status, read_app_revision,
+        validated_value, SettingsRoot,
     };
     use serde_json::json;
+
+    #[test]
+    fn accepts_the_revisions_of_the_original() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        let digest = "a".repeat(64);
+
+        // The original keeps the revision only when it names a digest of 64
+        // hexadecimal characters.
+        headers.insert(
+            "x-efbx-app-order-revision",
+            digest.parse().expect("the header of the revision"),
+        );
+        assert_eq!(
+            read_app_revision(&headers, "x-efbx-app-order-revision"),
+            Some(digest.clone())
+        );
+
+        for value in ["a".repeat(63), "g".repeat(64), String::new()] {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(
+                "x-efbx-app-order-revision",
+                value.parse().expect("the header of the revision"),
+            );
+            assert_eq!(
+                read_app_revision(&headers, "x-efbx-app-order-revision"),
+                None
+            );
+        }
+
+        assert_eq!(
+            read_app_revision(
+                &reqwest::header::HeaderMap::new(),
+                "x-efbx-app-order-revision"
+            ),
+            None
+        );
+    }
 
     #[test]
     fn reads_the_original_root_session_values() {

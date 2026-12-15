@@ -12,16 +12,20 @@
 //!
 //! - `POST /efbx/apps/install` starts the installation of a package of the
 //!   repository of efbX.
+//! - `POST /efbx/apps/onboarding/install` installs an application of the
+//!   onboarding of the account.
 //! - `POST /efbx/apps/uninstall` removes an installed application.
 //! - `GET /efbx/admin/installstream` reads the stream of the installation.
 //! - `POST /efbx/admin/installstream` writes the stream of the installation.
+//! - `GET /efbx/apps/stream` publishes the stream of the repository that the
+//!   account may use.
 //!
 //! The download of a package and the records of the installation live in
-//! the backend of efbX. The port reports that these parts wait for the
-//! replacement of the origin instead of writing them somewhere else.
+//! the backend of efbX. Their addresses are configurable and the port has
+//! no address of its own: a missing address disables the parts that need it.
 //!
-//! The source is the decompiled `WebServer.cs` of `efbPro_Connector` under
-//! `tools/work/decompiled/efbX/efbPro_Connector/`.
+//! The source is the decompiled `WebServer.cs` and `Program.cs` of
+//! `efbPro_Connector` under `tools/work/decompiled/efbX/efbPro_Connector/`.
 
 use std::sync::{Arc, RwLock};
 
@@ -48,18 +52,9 @@ const ROUTE_MANUAL_FOLDER: &str = "routemanual";
 /// The identifier of the RouteManual of Navigraph.
 const ROUTE_MANUAL_REPO: &str = "WGE2Y4D";
 
-/// The reason that the port cannot download a package of the repository.
-const PACKAGE_DOWNLOAD_UNAVAILABLE: &str =
-    "The package of the repository cannot be downloaded until the origin of efbX is replaced.";
-
 /// The reason that the port cannot write the record of an uninstall.
 const CLOUD_UNINSTALL_RECORD_UNAVAILABLE: &str =
     "The application was removed locally; the record of the uninstall waits for the replacement of the origin.";
-
-/// The reason that the port cannot read or write the stream of the
-/// installation.
-const INSTALL_STREAM_UNAVAILABLE: &str =
-    "The stream of the installation waits for the replacement of the origin of efbX.";
 
 /// The state of the installation of an application.
 ///
@@ -195,13 +190,24 @@ pub(crate) async fn install_bin(
 }
 
 /// The response of `POST /efbx/apps/install`.
+///
+/// The original answers the same way for the installation of an application
+/// and for the installation of an application of the onboarding. The
+/// installation of the onboarding keeps the identifier of the application in
+/// a journal, until the backend of efbX has remembered it.
 pub(crate) async fn install_app(
     State(state): State<AppState>,
     method: Method,
     request: Request,
+    onboarding: bool,
 ) -> Response {
+    let path = if onboarding {
+        "/efbx/apps/onboarding/install"
+    } else {
+        "/efbx/apps/install"
+    };
     if method != Method::POST {
-        return super::frontend_api::unknown_post_endpoint("/efbx/apps/install");
+        return super::frontend_api::unknown_post_endpoint(path);
     }
 
     let body = match axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await {
@@ -250,6 +256,17 @@ pub(crate) async fn install_app(
         );
     }
 
+    // The installation of the onboarding needs a verified session of the
+    // account and a stream that the account may use.
+    let stream = if onboarding {
+        match onboarding_stream(&state) {
+            Ok(stream) => stream,
+            Err(detail) => return install_failed_to_start(&detail),
+        }
+    } else {
+        String::new()
+    };
+
     // The original refuses a second installation while the first one runs.
     // It reads the state and writes it under the same lock, so the port keeps
     // the check and the reset of the state in one lock as well.
@@ -275,24 +292,157 @@ pub(crate) async fn install_app(
         status.bin_ready = false;
     }
 
+    let worker = state.clone();
     tokio::spawn(async move {
-        // The original downloads the package of the repository, extracts it in
-        // the folder of the application, writes the record of the installation
-        // to the backend of efbX and validates the installed applications.
-        // The port cannot download the package until the origin of efbX is
-        // replaced, so the installation fails at the download and the status
-        // route reports the reason of the failure.
-        set_install_progress(&install_state, 10, "Downloading Package");
-        let Ok(mut status) = install_state.write() else {
-            return;
-        };
-        status.error = PACKAGE_DOWNLOAD_UNAVAILABLE.to_owned();
-        status.stage = "Failed".to_owned();
-        status.succeeded = false;
-        status.active = false;
+        run_install(worker, payload, stream, onboarding, install_state).await;
     });
 
     json_response(StatusCode::ACCEPTED, json!({ "started": true }))
+}
+
+/// Runs the installation of an application in the background.
+///
+/// The original downloads the package of the repository, extracts it in the
+/// folder of the application, writes the record of the installation to the
+/// backend of efbX and validates the installed applications.
+async fn run_install(
+    state: AppState,
+    payload: AppRequest,
+    stream: String,
+    onboarding: bool,
+    install_state: SharedInstallState,
+) {
+    let folder_name = payload.folder_name.clone();
+    let repo_id = payload.repo_id.clone();
+
+    set_install_progress(&install_state, 10, "Downloading Package");
+
+    let Some(root) = state.frontend_root.clone() else {
+        finish_install_failed(
+            &install_state,
+            "The folder of the applications is not available.".to_owned(),
+        );
+        return;
+    };
+
+    let Some(token) = state.social_access_token() else {
+        finish_install_failed(
+            &install_state,
+            "Cannot update cloud app install record because no access token is available."
+                .to_owned(),
+        );
+        return;
+    };
+
+    let stream = if onboarding {
+        stream
+    } else {
+        match state.app_stream().await {
+            Some(stream) => stream,
+            None => {
+                finish_install_failed(
+                    &install_state,
+                    "Cannot resolve app stream without machine identity.".to_owned(),
+                );
+                return;
+            }
+        }
+    };
+
+    let repository = Arc::clone(&state.app_repository);
+    let progress_state = Arc::clone(&install_state);
+    let result = repository
+        .download_package(
+            &repo_id,
+            &folder_name,
+            &root,
+            &stream,
+            &token,
+            &move |percent, stage| {
+                set_install_progress(&progress_state, percent, stage);
+            },
+        )
+        .await;
+    if let Err(error) = result {
+        finish_install_failed(&install_state, error.message().to_owned());
+        return;
+    }
+
+    // The original refreshes the cache of the application and refuses an
+    // installation that does not carry the `app.bin` of the application.
+    set_install_progress(&install_state, 80, "Refreshing cache");
+    state.archives.invalidate(&folder_name);
+    if !root.join(&folder_name).join("app.bin").is_file() {
+        finish_install_failed(
+            &install_state,
+            "Installed, but app.bin not found after install".to_owned(),
+        );
+        return;
+    }
+
+    if !onboarding {
+        set_install_progress(&install_state, 90, "Updating cloud install record");
+        if let Err(error) = repository
+            .post_install_record(&repo_id, &stream, &token)
+            .await
+        {
+            finish_install_failed(&install_state, error);
+            return;
+        }
+        set_install_progress(&install_state, 94, "Validating installed apps");
+        state.refresh_app_catalogue().await.ok();
+    }
+
+    state.archives.invalidate(&folder_name);
+    set_install_progress(&install_state, 97, "Preparing app cache");
+
+    if onboarding {
+        if let Err(error) = state.app_store.queue_onboarding(&repo_id, &folder_name) {
+            finish_install_failed(&install_state, error);
+            return;
+        }
+    }
+
+    let Ok(mut status) = install_state.write() else {
+        return;
+    };
+    status.percent = 100;
+    status.stage = "Complete".to_owned();
+    status.succeeded = true;
+    status.error = String::new();
+    status.bin_ready = true;
+    status.active = false;
+}
+
+/// Ends an installation that failed.
+fn finish_install_failed(install_state: &SharedInstallState, error: String) {
+    let Ok(mut status) = install_state.write() else {
+        return;
+    };
+    status.error = error;
+    status.stage = "Failed".to_owned();
+    status.succeeded = false;
+    status.active = false;
+}
+
+/// The stream that the installation of the onboarding may use.
+///
+/// The original accepts only a verified session of the account and only a
+/// stream that the account may use.
+fn onboarding_stream(state: &AppState) -> Result<String, String> {
+    let Some(session) = state.verified_account_session() else {
+        return Err("No verified onboarding session.".to_owned());
+    };
+    if session.user_id.trim().is_empty() {
+        return Err("No verified onboarding session.".to_owned());
+    }
+    let Some(stream) = state.app_store_stream() else {
+        return Err("No verified onboarding session.".to_owned());
+    };
+    if !matches!(stream.as_str(), "public" | "alpha" | "beta" | "dev") {
+        return Err("No verified onboarding session.".to_owned());
+    }
+    Ok(stream)
 }
 
 /// The response of `POST /efbx/apps/uninstall`.
@@ -349,24 +499,61 @@ pub(crate) async fn uninstall_app(
     state.refresh_local_app_catalogue().await;
 
     // The original writes the record of the uninstall to the backend of efbX
-    // and refreshes the catalogue of the account afterwards. The port
-    // removes the application locally and reports that the record of the
-    // uninstall waits for the replacement of the origin.
-    json_response(
-        StatusCode::SERVICE_UNAVAILABLE,
-        json!({
-            "success": false,
-            "error": "cloud_uninstall_record_unavailable",
-            "uninstalled": true,
-            "folderName": payload.folder_name,
-            "repoId": payload.repo_id,
-            "detail": CLOUD_UNINSTALL_RECORD_UNAVAILABLE
-        }),
-    )
+    // and refreshes the catalogue of the account afterwards.
+    let Some(stream) = state.app_stream().await else {
+        return uninstall_failed(&format!(
+            "Cannot update cloud app uninstall record because the app stream is unavailable. {CLOUD_UNINSTALL_RECORD_UNAVAILABLE}"
+        ));
+    };
+    match state
+        .app_repository
+        .post_uninstall_record(&payload.repo_id, &stream, &session.access_token)
+        .await
+    {
+        Ok(user_id) => {
+            state.refresh_app_catalogue().await.ok();
+            tracing::debug!(user_id, repo_id = %payload.repo_id, "the cloud record of the removal was written");
+        }
+        Err(error) => {
+            return uninstall_failed(&format!("{error} {CLOUD_UNINSTALL_RECORD_UNAVAILABLE}"));
+        }
+    }
+
+    json_response(StatusCode::OK, json!({ "uninstalled": true }))
+}
+
+/// The response of `GET /efbx/apps/stream`.
+///
+/// The original resolves the stream of the repository of the account and
+/// publishes it to the frontend. The answer is never cached.
+pub(crate) async fn apps_stream(State(state): State<AppState>, method: Method) -> Response {
+    if method != Method::GET {
+        return super::frontend_api::unknown_post_endpoint("/efbx/apps/stream");
+    }
+
+    let mut response = match state.app_stream().await {
+        Some(stream) => json_response(StatusCode::OK, json!({ "success": true, "stream": stream })),
+        None => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "success": false, "error": "app_stream_unavailable" }),
+        ),
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// The response of `GET /efbx/admin/installstream`.
-pub(crate) async fn install_stream_get(method: Method, query: Option<&str>) -> Response {
+///
+/// The original reads the identifier of the account from the query of the
+/// request, refuses the request without it and forwards the answer of the
+/// backend of efbX.
+pub(crate) async fn install_stream_get(
+    State(state): State<AppState>,
+    method: Method,
+    query: Option<&str>,
+) -> Response {
     if method != Method::GET {
         return super::frontend_api::unknown_post_endpoint("/efbx/admin/installstream");
     }
@@ -384,16 +571,30 @@ pub(crate) async fn install_stream_get(method: Method, query: Option<&str>) -> R
         );
     }
 
-    // The original reads the stream of the installation from the backend of
-    // efbX. The port cannot read it until the origin of efbX is replaced.
-    let mut response = json_response(
-        StatusCode::SERVICE_UNAVAILABLE,
-        json!({
-            "success": false,
-            "error": "install_stream_unavailable",
-            "detail": INSTALL_STREAM_UNAVAILABLE
-        }),
-    );
+    let machine = state.device_identity_string();
+    let mut response = match state
+        .app_repository
+        .get_install_stream(user_id.parse::<i64>().unwrap_or_default(), &machine)
+        .await
+    {
+        Ok((status, bytes)) => {
+            let mut response = Response::new(Body::from(bytes));
+            *response.status_mut() = status;
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            response
+        }
+        Err(error) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({
+                "success": false,
+                "error": "install_stream_get_failed",
+                "detail": error
+            }),
+        ),
+    };
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store, no-cache, must-revalidate, max-age=0"),
@@ -405,7 +606,14 @@ pub(crate) async fn install_stream_get(method: Method, query: Option<&str>) -> R
 }
 
 /// The response of `POST /efbx/admin/installstream`.
-pub(crate) async fn install_stream_post(method: Method, request: Request) -> Response {
+///
+/// The original writes the stream of the installation of the account to the
+/// backend of efbX.
+pub(crate) async fn install_stream_post(
+    State(state): State<AppState>,
+    method: Method,
+    request: Request,
+) -> Response {
     if method != Method::POST {
         return super::frontend_api::unknown_post_endpoint("/efbx/admin/installstream");
     }
@@ -432,16 +640,25 @@ pub(crate) async fn install_stream_post(method: Method, request: Request) -> Res
         return text_error(StatusCode::BAD_REQUEST, "Invalid stream");
     }
 
-    // The original writes the stream of the installation to the backend of
-    // efbX. The port cannot write it until the origin of efbX is replaced.
-    json_response(
-        StatusCode::SERVICE_UNAVAILABLE,
-        json!({
-            "success": false,
-            "error": "install_stream_unavailable",
-            "detail": INSTALL_STREAM_UNAVAILABLE
-        }),
-    )
+    let machine = state.device_identity_string();
+    match state
+        .app_repository
+        .post_install_stream(
+            user_id.trim().parse::<i64>().unwrap_or_default(),
+            stream.trim().to_ascii_lowercase().as_str(),
+            &machine,
+        )
+        .await
+    {
+        Ok(()) => json_response(
+            StatusCode::OK,
+            json!({ "updated": true, "stream": stream.trim().to_ascii_lowercase() }),
+        ),
+        Err(error) => text_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("Install stream update failed: {error}"),
+        ),
+    }
 }
 
 /// The folder and the identifier of the package that a request names.
