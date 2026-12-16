@@ -168,6 +168,9 @@ are defined in the [backend specification](backend-spec.md).
         of the flight and the difference of its points.
   - [x] The connector writes the flight of the pilot into the logbook of the
         account when the flight ends, and it writes it only once.
+  - [x] The connector keeps the flight of the pilot in a recovery file, so that
+        the flight survives a crash of the connector, and it writes a flight
+        that had already ended into the logbook when it starts.
 - [x] Charts.
   - [x] `POST /efbx/charts/pdf-geometry` reads the straight lines of a page of a
         chart for the viewer of PDF.

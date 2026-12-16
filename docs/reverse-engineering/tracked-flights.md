@@ -354,6 +354,56 @@ answer of `POST /efbx/flights/current/restart-from-simbrief` then names the
 flight that ended in the field `previousFlightId` and it reports in the field
 `previousFlightLogged` that the flight is in the logbook.
 
+## The recovery file of the flight
+
+The connector writes the flight of the pilot into
+`Flights/current_flight_state.json` every five seconds, so that the flight
+survives a crash of the connector. It reads the file when it starts.
+
+The sources are the same `FlightTracker.cs`:
+
+- `FlightTracker.cs:273` — the path of the file and of its backup.
+- `FlightTracker.cs:2697` — `MaybePersist`, the write every five seconds.
+- `FlightTracker.cs:2744` — `QueueCurrentFlightRecovery`, the write of the
+  flight in the background.
+- `FlightTracker.cs:2806` — `FlushCurrentFlightForShutdown`, the write when
+  the connector stops.
+- `FlightTracker.cs:4713` — `TryRestoreCurrentFlight`, the read of the file
+  when the connector starts.
+- `FlightTracker.cs:4671` — `DeleteCurrentFlightStateFiles`, the removal of
+  the file when the flight is in the logbook.
+- `FlightTracker.cs:4824` — `TryReadTrackedFlight`, the read of one file.
+
+The file carries the flight of the pilot with the names of the properties of
+`TrackedFlight.cs`, that is `Id`, `AircraftTitle`, `StartedUtc`,
+`CompletedUtc`, `OutUtc`, `OffUtc`, `OnUtc`, `InUtc`, `OutLatLon`,
+`InLatLon`, `OutIcao`, `InIcao`, `ExpectedDep`, `ExpectedArr`, `ExpectedCS`,
+`ExpectedFO`, `ExpectedTailNumber`, `UserFlightNo`, `UserTailNumber`,
+`SimBriefFetched`, `StartedAirborne`, `navlog`, `originLatLong`,
+`destinationLatLong`, `MaxEnginesRun`, `landingEvents`, `landings`, `Status`,
+`flightPhase`, `TeleportDetected`, `BreakReason`, `Samples`,
+`ConnectionDropped`, `ConnectionDroppedUtc` and
+`GsxStandRouteManualOfferClaimed`.
+
+The connector reads the file when it starts:
+
+- A file that cannot be read is kept aside, and the connector reads the
+  rolling backup `current_flight_state.json.bak` instead. The connector writes
+  the content of the backup back into the file when it recovers the flight
+  from it.
+- A file that carries no identifier or no moment of the start of the flight is
+  refused.
+- A flight whose status is `completed` goes into the logbook of the account.
+  The connector removes the file and its backup when the logbook accepts the
+  flight, and it keeps the flight when the logbook does not accept it.
+- Every other flight becomes the flight that the connector follows. The last
+  sample of the route becomes the snapshot before the one that the simulator
+  sends, so that the connector does not treat the first snapshot of the
+  simulator as a jump.
+
+The connector removes the file and its backup when the flight of the pilot is
+in the logbook of the account, and it writes the file again when it stops.
+
 ## The port
 
 The Rust connector keeps the tracker in
@@ -367,6 +417,18 @@ that ended to that module in `AppState::publish_sim_state`, and the route of
 the restart from SimBrief hands it the flight that the restart ends. Both
 paths use the same logbook store, so the logbook of the account never carries
 the same flight of the pilot twice.
+
+The port keeps the recovery file of the flight in
+`crates/openefb-server/src/flight_recovery.rs`. The server writes the file
+every five seconds in `ServerHandle::publish_sim_state` and it writes the file
+again when the connector stops. It reads the file in
+`ServerHandle::set_app_data_root`, which the shell calls when it starts.
+
+The port waits for the airports of the account before it writes a flight that
+had already ended into the logbook, because the entry of the logbook names the
+airports of the flight. The original binds the storage of the account after the
+lookup of the airports is ready, so it does not need to wait. The port keeps
+the flight until the lookup of the airports is published.
 
 The port deviates from the original in one place: the original writes the
 numbers of the revision of the track with the round-trip format of .NET, which

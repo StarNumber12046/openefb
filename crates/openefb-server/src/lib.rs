@@ -46,6 +46,7 @@ mod fenix;
 pub mod fenix_efb;
 mod fenix_simbrief;
 mod fir_lookup;
+mod flight_recovery;
 mod flight_tracker;
 mod frontend_api;
 mod fslabs;
@@ -225,6 +226,9 @@ pub struct ServerHandle {
     mobile_qr: Arc<mobile_app::MobileQrService>,
     /// The logbook of the account.
     logbook: Arc<logbook::LogbookStore>,
+    /// The flight that ended while the connector was not running and that
+    /// waits for the airports of the account.
+    pending_flight: Arc<std::sync::Mutex<Option<flight_tracker::TrackedFlight>>>,
 }
 
 impl ServerHandle {
@@ -330,6 +334,7 @@ impl ServerHandle {
     /// `Location` class. The simulator adapter of the Rust connector
     /// publishes the same values here.
     pub fn publish_sim_state(&self, state: SimState) {
+        let moment = state.updated_at.unwrap_or_else(std::time::SystemTime::now);
         // The original hands every snapshot of the simulator to the tracker
         // of the flight, so the port does the same.
         self.flight_tracker.observe(&state);
@@ -355,7 +360,51 @@ impl ServerHandle {
                     .offer(&flight.id, flight.break_reason.as_deref(), &aircraft);
             }
         }
+        // The original writes the flight of the pilot into its recovery file
+        // every five seconds, and it removes the file when the flight is in
+        // the logbook of the account.
+        self.persist_tracked_flight(moment);
         self.sim_state.publish(state);
+    }
+
+    /// Writes the flight of the pilot into its recovery file.
+    ///
+    /// The original keeps the flight of the pilot in
+    /// `Flights/current_flight_state.json`, so that the flight survives a
+    /// crash of the connector.
+    fn persist_tracked_flight(&self, moment: std::time::SystemTime) {
+        let Some(folder) = self.app_data.flights_folder() else {
+            return;
+        };
+        if self.flight_tracker.flight_is_written() {
+            flight_recovery::delete_state(&folder);
+            return;
+        }
+        if let Some(flight) = self.flight_tracker.flight_to_persist(moment) {
+            if let Err(error) = flight_recovery::write_state(&folder, &flight) {
+                tracing::warn!(%error, "the flight of the pilot could not be written");
+            }
+        }
+    }
+
+    /// Writes the flight of the pilot into its recovery file when the
+    /// connector stops.
+    ///
+    /// The original writes the flight of the pilot when it stops, so that the
+    /// flight does not lose the samples of its route.
+    fn flush_tracked_flight(&self) {
+        let Some(folder) = self.app_data.flights_folder() else {
+            return;
+        };
+        if self.flight_tracker.flight_is_written() {
+            flight_recovery::delete_state(&folder);
+            return;
+        }
+        if let Some(flight) = self.flight_tracker.flight_to_flush() {
+            if let Err(error) = flight_recovery::write_state(&folder, &flight) {
+                tracing::warn!(%error, "the flight of the pilot could not be written");
+            }
+        }
     }
 
     /// Removes the published snapshot of the simulator.
@@ -590,6 +639,9 @@ impl ServerHandle {
     /// that manage the dataset themselves.
     pub fn set_airport_lookup(&self, items: Vec<AirportLookupItem>) {
         self.airports.publish(items);
+        // The original writes the flight that had already ended into the
+        // logbook of the account when the airports of the account are known.
+        self.finalize_pending_flight();
     }
 
     /// Names the stream that the loaded shell was built for.
@@ -635,10 +687,24 @@ impl ServerHandle {
         };
 
         let store = Arc::clone(&self.airports);
+        let logbook = Arc::clone(&self.logbook);
+        let app_data = self.app_data.clone();
+        let disembarkation = Arc::clone(&self.disembarkation);
+        let pending_flight = Arc::clone(&self.pending_flight);
         std::thread::spawn(move || match load_airport_lookup(&cache) {
             Ok(items) => {
                 info!(count = items.len(), "The airport lookup is ready");
                 store.publish(items);
+                // The original writes the flight that had already ended into
+                // the logbook of the account when the airports of the account
+                // are known.
+                finalize_pending_flight(
+                    &logbook,
+                    &app_data,
+                    &store,
+                    &disembarkation,
+                    &pending_flight,
+                );
             }
             Err(error) => {
                 error!(%error, "The airport lookup could not be loaded");
@@ -729,6 +795,51 @@ impl ServerHandle {
             self.vpilot_capture
                 .set_cache_directory(root.join(vpilot_capture::audio_cache_folder()));
         }
+        // The original reads the flight of the pilot from its recovery file
+        // when it starts, so that the flight survives a crash of the
+        // connector.
+        self.restore_tracked_flight();
+    }
+
+    /// Reads the flight of the pilot from its recovery file.
+    ///
+    /// The original writes a flight that had already ended into the logbook of
+    /// the account and it follows the flight that was still running.
+    fn restore_tracked_flight(&self) {
+        let Some(folder) = self.app_data.flights_folder() else {
+            return;
+        };
+        let Some(flight) = flight_recovery::read_state(&folder) else {
+            return;
+        };
+        if flight.status.eq_ignore_ascii_case("completed") {
+            // The original writes the flight that had already ended into the
+            // logbook of the account when it starts. The entry of the logbook
+            // names the airports of the flight, so the flight waits for the
+            // lookup of the airports.
+            if let Ok(mut pending) = self.pending_flight.lock() {
+                *pending = Some(flight);
+            }
+            self.finalize_pending_flight();
+            return;
+        }
+        self.flight_tracker.restore(flight);
+    }
+
+    /// Writes the flight that ended while the connector was not running into
+    /// the logbook of the account.
+    ///
+    /// The original writes the flight when the connector starts, but it keeps
+    /// the flight when the logbook does not accept it and it writes it again
+    /// later.
+    fn finalize_pending_flight(&self) {
+        finalize_pending_flight(
+            &self.logbook,
+            &self.app_data,
+            &self.airports,
+            &self.disembarkation,
+            &self.pending_flight,
+        );
     }
 
     /// Publishes the installation-bound device identity of this session.
@@ -1084,6 +1195,9 @@ impl ServerHandle {
     /// Signals the Axum server to stop accepting new connections and waits for
     /// the server thread to finish its graceful shutdown.
     pub fn shutdown(&mut self) {
+        // The original writes the flight of the pilot into its recovery file
+        // when it stops.
+        self.flush_tracked_flight();
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
@@ -1398,7 +1512,65 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         airline_logo: Arc::clone(&airline_logo),
         mobile_qr: Arc::clone(&mobile_qr),
         logbook: Arc::clone(&logbook),
+        pending_flight: Arc::new(std::sync::Mutex::new(None)),
     })
+}
+
+/// Writes the flight that ended while the connector was not running into the
+/// logbook of the account.
+///
+/// The original writes the flight when the connector starts, but it keeps the
+/// flight when the logbook does not accept it and it writes it again later.
+/// The entry of the logbook names the airports of the flight, so the flight
+/// waits for the lookup of the airports.
+fn finalize_pending_flight(
+    logbook: &logbook::LogbookStore,
+    app_data: &frontend_api::AppDataPaths,
+    airports: &airports::AirportStore,
+    disembarkation: &disembarkation::Disembarkation,
+    pending_flight: &std::sync::Mutex<Option<flight_tracker::TrackedFlight>>,
+) {
+    let Some(folder) = app_data.flights_folder() else {
+        return;
+    };
+    let Some(flight) = pending_flight
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.take())
+    else {
+        return;
+    };
+    if airports.snapshot().is_none() {
+        keep_pending_flight(pending_flight, flight);
+        return;
+    }
+    let outcome =
+        tracked_logbook::append_flight_of_the_account(logbook, app_data, airports, &flight);
+    match outcome {
+        tracked_logbook::AppendOutcome::Appended => {
+            // The original removes the recovery files when the flight of the
+            // pilot is in the logbook of the account.
+            flight_recovery::delete_state(&folder);
+            let aircraft = flight.aircraft_title.clone().unwrap_or_default();
+            disembarkation.offer(&flight.id, flight.break_reason.as_deref(), &aircraft);
+        }
+        tracked_logbook::AppendOutcome::Present => {
+            flight_recovery::delete_state(&folder);
+        }
+        tracked_logbook::AppendOutcome::Failed => {
+            keep_pending_flight(pending_flight, flight);
+        }
+    }
+}
+
+/// Keeps the flight that ended for a later write into the logbook.
+fn keep_pending_flight(
+    pending_flight: &std::sync::Mutex<Option<flight_tracker::TrackedFlight>>,
+    flight: flight_tracker::TrackedFlight,
+) {
+    if let Ok(mut pending) = pending_flight.lock() {
+        *pending = Some(flight);
+    }
 }
 
 /// The identifier of the session of the connector.
@@ -1951,7 +2123,6 @@ impl AppState {
     fn session_is_authenticated(&self) -> bool {
         self.session_authenticated.load(Ordering::Acquire)
     }
-
     /// The verified account session.
     fn verified_account_session(&self) -> Option<AuthenticatedSession> {
         self.session.read().ok().and_then(|session| session.clone())

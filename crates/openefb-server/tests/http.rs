@@ -16019,3 +16019,315 @@ fn writes_the_flight_that_the_pilot_restarts_into_the_logbook() {
     let _ = fs::remove_dir_all(&app_data);
     server.shutdown();
 }
+
+/// The path of the recovery file of the flight of the pilot.
+fn recovery_file(app_data: &Path) -> PathBuf {
+    app_data.join("Flights").join("current_flight_state.json")
+}
+
+/// The JSON of a flight of the pilot that ended while the connector was not
+/// running.
+fn ended_flight_json(id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "Id": id,
+        "AircraftTitle": "A320",
+        "StartedUtc": "2024-05-04T12:00:00.0000000Z",
+        "CompletedUtc": "2024-05-04T13:00:00.0000000Z",
+        "OutUtc": "2024-05-04T12:00:00.0000000Z",
+        "OffUtc": "2024-05-04T12:10:00.0000000Z",
+        "OnUtc": "2024-05-04T12:50:00.0000000Z",
+        "InUtc": "2024-05-04T13:00:00.0000000Z",
+        "OutLatLon": [MUNICH.0, MUNICH.1],
+        "InLatLon": [FRANKFURT.0, FRANKFURT.1],
+        "OutIcao": "EDMM",
+        "InIcao": "EDDF",
+        "MaxEnginesRun": 2,
+        "Status": "completed",
+        "flightPhase": "onGround",
+        "Samples": [
+            {
+                "Utc": "2024-05-04T12:00:00.0000000Z",
+                "Lat": MUNICH.0,
+                "Lon": MUNICH.1,
+                "AltFt": 0.0,
+                "GroundSpeedKt": 0.0,
+                "OnGround": true,
+                "VSFPM": 0.0
+            },
+            {
+                "Utc": "2024-05-04T12:10:00.0000000Z",
+                "Lat": MUNICH.0 + 0.5,
+                "Lon": MUNICH.1 + 0.5,
+                "AltFt": 10_000.0,
+                "GroundSpeedKt": 280.0,
+                "OnGround": false,
+                "VSFPM": 0.0
+            },
+            {
+                "Utc": "2024-05-04T12:50:00.0000000Z",
+                "Lat": FRANKFURT.0,
+                "Lon": FRANKFURT.1,
+                "AltFt": 0.0,
+                "GroundSpeedKt": 30.0,
+                "OnGround": true,
+                "VSFPM": 0.0
+            }
+        ],
+        "landingEvents": [
+            {
+                "Utc": "2024-05-04T12:50:00.0000000Z",
+                "RateFpm": 120.0,
+                "LatLon": [FRANKFURT.0, FRANKFURT.1],
+                "InTouchdownZone": true
+            }
+        ]
+    })
+}
+
+#[test]
+fn writes_the_flight_of_the_pilot_into_the_recovery_file() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_airport_lookup(tracked_flight_airports());
+
+    // The original writes the flight of the pilot into its recovery file, so
+    // that the flight survives a crash of the connector.
+    let start = SystemTime::now() - Duration::from_secs(7_200);
+    publish_moment(&server, start, MUNICH, 0.0, 0.0, true, vec![true, true]);
+    publish_moment(
+        &server,
+        start + Duration::from_secs(1),
+        MUNICH,
+        0.0,
+        10.0,
+        true,
+        vec![true, true],
+    );
+    publish_moment(
+        &server,
+        start + Duration::from_secs(6),
+        MUNICH,
+        0.0,
+        10.0,
+        true,
+        vec![true, true],
+    );
+    publish_moment(
+        &server,
+        start + Duration::from_secs(15),
+        MUNICH,
+        1_000.0,
+        250.0,
+        false,
+        vec![true, true],
+    );
+    publish_moment(
+        &server,
+        start + Duration::from_secs(18),
+        MUNICH,
+        3_000.0,
+        280.0,
+        false,
+        vec![true, true],
+    );
+    // The original writes the recovery file every five seconds.
+    publish_moment(
+        &server,
+        start + Duration::from_secs(20),
+        MUNICH,
+        3_500.0,
+        280.0,
+        false,
+        vec![true, true],
+    );
+
+    let state = recovery_file(&app_data);
+    assert!(
+        state.is_file(),
+        "the recovery file of the flight of the pilot"
+    );
+    let content = fs::read_to_string(&state).expect("read the recovery file");
+    let flight: serde_json::Value = serde_json::from_str(&content).expect("valid recovery JSON");
+    assert_eq!(flight["Status"], serde_json::json!("airborne"));
+    assert_eq!(flight["AircraftTitle"], serde_json::json!("A320"));
+    assert!(!flight["Id"].as_str().unwrap_or_default().is_empty());
+    assert!(!flight["StartedUtc"].as_str().unwrap_or_default().is_empty());
+
+    // The original removes the recovery files when the flight of the pilot is
+    // in the logbook of the account.
+    fly_the_flight_of_the_pilot(&server, start);
+    assert!(
+        !state.exists(),
+        "the recovery file of the flight that ended"
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn follows_the_flight_of_the_pilot_after_a_crash() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_airport_lookup(tracked_flight_airports());
+    let token = shell_token(&server);
+
+    let start = SystemTime::now() - Duration::from_secs(7_200);
+    publish_moment(&server, start, MUNICH, 0.0, 0.0, true, vec![true, true]);
+    publish_moment(
+        &server,
+        start + Duration::from_secs(1),
+        MUNICH,
+        0.0,
+        10.0,
+        true,
+        vec![true, true],
+    );
+    publish_moment(
+        &server,
+        start + Duration::from_secs(6),
+        MUNICH,
+        0.0,
+        10.0,
+        true,
+        vec![true, true],
+    );
+    publish_moment(
+        &server,
+        start + Duration::from_secs(15),
+        MUNICH,
+        1_000.0,
+        250.0,
+        false,
+        vec![true, true],
+    );
+    publish_moment(
+        &server,
+        start + Duration::from_secs(18),
+        MUNICH,
+        3_000.0,
+        280.0,
+        false,
+        vec![true, true],
+    );
+    // The original writes the recovery file every five seconds.
+    publish_moment(
+        &server,
+        start + Duration::from_secs(20),
+        MUNICH,
+        3_500.0,
+        280.0,
+        false,
+        vec![true, true],
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid flight JSON");
+    let flight_id = body["Id"]
+        .as_str()
+        .expect("the identifier of the flight")
+        .to_owned();
+
+    // The connector crashes before the flight of the pilot ends.
+    server.shutdown();
+
+    // The original follows the flight of the pilot again when it starts.
+    let mut server = frontend.start();
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_airport_lookup(tracked_flight_airports());
+    let token = shell_token(&server);
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid flight JSON");
+    assert_eq!(body["Id"], serde_json::json!(flight_id));
+    assert_eq!(body["Status"], serde_json::json!("airborne"));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_flight_that_ended_during_the_crash_into_the_logbook() {
+    let frontend = TestFrontend::create();
+    let app_data = test_app_data();
+    let flight_id = "20240504_120000_a320";
+
+    // The original writes the flight that had already ended into the
+    // recovery file, when the logbook of the account does not accept it.
+    let state = recovery_file(&app_data);
+    fs::create_dir_all(state.parent().expect("the folder of the recovery file"))
+        .expect("create the folder of the recovery file");
+    fs::write(
+        &state,
+        serde_json::to_vec_pretty(&ended_flight_json(flight_id)).expect("valid recovery JSON"),
+    )
+    .expect("write the recovery file");
+
+    let mut server = frontend.start();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    // The entry of the logbook names the airports of the flight, so the
+    // flight waits for the lookup of the airports.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid logbook JSON");
+    assert!(body
+        .as_array()
+        .expect("the entries of the logbook")
+        .is_empty());
+
+    // The original writes the flight into the logbook of the account when the
+    // airports of the account are known.
+    server.set_airport_lookup(tracked_flight_airports());
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid logbook JSON");
+    let entries = body.as_array().expect("the entries of the logbook");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0]["notes"],
+        serde_json::json!(format!("trackedFlightId:{flight_id}"))
+    );
+    assert_eq!(entries[0]["departure"], serde_json::json!("EDMM"));
+    assert_eq!(entries[0]["arrival"], serde_json::json!("EDDF"));
+
+    // The original removes the recovery files when the flight of the pilot is
+    // in the logbook of the account.
+    assert!(
+        !state.exists(),
+        "the recovery file of the flight that ended"
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}

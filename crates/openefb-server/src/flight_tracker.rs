@@ -18,7 +18,7 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::Response;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -52,32 +52,37 @@ const IMPOSSIBLE_SPEED_KT: f64 = 2000.0;
 /// original rebases the position of the flight.
 const PREFLIGHT_REBASE_DISTANCE_M: f64 = 10.0;
 
+/// The number of seconds between two writes of the recovery file.
+///
+/// The original writes the flight of the pilot every five seconds.
+const PERSIST_INTERVAL_SECONDS: f64 = 5.0;
+
 /// A sample of the route of the flight.
 ///
 /// The original keeps the properties of the sample in `FlightSample.cs` with
 /// their PascalCase names.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct FlightSample {
     /// The moment of the sample.
-    #[serde(rename = "Utc")]
+    #[serde(rename = "Utc", default)]
     pub utc: String,
     /// The latitude in degrees.
-    #[serde(rename = "Lat")]
+    #[serde(rename = "Lat", default)]
     pub lat: f64,
     /// The longitude in degrees.
-    #[serde(rename = "Lon")]
+    #[serde(rename = "Lon", default)]
     pub lon: f64,
     /// The altitude in feet.
-    #[serde(rename = "AltFt")]
+    #[serde(rename = "AltFt", default)]
     pub alt_ft: f64,
     /// The ground speed in knots.
-    #[serde(rename = "GroundSpeedKt")]
+    #[serde(rename = "GroundSpeedKt", default)]
     pub ground_speed_kt: f64,
     /// Whether the aircraft was on the ground.
-    #[serde(rename = "OnGround")]
+    #[serde(rename = "OnGround", default)]
     pub on_ground: bool,
     /// The vertical speed in feet per minute.
-    #[serde(rename = "VSFPM")]
+    #[serde(rename = "VSFPM", default)]
     pub vs_fpm: f64,
 }
 
@@ -86,117 +91,117 @@ pub(crate) struct FlightSample {
 /// The original keeps the properties of the flight in `TrackedFlight.cs`. The
 /// properties that carry another name in the JSON of the original keep that
 /// name here.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct TrackedFlight {
     /// The identifier of the flight.
-    #[serde(rename = "Id")]
+    #[serde(rename = "Id", default)]
     pub id: String,
     /// The title of the aircraft.
-    #[serde(rename = "AircraftTitle")]
+    #[serde(rename = "AircraftTitle", default)]
     pub aircraft_title: Option<String>,
     /// Whether the flight is a development taxi-in.
-    #[serde(rename = "DevelopmentTaxiIn")]
+    #[serde(rename = "DevelopmentTaxiIn", default)]
     pub development_taxi_in: bool,
     /// The moment of the start of the flight.
-    #[serde(rename = "StartedUtc")]
+    #[serde(rename = "StartedUtc", default)]
     pub started_utc: String,
     /// The moment of the end of the flight.
-    #[serde(rename = "CompletedUtc")]
+    #[serde(rename = "CompletedUtc", default)]
     pub completed_utc: Option<String>,
     /// The moment of the push-back.
-    #[serde(rename = "OutUtc")]
+    #[serde(rename = "OutUtc", default)]
     pub out_utc: Option<String>,
     /// The moment of the take-off.
-    #[serde(rename = "OffUtc")]
+    #[serde(rename = "OffUtc", default)]
     pub off_utc: Option<String>,
     /// The moment of the landing.
-    #[serde(rename = "OnUtc")]
+    #[serde(rename = "OnUtc", default)]
     pub on_utc: Option<String>,
     /// The moment of the arrival.
-    #[serde(rename = "InUtc")]
+    #[serde(rename = "InUtc", default)]
     pub in_utc: Option<String>,
     /// The position of the push-back.
-    #[serde(rename = "OutLatLon")]
+    #[serde(rename = "OutLatLon", default)]
     pub out_lat_lon: Option<Vec<f64>>,
     /// The position of the arrival.
-    #[serde(rename = "InLatLon")]
+    #[serde(rename = "InLatLon", default)]
     pub in_lat_lon: Option<Vec<f64>>,
     /// The airport of the push-back.
-    #[serde(rename = "OutIcao")]
+    #[serde(rename = "OutIcao", default)]
     pub out_icao: Option<String>,
     /// The airport of the arrival.
-    #[serde(rename = "InIcao")]
+    #[serde(rename = "InIcao", default)]
     pub in_icao: Option<String>,
     /// The expected departure.
-    #[serde(rename = "ExpectedDep")]
+    #[serde(rename = "ExpectedDep", default)]
     pub expected_dep: Option<String>,
     /// The expected arrival.
-    #[serde(rename = "ExpectedArr")]
+    #[serde(rename = "ExpectedArr", default)]
     pub expected_arr: Option<String>,
     /// The expected cost index.
-    #[serde(rename = "ExpectedCS")]
+    #[serde(rename = "ExpectedCS", default)]
     pub expected_cs: Option<String>,
     /// The expected fuel on board.
-    #[serde(rename = "ExpectedFO")]
+    #[serde(rename = "ExpectedFO", default)]
     pub expected_fo: Option<String>,
     /// The expected tail number.
-    #[serde(rename = "ExpectedTailNumber")]
+    #[serde(rename = "ExpectedTailNumber", default)]
     pub expected_tail_number: Option<String>,
     /// The flight number of the pilot.
-    #[serde(rename = "UserFlightNo")]
+    #[serde(rename = "UserFlightNo", default)]
     pub user_flight_no: Option<String>,
     /// The tail number of the pilot.
-    #[serde(rename = "UserTailNumber")]
+    #[serde(rename = "UserTailNumber", default)]
     pub user_tail_number: Option<String>,
     /// Whether the plan of the flight came from SimBrief.
-    #[serde(rename = "SimBriefFetched")]
+    #[serde(rename = "SimBriefFetched", default)]
     pub sim_brief_fetched: bool,
     /// Whether the connector found the aircraft in the air.
-    #[serde(rename = "StartedAirborne")]
+    #[serde(rename = "StartedAirborne", default)]
     pub started_airborne: bool,
     /// The plan of the flight.
-    #[serde(rename = "navlog")]
+    #[serde(rename = "navlog", default)]
     pub navlog: Option<Value>,
     /// The position of the origin of the plan.
-    #[serde(rename = "originLatLong")]
+    #[serde(rename = "originLatLong", default)]
     pub origin_lat_long: Option<Vec<f64>>,
     /// The position of the destination of the plan.
-    #[serde(rename = "destinationLatLong")]
+    #[serde(rename = "destinationLatLong", default)]
     pub destination_lat_long: Option<Vec<f64>>,
     /// The largest number of engines that ran at the same time.
-    #[serde(rename = "MaxEnginesRun")]
+    #[serde(rename = "MaxEnginesRun", default)]
     pub max_engines_run: i64,
     /// The landings of the flight.
-    #[serde(rename = "landingEvents")]
+    #[serde(rename = "landingEvents", default)]
     pub landing_events: Vec<LandingEvent>,
     /// The number of the landings of the flight.
     ///
     /// The original computes the value from the list of the landings.
-    #[serde(rename = "landings")]
+    #[serde(rename = "landings", default)]
     pub landings: usize,
     /// The status of the flight.
-    #[serde(rename = "Status")]
+    #[serde(rename = "Status", default = "default_status")]
     pub status: String,
     /// The phase of the flight.
-    #[serde(rename = "flightPhase")]
+    #[serde(rename = "flightPhase", default = "default_flight_phase")]
     pub flight_phase: String,
     /// Whether the connector saw the aircraft jump.
-    #[serde(rename = "TeleportDetected")]
+    #[serde(rename = "TeleportDetected", default)]
     pub teleport_detected: bool,
     /// The reason why the connector broke the flight.
-    #[serde(rename = "BreakReason")]
+    #[serde(rename = "BreakReason", default)]
     pub break_reason: Option<String>,
     /// The samples of the route of the flight.
-    #[serde(rename = "Samples")]
+    #[serde(rename = "Samples", default)]
     pub samples: Vec<FlightSample>,
     /// Whether the session of the simulator was lost.
-    #[serde(rename = "ConnectionDropped")]
+    #[serde(rename = "ConnectionDropped", default)]
     pub connection_dropped: bool,
     /// The moment of the loss of the session.
-    #[serde(rename = "ConnectionDroppedUtc")]
+    #[serde(rename = "ConnectionDroppedUtc", default)]
     pub connection_dropped_utc: Option<String>,
     /// Whether the offer of the route manual of the stand was claimed.
-    #[serde(rename = "GsxStandRouteManualOfferClaimed")]
+    #[serde(rename = "GsxStandRouteManualOfferClaimed", default)]
     pub gsx_stand_route_manual_offer_claimed: bool,
 }
 
@@ -206,6 +211,20 @@ impl TrackedFlight {
         self.landing_events.push(landing);
         self.landings = self.landing_events.len();
     }
+}
+
+/// The status of a flight that carries no status.
+///
+/// The original initializes the status of a flight with `tracking`.
+fn default_status() -> String {
+    "tracking".to_owned()
+}
+
+/// The phase of a flight that carries no phase.
+///
+/// The original initializes the phase of a flight with `parked`.
+fn default_flight_phase() -> String {
+    "parked".to_owned()
 }
 
 /// The live track of the flight.
@@ -359,6 +378,8 @@ struct TrackerState {
     /// The original writes the flight of the pilot into the logbook when the
     /// flight ends and it never writes the same flight twice.
     flight_written: bool,
+    /// The moment of the last write of the recovery file.
+    last_persist: Option<SystemTime>,
 }
 
 /// The plan of SimBrief that starts a new tracked flight.
@@ -459,6 +480,71 @@ impl FlightTracker {
     pub(crate) fn mark_flight_written(&self) {
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         guard.flight_written = true;
+    }
+
+    /// Whether the flight of the pilot is in the logbook of the account.
+    pub(crate) fn flight_is_written(&self) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.flight_written
+    }
+
+    /// The flight of the pilot that the connector writes into its recovery
+    /// file.
+    ///
+    /// The original writes the flight of the pilot every five seconds, so that
+    /// the flight survives a crash of the connector.
+    pub(crate) fn flight_to_persist(&self, utc: SystemTime) -> Option<TrackedFlight> {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if guard
+            .last_persist
+            .is_some_and(|last| seconds_between(last, utc) < PERSIST_INTERVAL_SECONDS)
+        {
+            return None;
+        }
+        let current = guard.current.clone()?;
+        guard.last_persist = Some(utc);
+        Some(current)
+    }
+
+    /// The flight of the pilot that the connector writes into its recovery
+    /// file when it stops.
+    ///
+    /// The original writes the flight of the pilot when the connector stops,
+    /// so that the flight does not lose the samples of its route.
+    pub(crate) fn flight_to_flush(&self) -> Option<TrackedFlight> {
+        let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.current.clone()
+    }
+
+    /// Follows the flight that the connector recovered from its recovery file.
+    ///
+    /// The original reads the flight of the pilot when it starts and it keeps
+    /// the last sample of the route as the snapshot before the one that the
+    /// simulator sends.
+    pub(crate) fn restore(&self, flight: TrackedFlight) {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.previous = flight.samples.last().map(|sample| Snapshot {
+            utc: crate::utc::parse_utc(&sample.utc).unwrap_or_else(SystemTime::now),
+            title: flight.aircraft_title.clone().unwrap_or_default(),
+            latitude: sample.lat,
+            longitude: sample.lon,
+            altitude_ft: sample.alt_ft,
+            ground_speed_kt: sample.ground_speed_kt,
+            on_ground: sample.on_ground,
+            landing_rate_fpm: 0.0,
+            vs_fpm: sample.vs_fpm,
+            engines_running: Vec::new(),
+            track_true_deg: None,
+            wind_direction_deg_true: None,
+            wind_speed_kt: None,
+            visibility_m: None,
+            simulation_rate: 1.0,
+            touchdown_latitude: None,
+            touchdown_longitude: None,
+            touchdown_normal_velocity_fps: None,
+        });
+        guard.current = Some(flight);
+        guard.flight_written = false;
     }
 
     /// The flight that the connector follows.
