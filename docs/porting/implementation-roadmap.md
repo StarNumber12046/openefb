@@ -382,3 +382,19 @@ are defined in the [backend specification](backend-spec.md).
   - [x] The addresses of the service of the developers and of the service of
         the data are configurable, so the routes wait for the replacement of
         the origin.
+- [x] The airspaces of the map of efbX.
+  - [x] `GET /efbx/airspaces`, `GET /efbx/airspaces/list` and
+        `GET /efbx/airspaces/status` publish the list of the five packs of the
+        airspaces with their state, their cycle of the AIRAC and the reason of
+        their last failure.
+  - [x] The port downloads the packs of the airspaces from the service of the
+        tiles in the background, removes the flight information regions, the
+        flight information sectors and the airspaces of the class E of the
+        United States, and keeps every pack encrypted in the cache of the
+        account, with the key that the validation of the session returns.
+  - [x] `GET /efbx/airspaces/{the pack}` serves the pack as a document of
+        GeoJSON, and it serves only the features of the box of the query when
+        the request names one.
+  - [x] `POST /efbx/airspaces/query` reads the airspaces of a point, of a
+        route, of the way ahead and of the flight of the pilot out of the cache
+        of the packs.

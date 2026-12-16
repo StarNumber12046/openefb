@@ -34,6 +34,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [The launcher, the Launchpad and the local installer routes](launcher-and-installer.md)
 - [The update check and the installer coordination](updater.md)
 - [The chart routes](charts.md)
+- [The airspaces of the map of efbX](airspaces.md)
 - [The weather routes](weather.md)
 - [The performance routes](performance.md)
 - [The screenshot routes](screenshots.md)

@@ -54,11 +54,7 @@ pub(crate) async fn key(
 }
 
 /// The work of the route of the key of the developer.
-async fn key_inner(
-    state: AppState,
-    method: Method,
-    request: Request,
-) -> Response {
+async fn key_inner(state: AppState, method: Method, request: Request) -> Response {
     let expected = match method {
         Method::GET => Method::GET,
         Method::POST => Method::POST,
@@ -355,11 +351,7 @@ async fn action(
         }
         Err(error) => {
             tracing::warn!(%error, "the action of the developer could not be carried out");
-            error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                failure,
-                JsonStyle::Charset,
-            )
+            error_response(StatusCode::SERVICE_UNAVAILABLE, failure, JsonStyle::Charset)
         }
     }
 }

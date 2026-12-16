@@ -4843,10 +4843,7 @@ fn refuses_the_key_of_the_developer_when_the_request_comes_from_another_origin()
         ],
     );
     assert_eq!(response.status, 403);
-    assert_eq!(
-        response.header("x-efbx-access-error"),
-        Some("cross_origin")
-    );
+    assert_eq!(response.header("x-efbx-access-error"), Some("cross_origin"));
 
     let _ = fs::remove_dir_all(&app_data);
     server.shutdown();
@@ -17841,5 +17838,357 @@ fn writes_the_flight_that_ended_during_the_crash_into_the_logbook() {
     );
 
     let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+/// The pack of the airspaces of the United Kingdom that the mock of the
+/// service of the tiles serves.
+fn test_airspace_pack() -> &'static str {
+    r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{"type":"CTR","name":"Test airspace","lowerLimit":"SFC","upperLimit":"FL180"},"geometry":{"type":"Polygon","coordinates":[[[0.0,0.0],[0.0,10.0],[10.0,10.0],[10.0,0.0],[0.0,0.0]]]}},
+        {"type":"Feature","properties":{"type":"FIR"},"geometry":{"type":"Polygon","coordinates":[[[20.0,20.0],[20.0,30.0],[30.0,30.0],[30.0,20.0],[20.0,20.0]]]}}
+    ]}"#
+}
+
+/// A session of an account that holds the key that encrypts the packs of the
+/// airspaces.
+fn airspace_session() -> AuthenticatedSession {
+    AuthenticatedSession {
+        aes_key_base64: Some(test_archive_key_base64()),
+        ..test_session()
+    }
+}
+
+#[test]
+fn publishes_the_packs_of_the_airspaces() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    for path in [
+        "/efbx/airspaces",
+        "/efbx/airspaces/list",
+        "/efbx/airspaces/status",
+    ] {
+        let response = http_request(server.local_addr, "GET", path, &[("X-EFBX-Access", &token)]);
+        assert_eq!(response.status, 200, "the route {path} answers");
+        assert_eq!(
+            response.header("content-type"),
+            Some("application/json; charset=utf-8")
+        );
+        assert_eq!(
+            response.header("cache-control"),
+            Some("no-store, no-cache, must-revalidate, max-age=0")
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid answer JSON");
+        assert_eq!(body["ready"], serde_json::json!(false));
+        assert_eq!(body["refreshing"], serde_json::json!(false));
+        assert!(body["airacCycle"].is_string());
+        let packs = body["packs"]
+            .as_array()
+            .expect("the packs of the airspaces");
+        assert_eq!(packs.len(), 5, "the original serves five packs");
+        assert_eq!(packs[0]["id"], serde_json::json!("gb_asp"));
+        assert_eq!(packs[0]["name"], serde_json::json!("United Kingdom"));
+        assert_eq!(packs[0]["fileName"], serde_json::json!("gb_asp.geojson"));
+        assert_eq!(packs[0]["url"], serde_json::json!("/efbx/airspaces/gb_asp"));
+        assert_eq!(packs[0]["ready"], serde_json::json!(false));
+        assert_eq!(packs[0]["filterVersion"], serde_json::json!(0));
+        assert_eq!(packs[0]["cacheBytes"], serde_json::json!(0));
+        assert_eq!(packs[4]["id"], serde_json::json!("us_asp"));
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_pack_of_the_airspaces_that_it_does_not_know() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/airspaces/zz_asp",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 404);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("airspace_pack_not_found"));
+
+    server.shutdown();
+}
+
+#[test]
+fn answers_that_the_pack_of_the_airspaces_is_not_ready() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/airspaces/gb_asp",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 503);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("airspace_pack_not_ready"));
+    assert_eq!(body["pack"], serde_json::json!("gb_asp"));
+
+    server.shutdown();
+}
+
+#[test]
+fn downloads_the_pack_of_the_airspaces_and_serves_it() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![MockAnswer::bytes(
+        "GET",
+        "/airspaces/gb_asp.geojson",
+        200,
+        "application/geo+json",
+        test_airspace_pack().as_bytes(),
+    )]);
+    server.set_tiles_origin(Some(format!("http://{}/", service.address)));
+    server
+        .apply_session(&airspace_session(), &[])
+        .expect("apply the session of the account");
+
+    // The original downloads the packs of the airspaces in the background.
+    let mut ready = false;
+    let mut last = serde_json::Value::Null;
+    for _ in 0..200 {
+        let response = http_request(
+            server.local_addr,
+            "GET",
+            "/efbx/airspaces",
+            &[("X-EFBX-Access", &token)],
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid answer JSON");
+        last = body.clone();
+        let packs = body["packs"]
+            .as_array()
+            .expect("the packs of the airspaces");
+        if packs.iter().any(|pack| {
+            pack["id"] == serde_json::json!("gb_asp") && pack["ready"] == serde_json::json!(true)
+        }) {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        ready,
+        "the original downloads the pack of the airspaces: {last} requests: {:?}",
+        service.requests()
+    );
+
+    let requests = service.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("GET /airspaces/gb_asp.geojson?airac=")),
+        "the original asks the service of the tiles for the pack: {requests:?}"
+    );
+
+    // The original keeps the pack in an encrypted cache of its own.
+    let cache = app_data.join("cache").join("airspaces").join("gb_asp.dat");
+    assert!(cache.is_file(), "the cache of the pack exists");
+    let bytes = fs::read(&cache).expect("read the cache of the pack");
+    assert_eq!(&bytes[..4], b"EFBX");
+    assert_eq!(bytes[4], 1);
+
+    // The original serves the pack as a document of GeoJSON.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/airspaces/gb_asp",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/geo+json; charset=utf-8")
+    );
+    let document: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid GeoJSON");
+    let features = document["features"]
+        .as_array()
+        .expect("the features of the pack");
+    assert_eq!(
+        features.len(),
+        1,
+        "the original removes the clutter of the map"
+    );
+    assert_eq!(
+        features[0]["properties"]["name"],
+        serde_json::json!("Test airspace")
+    );
+
+    // The original serves only the features of the box of the query.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/airspaces/gb_asp?bbox=20,20,30,30",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let document: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid GeoJSON");
+    assert_eq!(
+        document["features"].as_array().map(Vec::len),
+        Some(0),
+        "the box of the query holds no feature of the pack"
+    );
+
+    // The original refuses a box that it cannot read.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/airspaces/gb_asp?bbox=1,2,3",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_airspace_bbox"));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn reads_the_airspaces_of_a_point_out_of_the_cache() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![MockAnswer::bytes(
+        "GET",
+        "/airspaces/gb_asp.geojson",
+        200,
+        "application/geo+json",
+        test_airspace_pack().as_bytes(),
+    )]);
+    server.set_tiles_origin(Some(format!("http://{}/", service.address)));
+    server
+        .apply_session(&airspace_session(), &[])
+        .expect("apply the session of the account");
+
+    let mut ready = false;
+    for _ in 0..200 {
+        let response = http_request(
+            server.local_addr,
+            "GET",
+            "/efbx/airspaces/gb_asp",
+            &[("X-EFBX-Access", &token)],
+        );
+        if response.status == 200 {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(ready, "the original downloads the pack of the airspaces");
+
+    // The original finds the airspace that holds the place of the question.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/airspaces/query",
+        &[("X-EFBX-Access", &token)],
+        br#"{"mode":"point","point":[5.0,5.0]}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["matchedFeatureCount"], serde_json::json!(1));
+    assert_eq!(
+        body["geoJson"]["type"],
+        serde_json::json!("FeatureCollection")
+    );
+    let features = body["geoJson"]["features"]
+        .as_array()
+        .expect("the features of the answer");
+    assert_eq!(features.len(), 1);
+    assert_eq!(
+        features[0]["properties"]["name"],
+        serde_json::json!("Test airspace")
+    );
+
+    // The original finds nothing when the place lies outside of the airspace.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/airspaces/query",
+        &[("X-EFBX-Access", &token)],
+        br#"{"mode":"point","point":[50.0,50.0]}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["matchedFeatureCount"], serde_json::json!(0));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_query_of_the_airspaces_that_it_cannot_read() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original refuses a body that it cannot read.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/airspaces/query",
+        &[("X-EFBX-Access", &token)],
+        b"not json",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("invalid_airspace_query"));
+
+    // The original refuses the mode of the question that it does not know.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/airspaces/query",
+        &[("X-EFBX-Access", &token)],
+        br#"{"mode":"other"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("unsupported_airspace_query_mode")
+    );
+
+    // The original refuses a place that lies outside of the world.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/airspaces/query",
+        &[("X-EFBX-Access", &token)],
+        br#"{"mode":"point","point":[200.0,5.0]}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_airspace_query"));
+
     server.shutdown();
 }

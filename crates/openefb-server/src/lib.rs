@@ -22,6 +22,7 @@ mod aircraft_profiles;
 mod airline_logo;
 mod airports;
 mod airports_api;
+mod airspaces;
 mod analytics;
 mod app_archive;
 mod app_catalogue;
@@ -188,6 +189,8 @@ pub struct ServerHandle {
     /// The runway dataset of the connector.
     runways: Arc<runways::RunwayStore>,
     runway_cache: Arc<std::sync::RwLock<Option<runways::RunwayCache>>>,
+    /// The airspaces of the map of efbX.
+    airspaces: Arc<airspaces::AirspaceService>,
     /// The service of the intersections of the runways.
     intersections: Arc<runway_intersections::IntersectionService>,
     /// The store of the credentials of the connection of Navigraph.
@@ -287,6 +290,12 @@ impl ServerHandle {
         if let Some(key) = session.aes_key_base64.as_deref() {
             self.set_archive_key_base64(key)
                 .map_err(SessionApplyError::Archive)?;
+            // The original encrypts the packs of the airspaces with the same
+            // key that the validation of the session returns.
+            self.airspaces.set_aes_key_base64(Some(key.to_owned()));
+            // The original downloads the packs of the airspaces once it knows
+            // the key that encrypts them.
+            self.airspaces.start_refresh();
         }
         self.set_app_catalogue(catalogue);
         self.set_device_identity(&session.device_identity);
@@ -828,6 +837,13 @@ impl ServerHandle {
             // cache of the account.
             self.vpilot_capture
                 .set_cache_directory(root.join(vpilot_capture::audio_cache_folder()));
+            // The original keeps the packs of the airspaces below the cache of
+            // the account.
+            self.airspaces
+                .set_cache(Some(airspaces::AirspaceCache::in_app_data(&root)));
+            // The original downloads the packs of the airspaces in the
+            // background when it starts.
+            self.airspaces.start_refresh();
         }
         // The original reads the flight of the pilot from its recovery file
         // when it starts, so that the flight survives a crash of the
@@ -1081,7 +1097,10 @@ impl ServerHandle {
     /// answers the failure of the original, as if the service could not be
     /// reached.
     pub fn set_tiles_origin(&self, origin: Option<String>) {
-        self.origin_proxy.set_tiles_origin(origin);
+        self.origin_proxy.set_tiles_origin(origin.clone());
+        // The original downloads the packs of the airspaces from the same
+        // service that holds the archives of the tiles.
+        self.airspaces.set_tiles_origin(origin);
     }
 
     /// Selects the address of the service that holds the tiles of the
@@ -1400,6 +1419,10 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let runways = Arc::new(runways::RunwayStore::default());
     let runway_cache = Arc::new(std::sync::RwLock::new(None));
     let intersections = Arc::new(runway_intersections::IntersectionService::new());
+    // The original downloads the airspaces of five countries as packs of
+    // GeoJSON and keeps them in an encrypted cache.
+    let airspaces = Arc::new(airspaces::AirspaceService::new());
+    airspaces.set_runtime(runtime.handle().clone());
     let navigraph = Arc::new(navigraph::NavigraphStore::new());
     // The original downloads the packages of the applications from the
     // repository of efbX and writes the records of the installations to its
@@ -1506,6 +1529,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         verified_session: Arc::clone(&verified_session),
         airports: Arc::clone(&airports),
         runways: Arc::clone(&runways),
+        airspaces: Arc::clone(&airspaces),
         intersections: Arc::clone(&intersections),
         navigraph: Arc::clone(&navigraph),
         loaded_shell_stream: Arc::clone(&loaded_shell_stream),
@@ -1623,6 +1647,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         airport_cache,
         runways,
         runway_cache,
+        airspaces: Arc::clone(&airspaces),
         intersections,
         navigraph,
         loaded_shell_stream,
@@ -1970,6 +1995,11 @@ async fn dispatch(
         "/efbx/runways/intersections" => {
             runways_api::intersections(State(state), method, request.uri().query()).await
         }
+        "/efbx/airspaces"
+        | "/efbx/airspaces/"
+        | "/efbx/airspaces/list"
+        | "/efbx/airspaces/status" => airspaces::list(State(state), method).await,
+        "/efbx/airspaces/query" => airspaces::query(State(state), method, request).await,
         "/efbx/navigraph/session" => navigraph::session(State(state), method).await,
         "/efbx/navigraph/auth" => navigraph::auth(State(state), method, request).await,
         "/efbx/navigraph/refresh" => navigraph::refresh(State(state), method, request).await,
@@ -2164,6 +2194,12 @@ async fn dispatch(
             }
         }
         "/efbx/navigation/search" => nav_api::navigation_search().await,
+        _ if path.starts_with("/efbx/airspaces/") => {
+            // The original serves the pack of the airspaces by its
+            // identifier, so the name of the pack is the rest of the path.
+            let pack_id = path.trim_start_matches("/efbx/airspaces/").to_owned();
+            airspaces::pack(State(state), method, request, pack_id).await
+        }
         _ if path.starts_with("/efbx/navdata/") => nav_api::nav_asset(State(state), request).await,
         _ if path.starts_with("/efbx/tiles/") => {
             origin_proxy::tiles(State(state), method, request).await
@@ -2210,6 +2246,8 @@ struct AppState {
     airports: Arc<airports::AirportStore>,
     /// The runway dataset of the connector.
     runways: Arc<runways::RunwayStore>,
+    /// The airspaces of the map of efbX.
+    airspaces: Arc<airspaces::AirspaceService>,
     /// The service of the intersections of the runways.
     intersections: Arc<runway_intersections::IntersectionService>,
     /// The store of the credentials of the connection of Navigraph.
