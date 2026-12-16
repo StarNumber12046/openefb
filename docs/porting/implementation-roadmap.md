@@ -272,3 +272,24 @@ are defined in the [backend specification](backend-spec.md).
         order of the fuel.
   - [x] `GET /efbx/simdata/finalloadsheet` publishes the state of the final
         loadsheet of the flight.
+- [x] The local routes of the connector.
+  - [x] `POST /efbx/analytics/app-active` counts the usage of the applications
+        of the pilot, and only when the consent of the privacy allows it.
+  - [x] `GET /efbx/airlines/logo` publishes the logo of an airline and the
+        picture of that logo in silver. The address of the service is
+        configurable, so the route waits for the replacement of the origin.
+  - [x] `GET /efbx/audio/vpilot-capture/status` publishes the state of the
+        capture of the transmissions of vPilot.
+  - [x] `GET /efbx/audio/vpilot-capture/restart` starts the helper of the
+        capture again for the process of vPilot.
+  - [x] `GET /efbx/audio/last-transmission` publishes the audio of the last
+        transmission of vPilot.
+  - [x] `GET /efbx/fir/lookup` names the flight information region that covers
+        a position, out of the boundaries and the names that the installation
+        of efbX ships.
+  - [x] `POST /efbx/mobile-app/qr` asks the portal of the account for the code
+        of the application of the mobile phone. The address of the portal is
+        configurable, so the route waits for the replacement of the origin.
+  - [x] `POST /efbx/flights/current/restart-from-simbrief` ends the flight that
+        the connector follows and starts a new one that carries the plan of
+        SimBrief that the connector holds.

@@ -1293,14 +1293,14 @@ fn reports_an_unknown_post_endpoint_like_the_original() {
     // separately, so it never looks like an unknown endpoint.
     let unported = http_post(
         server.local_addr,
-        "/efbx/analytics/app-active",
+        "/efbx/desktop/upload-picker",
         &[("X-EFBX-Access", &token)],
         b"{}",
     );
     assert_eq!(unported.status, 501);
     assert_eq!(
         unported.body,
-        br#"{"success":false,"error":"not_implemented","path":"/efbx/analytics/app-active"}"#
+        br#"{"success":false,"error":"not_implemented","path":"/efbx/desktop/upload-picker"}"#
     );
 
     server.shutdown();
@@ -15187,5 +15187,413 @@ fn publishes_the_custom_background_of_the_pilot() {
     );
 
     let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_usage_of_the_applications_of_another_origin() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/analytics/app-active",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", "https://example.invalid"),
+        ],
+        br#"{"appID":"eBrief","source":"openApp"}"#,
+    );
+    assert_eq!(response.status, 403);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+
+    server.shutdown();
+}
+
+#[test]
+fn counts_the_usage_of_the_applications_only_with_the_consent() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+    let origin = format!("http://{}", server.local_addr);
+
+    // The original answers the route without counting anything when the
+    // pilot did not agree to the collection of the usage.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/analytics/app-active",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", origin.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        br#"{"appID":"eBrief","source":"openApp"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+
+    fs::write(
+        app_data.join("PrivacyConsent.json"),
+        r#"{"aggregateUsage":true}"#,
+    )
+    .expect("write the consent of the privacy");
+
+    // The original refuses a body that it cannot read.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/analytics/app-active",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", origin.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        b"not json",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+
+    // The original counts the opening of the application.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/analytics/app-active",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", origin.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        br#"{"appID":"eBrief","source":"openApp"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_logo_of_an_airline() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original refuses an identifier that is not three letters or digits.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/airlines/logo?icao=EUROPE",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["found"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("invalid_icao"));
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "GET",
+        "/get/airlineLogo.php",
+        200,
+        r#"{"success":true,"found":false,"icao":"DLH","mimeType":"image/png","base64":""}"#,
+    )]);
+    server.set_airline_logo_url(Some(format!(
+        "http://{}/get/airlineLogo.php",
+        service.address
+    )));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/airlines/logo?icao=DLH",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["found"], serde_json::json!(false));
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /get/airlineLogo.php?icao=DLH"));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_failure_of_the_service_of_the_logos() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original answers the failure of the service when it may not reach it.
+    server.set_airline_logo_url(Some("http://127.0.0.1:1/get/airlineLogo.php".to_owned()));
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/airlines/logo?icao=DLH",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 502);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["found"], serde_json::json!(false));
+    assert_eq!(body["icao"], serde_json::json!("DLH"));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("airline_logo_service_unavailable")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_state_of_the_capture_of_vpilot() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/audio/vpilot-capture/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["mode"], serde_json::json!("process-loopback"));
+    assert_eq!(body["targetProcess"], serde_json::json!("vPilot.exe"));
+    assert_eq!(body["captureRunning"], serde_json::json!(false));
+    assert_eq!(body["available"], serde_json::json!(false));
+    assert!(body["helperPath"].is_string());
+    assert!(body["targetProcessId"].is_null());
+
+    // The original refuses the restart of the capture when vPilot does not
+    // run, and it reports the reason of the failure.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/audio/vpilot-capture/restart",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 404);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["started"], serde_json::json!(false));
+
+    // The original answers the transmission of vPilot only when it recorded
+    // one.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/audio/last-transmission",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 404);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "No vPilot transmission has been recorded yet."
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_transmission_of_vpilot_that_it_recorded() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let audio = app_data.join("cache").join("audio");
+    fs::create_dir_all(&audio).expect("create the folder of the audio");
+    let transmission = audio.join("last-transmission.wav");
+
+    // The original clears the transmission that it recorded when its monitor
+    // starts and when vPilot does not run, so the test writes the file again
+    // until the route serves it.
+    let mut response = None;
+    for _ in 0..20 {
+        fs::write(&transmission, b"RIFF-wave").expect("write the transmission");
+        response = Some(http_request(
+            server.local_addr,
+            "GET",
+            "/efbx/audio/last-transmission",
+            &[("X-EFBX-Access", &token)],
+        ));
+        if response.as_ref().is_some_and(|answer| answer.status == 200) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let response = response.expect("the answer of the route");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("audio/wav"));
+    assert_eq!(String::from_utf8_lossy(&response.body), "RIFF-wave");
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn names_the_flight_information_region_of_a_position() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original refuses a coordinate that it cannot read.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/fir/lookup?lat=north&lon=11.0",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("invalid_coordinates"));
+
+    // The original refuses a coordinate that lies outside of the earth.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/fir/lookup?lat=120.0&lon=11.0",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+
+    // The original names the region of Munich.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/fir/lookup?lat=48.3538&lon=11.7861",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["found"], serde_json::json!(true));
+    assert_eq!(body["icao"], serde_json::json!("EDMM"));
+    assert_eq!(body["name"], serde_json::json!("Munich FIR"));
+    assert_eq!(body["displayName"], serde_json::json!("EDMM | Munich FIR"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_code_of_the_application_of_the_mobile_phone_without_a_session() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/mobile-app/qr",
+        &[("X-EFBX-Access", &token)],
+        br#"{"platform":"ios"}"#,
+    );
+    assert_eq!(response.status, 401);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("not_signed_in"));
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_code_of_the_application_of_the_mobile_phone() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    // The original refuses a platform that it does not know.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/mobile-app/qr",
+        &[("X-EFBX-Access", &token)],
+        br#"{"platform":"windows"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_platform"));
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "POST",
+        "/",
+        200,
+        r#"{"url":"http://__ADDRESS__/?action=mobile-scan&t=token"}"#,
+    )]);
+    server.set_mobile_qr_portal(Some(format!("http://{}", service.address)));
+
+    // The original only accepts an address of the portal of the account that
+    // uses the secure protocol.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/mobile-app/qr",
+        &[("X-EFBX-Access", &token)],
+        br#"{"platform":"ios"}"#,
+    );
+    assert_eq!(response.status, 502);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("invalid_mobile_qr_response")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_restart_of_the_flight_without_a_plan_of_simbrief() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/current/restart-from-simbrief",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(response.status, 409);
+    assert_eq!(
+        response.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("simbrief_plan_not_cached"));
+
     server.shutdown();
 }

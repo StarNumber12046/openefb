@@ -215,6 +215,26 @@ impl Disembarkation {
         }
     }
 
+    /// Whether the disembarkation of an arrival runs now.
+    ///
+    /// The original refuses the import of a plan of SimBrief while the
+    /// disembarkation of an arrival runs, because the aircraft of the
+    /// arrival is still in the simulator.
+    pub fn blocks_the_import_of_a_plan(&self) -> bool {
+        self.with_offer(|offer| {
+            let Some(current) = offer.as_ref() else {
+                return false;
+            };
+            if !matches!(current.method.as_str(), "gsx" | "msfs_instant") {
+                return false;
+            }
+            matches!(
+                current.phase.as_str(),
+                PHASE_REQUESTING | PHASE_TRIGGERED | PHASE_COMPLETING
+            )
+        })
+    }
+
     /// The facts of the offer that the turnaround publishes.
     pub fn facts(&self) -> DisembarkFacts {
         let Ok(guard) = self.inner.lock() else {

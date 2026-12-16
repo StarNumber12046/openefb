@@ -19,8 +19,10 @@ mod aircraft_context;
 mod aircraft_fuel;
 pub mod aircraft_ops;
 mod aircraft_profiles;
+mod airline_logo;
 mod airports;
 mod airports_api;
+mod analytics;
 mod app_archive;
 mod app_catalogue;
 mod app_repository;
@@ -43,6 +45,7 @@ mod endpoint_policy;
 mod fenix;
 pub mod fenix_efb;
 mod fenix_simbrief;
+mod fir_lookup;
 mod flight_tracker;
 mod frontend_api;
 mod fslabs;
@@ -61,6 +64,7 @@ mod local_time;
 mod logbook;
 mod logbook_repair;
 mod manuals;
+mod mobile_app;
 mod nav_api;
 mod nav_pack;
 mod navigraph;
@@ -82,6 +86,7 @@ mod sim_diagnostics;
 mod sim_probe;
 mod sim_state;
 mod simbrief;
+mod simbrief_restart;
 mod simdata;
 mod static_files;
 mod updater;
@@ -93,6 +98,7 @@ mod version_api;
 mod visited_countries;
 mod volanta_import;
 mod vpilot;
+mod vpilot_capture;
 mod weather;
 mod wf2024;
 
@@ -210,6 +216,12 @@ pub struct ServerHandle {
     origin_proxy: Arc<origin_proxy::OriginProxy>,
     /// The commands that the connector sends to the window of efbX.
     gui: Arc<gui_control::GuiControl>,
+    /// The capture of the transmissions of vPilot.
+    vpilot_capture: Arc<vpilot_capture::VpilotCapture>,
+    /// The service of the logos of the airlines.
+    airline_logo: Arc<airline_logo::AirlineLogoService>,
+    /// The service of the code of the application of the mobile phone.
+    mobile_qr: Arc<mobile_app::MobileQrService>,
 }
 
 impl ServerHandle {
@@ -694,6 +706,10 @@ impl ServerHandle {
             // below the cache of the account.
             self.intersections
                 .set_cache_directory(root.join("cache").join("intersections"));
+            // The original keeps the last transmission of vPilot below the
+            // cache of the account.
+            self.vpilot_capture
+                .set_cache_directory(root.join(vpilot_capture::audio_cache_folder()));
         }
     }
 
@@ -882,6 +898,27 @@ impl ServerHandle {
         self.origin_proxy.set_social_origin(origin);
     }
 
+    /// Selects the address of the service of the logos of the airlines.
+    ///
+    /// The original asks the backend of efbX for the logo of an airline. The
+    /// address is configurable so that the tests may point the route at a mock
+    /// service and so that the backend may be replaced. A missing address
+    /// answers the failure of the original, as if the service could not be
+    /// reached.
+    pub fn set_airline_logo_url(&self, url: Option<String>) {
+        self.airline_logo.set_url(url);
+    }
+
+    /// Selects the address of the portal of the account.
+    ///
+    /// The original asks the portal of the account for the code of the
+    /// application of the mobile phone. The address is configurable so that the
+    /// tests may point the route at a mock service and so that the portal may
+    /// be replaced. A missing address refuses the code.
+    pub fn set_mobile_qr_portal(&self, portal: Option<String>) {
+        self.mobile_qr.set_portal(portal);
+    }
+
     /// Names the stream of the repository of the applications.
     ///
     /// The original resolves the stream once and keeps it until the device
@@ -1043,6 +1080,7 @@ impl ServerHandle {
 
 impl Drop for ServerHandle {
     fn drop(&mut self) {
+        self.vpilot_capture.stop_monitor();
         self.shutdown();
     }
 }
@@ -1173,6 +1211,18 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // The connector and the window of efbX live in different threads, so the
     // commands of the window travel through a shared object.
     let gui = Arc::new(gui_control::GuiControl::new());
+    // The capture of the transmissions of vPilot, the service of the logos
+    // of the airlines and the service of the code of the application of the
+    // mobile phone live for the lifetime of the connector.
+    let vpilot_capture = Arc::new(vpilot_capture::VpilotCapture::default());
+    let airline_logo = Arc::new(
+        airline_logo::AirlineLogoService::new()
+            .map_err(|error| std::io::Error::other(error.to_string()))?,
+    );
+    let mobile_qr = Arc::new(
+        mobile_app::MobileQrService::new()
+            .map_err(|error| std::io::Error::other(error.to_string()))?,
+    );
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -1240,10 +1290,19 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         local_preferences: local_preferences.clone(),
         origin_proxy: Arc::clone(&origin_proxy),
         gui: Arc::clone(&gui),
+        usage: Arc::new(analytics::Usage::default()),
+        airline_logo: Arc::clone(&airline_logo),
+        vpilot_capture: Arc::clone(&vpilot_capture),
+        mobile_qr: Arc::clone(&mobile_qr),
+        fir_lookup: Arc::new(fir_lookup::FirLookup::default()),
         session_id: generate_session_id(),
     };
     let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
+
+    // The original starts the monitor of the capture of vPilot when the
+    // connector starts.
+    vpilot_capture.start_monitor();
 
     let thread = std::thread::Builder::new()
         .name("openefb-server".to_owned())
@@ -1314,6 +1373,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         local_preferences: local_preferences.clone(),
         origin_proxy: Arc::clone(&origin_proxy),
         gui: Arc::clone(&gui),
+        vpilot_capture: Arc::clone(&vpilot_capture),
+        airline_logo: Arc::clone(&airline_logo),
+        mobile_qr: Arc::clone(&mobile_qr),
     })
 }
 
@@ -1411,6 +1473,24 @@ async fn dispatch(
         "/efbx/auth/retry" => admin_api::auth_retry(State(state), method).await,
         "/efbx/settings/createuser" => admin_api::create_user(State(state), method, request).await,
         "/efbx/image/get" => admin_api::image_get(State(state), method).await,
+        "/efbx/analytics/app-active" => {
+            analytics::app_active(State(state), method, headers, request).await
+        }
+        "/efbx/airlines/logo" => airline_logo::logo(State(state), method, request).await,
+        "/efbx/audio/vpilot-capture/status" => {
+            vpilot_capture::capture_status(State(state), method).await
+        }
+        "/efbx/audio/vpilot-capture/restart" => {
+            vpilot_capture::capture_restart(State(state), method).await
+        }
+        "/efbx/audio/last-transmission" => {
+            vpilot_capture::last_transmission(State(state), method, request).await
+        }
+        "/efbx/mobile-app/qr" => mobile_app::qr(State(state), method, request).await,
+        "/efbx/fir/lookup" => fir_lookup::lookup(State(state), method, request).await,
+        "/efbx/flights/current/restart-from-simbrief" => {
+            simbrief_restart::restart_from_simbrief(State(state), method, request).await
+        }
         "/efbx/settings/apps" => frontend_api::app_catalogue(State(state), method).await,
         "/efbx/settings/appids" => frontend_api::app_ids(State(state), method).await,
         "/efbx/settings/user" => frontend_api::sync_user_apps(State(state), method, request).await,
@@ -1796,6 +1876,16 @@ struct AppState {
     origin_proxy: Arc<origin_proxy::OriginProxy>,
     /// The commands that the connector sends to the window of efbX.
     gui: Arc<gui_control::GuiControl>,
+    /// The counters of the usage of the applications of the pilot.
+    usage: Arc<analytics::Usage>,
+    /// The service of the logos of the airlines.
+    airline_logo: Arc<airline_logo::AirlineLogoService>,
+    /// The capture of the transmissions of vPilot.
+    vpilot_capture: Arc<vpilot_capture::VpilotCapture>,
+    /// The service of the code of the application of the mobile phone.
+    mobile_qr: Arc<mobile_app::MobileQrService>,
+    /// The lookup of the flight information regions.
+    fir_lookup: Arc<fir_lookup::FirLookup>,
     /// The identifier of the session of the connector.
     ///
     /// The original keeps the same identifier for the whole run of the

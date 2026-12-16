@@ -69,6 +69,9 @@ pub(crate) const BILLING: &str = "https://api2.efbx.io/billing/summary-paddle.ph
 /// the device.
 pub(crate) const ACCOUNT_PORTAL: &str = "https://account.efbx.io";
 
+/// The address of the service of the logos of the airlines.
+pub(crate) const AIRLINE_LOGO: &str = "https://api2.efbx.io/get/airlineLogo.php";
+
 /// The name of the environment variable of the repository of the packages.
 pub(crate) const REPOSITORY_VARIABLE: &str = "OPENEFB_ORIGIN_REPOSITORY";
 
@@ -126,6 +129,10 @@ pub(crate) const BILLING_VARIABLE: &str = "OPENEFB_ORIGIN_BILLING";
 
 /// The name of the environment variable of the portal of the account.
 pub(crate) const ACCOUNT_PORTAL_VARIABLE: &str = "OPENEFB_ORIGIN_ACCOUNT_PORTAL";
+
+/// The name of the environment variable of the service of the logos of the
+/// airlines.
+pub(crate) const AIRLINE_LOGO_VARIABLE: &str = "OPENEFB_ORIGIN_AIRLINE_LOGO";
 
 /// Reads the address of a service from the environment.
 ///

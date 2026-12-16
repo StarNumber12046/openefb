@@ -1419,7 +1419,7 @@ fn first_string(sources: &[(&Value, &str)]) -> String {
 ///
 /// The original compares the origin of the request with the address of the
 /// request, so that another origin cannot read the privacy of the pilot.
-fn same_origin(headers: &HeaderMap, request: &Request) -> bool {
+pub(crate) fn same_origin(headers: &HeaderMap, request: &Request) -> bool {
     let source = headers
         .get(header::ORIGIN)
         .or_else(|| headers.get(header::REFERER))

@@ -333,6 +333,22 @@ impl AccountSessionService {
         }
     }
 
+    /// Renews the access token of the account.
+    ///
+    /// The original renews the token of the session when the service refuses
+    /// it, and it uses the new token for the request that follows.
+    pub(crate) async fn renew(&self, current_access_code: &str) -> Result<String, SessionError> {
+        let settings = read_settings(&self.config.settings_path)?;
+        let root = SettingsRoot::from_settings(&settings);
+        let (refresh_token, persist_refresh_token) = root.refresh_token();
+        self.refresh(
+            current_access_code,
+            refresh_token.as_deref(),
+            persist_refresh_token,
+        )
+        .await
+    }
+
     /// Loads the authenticated installed-application catalogue.
     pub async fn load_catalogue(
         &self,

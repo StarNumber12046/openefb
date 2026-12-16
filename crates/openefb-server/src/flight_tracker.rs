@@ -358,6 +358,45 @@ struct TrackerState {
     offered_arrival: Option<String>,
 }
 
+/// The plan of SimBrief that starts a new tracked flight.
+///
+/// The original hands the fields of the plan to
+/// `FlightTracker.RestartCurrentFlightFromSimBrief`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SimBriefRestartPlan {
+    /// The airport of the departure.
+    pub departure: String,
+    /// The airport of the arrival.
+    pub arrival: String,
+    /// The call sign of the flight.
+    pub callsign: String,
+    /// The registration of the aircraft.
+    pub registration: String,
+    /// The first officer of the flight.
+    pub first_officer: String,
+    /// The route of the plan.
+    pub navlog: Option<Value>,
+    /// The position of the airport of the departure.
+    pub origin_lat_long: Option<[f64; 2]>,
+    /// The position of the airport of the arrival.
+    pub destination_lat_long: Option<[f64; 2]>,
+}
+
+/// The result of the restart of the tracked flight.
+///
+/// The original keeps the result in `SimBriefFlightRestartResult`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SimBriefRestartResult {
+    /// The reason why the flight could not be restarted.
+    pub error: Option<&'static str>,
+    /// The identifier of the flight that the connector followed.
+    pub previous_flight_id: String,
+    /// The identifier of the flight that the connector follows now.
+    pub new_flight_id: String,
+    /// Whether the flight that ended was written into the logbook.
+    pub previous_flight_logged: bool,
+}
+
 /// The arrival that the tracker finished.
 #[derive(Clone, Debug)]
 pub(crate) struct CompletedArrival {
@@ -455,6 +494,19 @@ impl FlightTracker {
     fn track(&self) -> TrackResponse {
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         guard.track()
+    }
+
+    /// Restarts the tracked flight from a plan of SimBrief.
+    ///
+    /// The original ends the flight of the pilot, writes it into the logbook
+    /// of the account and starts a new flight from the last snapshot of the
+    /// simulator, so that the new flight carries the plan of SimBrief.
+    pub(crate) fn restart_from_simbrief(
+        &self,
+        plan: &SimBriefRestartPlan,
+    ) -> SimBriefRestartResult {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.restart_from_simbrief(plan)
     }
 
     /// The update of the live track of the flight.
@@ -680,6 +732,82 @@ impl TrackerState {
         self.last_sample_written = None;
         self.current = Some(flight);
         self.add_sample(snapshot);
+    }
+
+    /// Restarts the tracked flight from a plan of SimBrief.
+    ///
+    /// The original ends the flight of the pilot, writes it into the logbook
+    /// of the account and starts a new flight from the last snapshot of the
+    /// simulator, so that the new flight carries the plan of SimBrief.
+    fn restart_from_simbrief(&mut self, plan: &SimBriefRestartPlan) -> SimBriefRestartResult {
+        let mut result = SimBriefRestartResult::default();
+        let Some(current) = self.current.as_ref() else {
+            result.error = Some("no_current_flight");
+            return result;
+        };
+        result.previous_flight_id = current.id.clone();
+
+        let Some(previous) = self.previous.clone() else {
+            result.error = Some("sim_snapshot_unavailable");
+            return result;
+        };
+        let now = SystemTime::now();
+        if seconds_between(previous.utc, now).abs() > 15.0 {
+            result.error = Some("sim_snapshot_stale");
+            return result;
+        }
+        if !is_route_code(&plan.departure) || !is_route_code(&plan.arrival) {
+            result.error = Some("simbrief_route_invalid");
+            return result;
+        }
+
+        // The original ends the flight of the pilot and writes it into the
+        // logbook of the account. The port does not write the tracked flight
+        // into the logbook, so the flight is only ended here.
+        if self.has_real_flight_started() {
+            if let Some(current) = self.current.as_mut() {
+                current.teleport_detected = false;
+                current.break_reason = Some("SIMBRIEF_REIMPORT".to_owned());
+                current.status = "completed".to_owned();
+                current.completed_utc = Some(format_utc(now));
+            }
+        } else {
+            // The original drops the flight of the preflight.
+            self.current = None;
+        }
+
+        // The original starts the new flight from the last snapshot of the
+        // simulator and moves the moment of the snapshot to the moment of the
+        // restart.
+        let mut snapshot = previous.clone();
+        snapshot.utc = now;
+        self.start_new_flight(&snapshot);
+
+        let Some(current) = self.current.as_mut() else {
+            result.error = Some("new_flight_start_failed");
+            return result;
+        };
+        current.expected_dep = Some(plan.departure.clone());
+        current.expected_arr = Some(plan.arrival.clone());
+        current.expected_cs = Some(plan.callsign.clone()).filter(|value| !value.is_empty());
+        current.expected_fo = Some(plan.first_officer.clone()).filter(|value| !value.is_empty());
+        current.expected_tail_number =
+            Some(plan.registration.clone()).filter(|value| !value.is_empty());
+        current.user_flight_no = Some(plan.callsign.clone()).filter(|value| !value.is_empty());
+        current.user_tail_number =
+            Some(plan.registration.clone()).filter(|value| !value.is_empty());
+        current.out_icao = Some(plan.departure.clone());
+        current.in_icao = Some(plan.arrival.clone());
+        current.navlog = plan.navlog.clone();
+        current.origin_lat_long = plan
+            .origin_lat_long
+            .map(|position| vec![position[0], position[1]]);
+        current.destination_lat_long = plan
+            .destination_lat_long
+            .map(|position| vec![position[0], position[1]]);
+        current.sim_brief_fetched = true;
+        result.new_flight_id = current.id.clone();
+        result
     }
 
     /// Ends the flight of the pilot.
@@ -1268,6 +1396,16 @@ impl TrackerState {
         self.live_track_built_at = Some(Instant::now());
         response
     }
+}
+
+/// Whether a value is the identifier of an airport.
+///
+/// The original accepts four characters of the letters and the digits.
+fn is_route_code(value: &str) -> bool {
+    value.len() == 4
+        && value
+            .chars()
+            .all(|character| character.is_ascii_uppercase() || character.is_ascii_digit())
 }
 
 /// The phase of a flight that is in the air.

@@ -1,0 +1,393 @@
+ICAO,Name
+AGGG,Honiara FIR
+ANAU,Nauru FIR
+AYPM,Port Moresby FIR
+BGGL,Sondrestrom FIR
+BIRD,Reykjavik FIR
+CZEG,Edmonton FIR
+CZQM,Moncton FIR
+CZQO,Gander Oceanic FIR
+CZQX,Gander FIR
+CZUL,Montreal FIR
+CZVR,Vancouver FIR
+CZWG,Winnipeg FIR
+CZYZ,Toronto FIR
+DAAA,Alger FIR
+DGAC,Accra FIR/UIR
+DGAO,Accra Oceanic FIR
+DGFC,Accra FIR/UIR
+DIII,Abidjan FIR
+DNKK,Kano FIR
+DNLL,Kano FIR
+DRRR,Niamey FIR
+DTTC,Tunis FIR
+EBBU,Bruxelles FIR
+EDBB,Berlin FIR
+EDFF,Frankfurt FIR
+EDGG,Langen FIR
+EDLL,Dusseldorf FIR
+EDMM,Munich FIR
+EDUU,Rhein UIR
+EDVV,Hannover UlR
+EDWW,Bremen FIR
+EDYY,Bruxelles UIR
+EETT,Tallin FIR
+EFIN,Finland FIR
+EGGX,Shanwick Oceanic FIR
+EGPX,Scottish FIR/UIR
+EGQQ,Scottish FIR (mil)
+EGTT,London FIR
+EHAA,Amsterdam FIR
+EISN,Shannon FIR/UIR
+EKDK,Kibenhavn FIR
+ENOB,Bodo FIC/OFIR
+ENOR,Norway FIR
+EPWW,Warszawa FIR
+ESAA,Sweden FIR/UIR
+ESMM,Malmo FIR
+ESOS,Stockholm FIR
+EVRR,Riga FIR
+EYVL,Vilnius FIR
+FABL,Bloemfontein FIR
+FACA,Capetown FIR
+FADN,Durban FIR
+FAJA,Johannesburg FIR
+FAJO,Johannesburg Oceanic FIR
+FAPE,Port Elizabeth FIR
+FBGR,Gaborone FIR
+FCCC,Brazzaville FIR
+FIMM,Mauritius FIR
+FKKK,Douala FIR
+FLFI,Lusaka FIR
+FMCH,Antananarivo FIR
+FMMM,Antananarivo FIR
+FNAN,Luanda FIR/UIR
+FOOO,Libreville FIR
+FQBE,Beira FIR
+FSSS,Seychelles FIR
+FTTT,N'Djamena FIR
+FVHF,Harare FIR
+FVHA,Harare FIR
+FWLL,Lilongwe FIR
+FYWF,Windhoek FIR
+FYWH,Windhoek FIR
+FZZA,Kinshasa FIR
+GCCO,Canarias Oceanic FIR
+GCCC,Canarias FIR
+GLRB,Roberts FIR
+GMMM,Casablanca FIR
+GOOC,Dakar Oceanic FIR
+GOOO,Dakar FIR
+GVSC,Sal Oceanic FIR/UIR
+HAAA,Addis Ababa FIR
+HBBA,Bujumbura FIR
+HCSM,Mogadishu FIR
+HECC,Cairo FIR
+HHAA,Asmara Sector
+HJJJ,Juba FIR
+HKNA,Nairobi FIR
+HLLL,Tripoli FIR
+HRYR,Kigali FIR
+HSSS,Khartoum FIR
+HTDC,Dar es-Salaam FIR/UIR
+HUEC,Entebbe FIR
+HUEN,Entebbe FIR
+KZAB,Albuquerque FIR
+KZAK,Oakland FIR/Oceanic FIR
+KZAU,Chicago FIR
+KZBW,Boston FIR
+KZDC,Washington FIR
+KZDV,Denver FIR
+KZFW,Fort Worth FIR
+KZHU,Houston FIR/Oceanic FIR
+KZID,Indianapolis FIR
+KZJX,Jacksonville FIR
+KZKC,Kansas City FIR
+KZLA,Los Angeles FIR
+KZLC,Salt Lake City FIR
+KZMA,Miami FIR/Oceanic FIR
+KZME,Memphis FIR
+KZMP,Minneapolis FIR
+KZNY,New York FIR
+KZOA,Oakland FIR
+KZOB,Cleveland FIR
+KZSE,Seattle FIR
+KZTL,Atlanta FIR
+KZWY,New York FIR/Oceanic FIR
+LAAA,Tirana FIR/UIR/FIC/ACC/SAR
+LBSR,Sofia FIR
+LBWR,Vama FIR
+LCCC,Nicosia FIR
+LDZO,Zagreb FIR/UIR
+LECB,Barcelona FIR/UIR
+LECM,Madrid FIR/UIR
+LECS,Sevilla FIR
+LFBB,Bordeaux FIR
+LFEE,Reims FIR
+LFFF,Paris FIR
+LFMM,Marseille FIR
+LFRR,Brest FIR
+LGGG,Athinai FIR/UIR
+LGMD,Athinai FIR/UIR
+LHCC,Budapest FIR
+LIBB,Brindisi FIR
+LIPP,Padova FIR
+LIMM,Milan FIR
+LIRR,Rome FIR
+LJLA,Ljubljana FIR
+LKAA,Praha FIR
+LLLL,Tel-Aviv FIR
+LMMM,Malta FIR
+LOVV,Wien FIR
+LPPC,Lisboa FIR/UIR
+LPPO,Santa Maria FIR
+LQSB,Sarajevo FIR
+LRBB,Bucuresti FIR
+LSAG,Geneve FIR/UIR
+LSAS,Switzerland FIR
+LSAZ,Zurich FIR/UIR
+LTAA,Ankara FIR
+LTBB,Istanbul FIR
+LUUU,Chisinau FIR
+LWSS,Skopje FIR
+LYBA,Beograd FIR/UIR
+LZBB,Bratislava FIR
+MDCS,Santo Domingo FIR
+MHCC,Central American FIR
+MHTG,Tegucigalpa/Toncontin lntl FIR
+MKJK,Kingston FIR/UIR
+MMEX,Mexico FIR/UIR
+MMFO,Oceanico Mazatlan FIR
+MMFR,Mexico FIR
+MMID,Merida FIR/UIR
+MMTY,Monterrey FIR/UIR
+MMZT,Mazatlan FIR/UIR
+MPZL,Panama FIR
+MTEG,Port-au-Prince FIR
+MUFH,Habana FIR
+NFFF,Nadi FIR
+NVVV,Nadi FIR
+NWWW,Nadi FIR
+NTTT,Tahiti FIR
+NZCM,McMurdo FIR
+NZZC,Christchurch FIR
+NZZO,Auckland Oceanic FIR
+OAKX,Kabul FIR
+OBBB,Bahrain FIR/UIR
+OEJD,Jeddah FIR
+OIIX,Tehran FIR
+OJAC,Amman FIR
+OKAC,Baghdad FIR
+OLBB,Beirut FIR
+OMAE,Emirates FIR
+OOMM,Muscat FIR
+OPKR,Karachi FIR
+OPLR,Lahore FIR
+ORBB,Baghdad FIR
+ORMM,Baghdad FIR
+OSTT,Dam FIR
+OTDF,Doha FIR
+OYSC,Sanaa FIR
+PAZA,Anchorage FlR/Oceanic FIR
+PHZH,Honolulu FIR
+RCAA,Taibei FIR
+RJBG,Kobe FIR
+RJDG,Fukuoka FIR
+RJTG,Tokyo FIR
+RJJJ,Fukuoka FIR
+RKRR,Incheon FIR
+RPHI,Manila FIR
+SACF,Cordoba FIR
+SACU,Cordoba UIR
+SAEF,Ezeiza FIR
+SAEU,Ezeiza UIR
+SAMF,Mendoza FIR
+SAMV,Mendoza UIR
+SARR,Resistencia FIR
+SAVF,Comodoro Rivadavia FIR
+SAVU,Comodoro Rivadavia UIR
+SBAO,Atlantico FIR
+SBAZ,Amazonica FIR
+SBBS,Brasilia FIR
+SBCW,Curitiba FIR
+SBRE,Recife FIR
+SCCZ,Punta Arenas FIR
+SCEZ,Santiago (STGO.) FIR
+SCFZ,Antofagasta FIR
+SCIZ,Isla de Pascua FIR
+SCTZ,Puerto Montt FIR
+SEFG,Guayaquil FIR
+SEGU,Guayaquil FIR
+SGFA,Asuncion FIR/UIR
+SKEC,Barranquilla FIR/UIR
+SKED,Bogota FIR/UIR
+SLLF,La Paz FIR
+SMPM,Paramaribo FIR/UIR
+SOOO,Rochambeau FIR
+SPIM,Lima FIR/UIR
+SUEO,Montevideo FIR
+SVZM,Maiquetia FIR/UIR
+SYGC,Georgetown FIR
+TJZS,San Juan FIR
+TNCF,Curacao FIR
+TTZP,Piarco FIR
+TTZO,Piarco Oceanic FIR
+UAAA,Almaty FIR
+UACC,Tselinograd FIR
+UACN,Astana FIR
+UAFM,Bishkek FIR
+UAII,Shymkent FIR
+UAKD,Dzhezkazgan FIR
+UARR,Uralsk FIR
+UASS,Semipalatinsk FIR
+UATG,Guriev FIR
+UATT,Akhtubinsk FIR
+UAUU,Kostanay FIR
+UBBA,Baku FIR
+UBBB,Baku FIR
+UCFM,Bishkek FIR
+UCFO,Osh FIR
+UDDD,Yerevan FIR
+UEBB,Batagay FIR
+UEEE,Yakutsk FIR
+UELL,Nerungri/Chulman FIR
+UEMH,Tyoply Klyuch FIR
+UENN,Nyurba FIR
+UERP,Poliarny FIR
+UERR,Mirny FIR
+UESO,Chokurdakh FIR
+UESS,Chersky FIR
+UEST,Tiksi FIR
+UESU,Zyryanka FIR
+UEVV,Gigansk FIR
+UGGG,Tbilisi FIR
+UHBB,Blagoveshchensk FIR
+UHBI,Magdagachi FIR
+UHHH,Khabarovsk/Novy FIR
+UHMA,Anadyr FIR
+UHMI,Mys Shmidta FIR
+UHMM,Magadan/Sokol FIR
+UHMP,Pevek FIR
+UHNN,Nikolayevsk-na-Amure FIR
+UHOO,Okhotsk FIR
+UHPP,Petropavlovsk-Kamchatsky FIR
+UHPT,Tilichiki FIR
+UHPU,Ust-Khairyozovo FIR
+UHSH,Okha FIR
+UHSS,Yuzhno-Sakhalinsk FIR
+UHWW,Vladivostok/Knevichi FIR
+UIAA,Chita/Kadala FIR
+UIBB,Bratsk FIR
+UIII,Irkutsk FIR
+UIKB,Bodaybo FIR
+UIKK,Kirensk FIR
+UKBV,Kyiv/FlR
+UKCV,Donetsk FIR
+UKDV,Dnepropetrovsk FIR
+UKFV,Simferopol FIR
+UKHV,Kharkiv FIR
+UKLV,L'viv FIR
+UKOV,Odesa FIR
+ULAA,Arkhangelsk/Talagi FIR
+ULDD,Amderma FIR
+ULKK,Kotlas FIR
+ULLL,Sankt-Peterburg FIR
+ULMM,Murmansk FIR
+ULOL,Velikiye Luki FIR
+ULWW,Vologda FIR
+UMKD,Kazan FIR
+UMKK,Kaliningrad FIR
+UMMV,Minsk FIR
+UNBB,Bamaul FIR
+UNII,Yeniseysk FIR
+UNKL,Krasnoyarsk/Yemelyanovo FIR
+UNLL,Kolpashevo FIR
+UNNT,Novosibirsk/Tolmachevo FIR
+UNOO,Omsk FIR
+UOHH,Khatanga FIR
+UOOO,Norilsk FIR
+UOTT,Turukhansk FIR
+URRV,Rostov-na-Donu FIR
+URWA,Astrakhan FIR
+URWW,Volgograd/Gumrak FIR
+USCC,Chelyabinsk FIR
+USDD,Salekhard FIR
+USDK,Mys Kamenny FIR
+USHB,Beryozovo FIR
+USHH,Khanty-Mansiysk FIR
+USKK,Kirov FIR
+USPP,Perm FIR
+USRR,Surgut FIR
+USSS,Yekaterinburg/Koltsovo FIR
+USSV,Yekaterinburg FIR
+USTV,Tyumen FIR
+USUU,Kurgan FIR
+UTAA,Ashgabat FIR
+UTAK,Krasnovodsk FIR
+UTAT,Dashoguz FIR
+UTAV,Turkmenabat FIR
+UTDD,Dushanbe FIR
+UTNR,Nukus FIR
+UTSD,Samarkand FIR
+UTTR,Tashkent/Yuzhny FIR
+UUWV,Moscow FIR
+UUYW,Vorkuta FIR
+UUYY,Syktyvkar FIR
+UWOO,Orenburg/Tsentralny FIR
+UWPP,Penza FIR
+UWUU,Ufa FIR
+UWWW,Samara/Kurumoch FIR
+UZSD,Samarkand FIR
+UZTR,Tashkent FIR
+VABF,Mumbai FIR
+VCCF,Colombo FIR
+VCCC,Colombo FIR
+VDPF,Phnom Penh FIR
+VECF,Kolkata FIR
+VGFR,Dhaka FIR
+VHHK,Hong Kong FIR
+VIDF,Delhi FIR
+VLIV,Vientiane FIR
+VLVT,Vientiane FIR
+VNSM,Kathmandu FIR
+VOMF,Chennai FIR
+VRMF,Male AACC/FlC
+VTBB,Bangkok FIR
+VVHM,Ho Chi Minh FIR
+VVHN,Ha Noi FIR
+VVTS,Ho-Chi-Minh
+VYMD,Mandalay Sector
+VYYF,Yangon FIR
+WAAF,Ujung Pandang
+WAAZ,Ujung Pandang Sector
+WABZ,Biak Sector
+WADZ,Bali Sector
+WAJZ,Jayapura Sector
+WAKZ,Merauke Sector
+WALZ,Balikpapan Sector
+WAMZ,Manado Sector
+WAOZ,Banjarmasin Sector
+WAPZ,Ambon Sector
+WATZ,Kupang Sector
+WBFC,Kota Kinabalu FIR
+WIIF,Jakarta
+WIIZ,Jakarta Sector UIR
+WIMZ,Medan Sector
+WIOZ,Pontianak Sector
+WIPZ,Palembang Sector
+WMFC,Kuala Lumpur FIR
+WSJC,Singapore FIR
+YBBB,Brisbane FIR
+YMMM,Melbourne FIR
+ZBPE,Beijing FIR
+ZGJD,Zhuhai FIR
+ZGZU,Guangzhou FIR
+ZHWH,Wuhan FIR
+ZJSA,Sanya FIR
+ZKKP,Pyongyang FIR
+ZLHW,Lanzhou FIR
+ZMUB,Ulaanbaatar FIR
+ZPKM,Kunming FIR
+ZSHA,Shanghai FIR
+ZWUQ,Urumqi FIR
+ZYSH,Shenyang FIR
