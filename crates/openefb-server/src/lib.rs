@@ -37,6 +37,7 @@ mod charts;
 mod cloud_api;
 mod connector_api;
 mod connector_http;
+mod developer;
 mod device_identity;
 mod discord;
 mod disembarkation;
@@ -986,6 +987,17 @@ impl ServerHandle {
         self.raven.set_origin(origin);
     }
 
+    /// Selects the addresses of the services of the developers of efbX.
+    ///
+    /// The original asks the backend of efbX for the key of the developer and
+    /// for the approval of a developer, and it asks the service of the data
+    /// for the pages of the developers. The addresses are configurable, because
+    /// the services of efbX are to be replaced.
+    pub fn set_developer_origins(&self, developer: Option<String>, dev_data: Option<String>) {
+        self.cloud.set_developer_url(developer);
+        self.cloud.set_dev_data_url(dev_data);
+    }
+
     /// Selects the endpoints of the services of the weather.
     ///
     /// The original relays the ATIS of VATSIM, the daylight of a place and
@@ -1811,6 +1823,20 @@ async fn dispatch(
         }
         "/efbx/admin/sessionid" => admin_api::session_id(State(state), method).await,
         "/efbx/admin/killgui" => admin_api::kill_gui(State(state), method).await,
+        "/efbx/admin/shutdown" => admin_api::shutdown(State(state), method).await,
+        "/efbx/developer/key" => developer::key(State(state), method, request).await,
+        "/efbx/admin/data" => {
+            let remote = connect_info.as_ref().map(|extension| extension.0.ip());
+            developer::data_page(State(state), method, request, remote).await
+        }
+        "/efbx/admin/billing-action" => {
+            let remote = connect_info.as_ref().map(|extension| extension.0.ip());
+            developer::billing_action(State(state), method, request, remote).await
+        }
+        "/efbx/admin/developer-action" => {
+            let remote = connect_info.as_ref().map(|extension| extension.0.ip());
+            developer::developer_action(State(state), method, request, remote).await
+        }
         "/efbx/user/logout" => admin_api::logout(State(state), method).await,
         "/efbx/auth/retry" => admin_api::auth_retry(State(state), method).await,
         "/efbx/settings/createuser" => admin_api::create_user(State(state), method, request).await,
@@ -2699,6 +2725,16 @@ impl AppState {
     /// that the port may replace the service that drives the payments.
     fn billing_api_origin(&self) -> Option<String> {
         self.cloud.billing_api_url()
+    }
+
+    /// The address of the service of the developers of efbX.
+    fn developer_origin(&self) -> Option<String> {
+        self.cloud.developer_url()
+    }
+
+    /// The address of the service of the data of the developers of efbX.
+    fn dev_data_origin(&self) -> Option<String> {
+        self.cloud.dev_data_url()
     }
 
     /// The stream of the application repository of the account.

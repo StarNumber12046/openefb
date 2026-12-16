@@ -83,6 +83,12 @@ pub(crate) const BILLING: &str = "https://api2.efbx.io/billing/summary-paddle.ph
 /// The address of the service that drives the payments of the account.
 pub(crate) const BILLING_API: &str = "https://api2.efbx.io/billing/";
 
+/// The address of the service of the developers of efbX.
+pub(crate) const DEVELOPER: &str = "https://api2.efbx.io/developer/";
+
+/// The address of the service of the data of the developers of efbX.
+pub(crate) const DEV_DATA: &str = "https://efbx.io/data/";
+
 /// The address of the portal of the account, which may read the identity of
 /// the device.
 pub(crate) const ACCOUNT_PORTAL: &str = "https://account.efbx.io";
@@ -163,6 +169,14 @@ pub(crate) const BILLING_VARIABLE: &str = "OPENEFB_ORIGIN_BILLING";
 /// The name of the environment variable of the service that drives the
 /// payments of the account.
 pub(crate) const BILLING_API_VARIABLE: &str = "OPENEFB_ORIGIN_BILLING_API";
+
+/// The name of the environment variable of the service of the developers of
+/// efbX.
+pub(crate) const DEVELOPER_VARIABLE: &str = "OPENEFB_ORIGIN_DEVELOPER";
+
+/// The name of the environment variable of the service of the data of the
+/// developers of efbX.
+pub(crate) const DEV_DATA_VARIABLE: &str = "OPENEFB_ORIGIN_DEV_DATA";
 
 /// The name of the environment variable of the portal of the account.
 pub(crate) const ACCOUNT_PORTAL_VARIABLE: &str = "OPENEFB_ORIGIN_ACCOUNT_PORTAL";

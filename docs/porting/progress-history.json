@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-16T06:00:00+01:00",
+  "generated_at": "2026-12-16T06:32:16+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -2436,10 +2436,10 @@
       "delta_total": 5
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-16T06:00:00+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "1d419dfe069af2693735af89b9fc4197044f846a",
+      "short": "1d419df",
+      "date": "2026-12-16T06:02:29+01:00",
+      "subject": "Port the social, billing, Discord and Raven routes of efbX",
       "done": 167,
       "total": 167,
       "percent": 100.0,
@@ -2472,6 +2472,44 @@
       "changed": true,
       "delta_done": 18,
       "delta_total": 18
+    },
+    {
+      "commit": "working-tree",
+      "short": "working tree",
+      "date": "2026-12-16T06:32:16+01:00",
+      "subject": "Uncommitted roadmap changes",
+      "done": 173,
+      "total": 173,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 15,
+          "total": 15
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 103,
+          "total": 103
+        }
+      },
+      "changed": true,
+      "delta_done": 6,
+      "delta_total": 6
     }
   ]
 }

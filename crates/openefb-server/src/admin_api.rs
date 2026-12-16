@@ -89,6 +89,22 @@ pub(crate) async fn kill_gui(State(state): State<AppState>, method: Method) -> R
     }))
 }
 
+/// The response of `GET /efbx/admin/shutdown`.
+///
+/// The original answers the frontend and then shuts the whole application of
+/// efbX down, the connector and the window together.
+pub(crate) async fn shutdown(State(state): State<AppState>, method: Method) -> Response {
+    if method != Method::GET {
+        return super::frontend_api::unknown_post_endpoint("/efbx/admin/shutdown");
+    }
+
+    state.gui.request_shutdown();
+    json_response(json!({
+        "success": true,
+        "message": "efbX is shutting down.",
+    }))
+}
+
 /// The response of `GET /efbx/user/logout`.
 ///
 /// The original clears the session of VATSIM, answers the frontend and

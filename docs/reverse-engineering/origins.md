@@ -51,6 +51,8 @@ the original sends them.
 | `OPENEFB_ORIGIN_APP_STORE` | `https://efbx.io/php/getAppStoreData.php` | the catalogue of the application store |
 | `OPENEFB_ORIGIN_BILLING` | `https://api2.efbx.io/billing/summary-paddle.php` | the summary of the billing account |
 | `OPENEFB_ORIGIN_BILLING_API` | `https://api2.efbx.io/billing/` | the service that drives the payments of the account |
+| `OPENEFB_ORIGIN_DEVELOPER` | `https://api2.efbx.io/developer/` | the key of the developer and the approval of a developer |
+| `OPENEFB_ORIGIN_DEV_DATA` | `https://efbx.io/data/` | the pages of the data of the developers |
 | `OPENEFB_ORIGIN_ACCOUNT_PORTAL` | `https://account.efbx.io` | the portal of the account, which may read the identity of the device |
 
 The address of the repository, of the records and of the order is a folder, so
@@ -59,9 +61,10 @@ validation, of the renewal, of the stream, of the catalogue, of the store and
 of the billing is the whole address of the service. The address of the presence
 is the whole address of the WebSocket of the service, and it accepts `wss://`
 and `ws://` for a loopback address. The address of the social network, of the
-link of Discord, of the screenshots of Discord, of the link of Raven and of the
-service of the payments is a folder, so that the port may append the name of a
-route to it.
+link of Discord, of the screenshots of Discord, of the link of Raven, of the
+service of the payments, of the service of the developers and of the service of
+the data of the developers is a folder, so that the port may append the name of
+a route to it.
 
 ## The addresses of the original
 
@@ -90,6 +93,10 @@ The sources are the decompiled `WebServer.cs`, `Program.cs`,
 | the catalogue of the applications of the account | `https://efbx.io/php/getUserApps.php` |
 | the catalogue of the application store | `https://efbx.io/php/getAppStoreData.php` |
 | the summary of the billing account | `https://api2.efbx.io/billing/summary-paddle.php` |
+| the key of the developer | `https://api2.efbx.io/developer/keys.php` |
+| the approval of a developer | `https://api2.efbx.io/developer/admin-approval.php` |
+| the action of the billing | `https://api2.efbx.io/billing/admin-action-paddle.php` |
+| the data of the developers | `https://efbx.io/data/index.php` and `https://efbx.io/data/users.php` |
 | the history of VATSIM | `https://vatsim-history.efbx.io/history/v1/` |
 
 ## The origin of the account portal
@@ -120,4 +127,5 @@ The test suite uses these setters to point a route at a mock service:
 - `ServerHandle::set_billing_api_origin`,
 - `ServerHandle::set_presence_url`,
 - `ServerHandle::set_discord_origins`,
-- `ServerHandle::set_raven_origin`.
+- `ServerHandle::set_raven_origin`,
+- `ServerHandle::set_developer_origins`.

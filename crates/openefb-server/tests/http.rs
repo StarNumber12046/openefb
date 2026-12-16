@@ -4720,6 +4720,317 @@ fn refuses_the_link_of_raven_when_the_request_comes_from_another_origin() {
 }
 
 #[test]
+fn relays_the_key_of_the_developer() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let service = MockOrigin::start(vec![
+        MockAnswer::json("GET", "/developer/keys.php", 200, r#"{"success":true}"#),
+        MockAnswer::json("POST", "/developer/keys.php", 200, r#"{"success":true}"#),
+        MockAnswer::json("DELETE", "/developer/keys.php", 200, r#"{"success":true}"#),
+    ]);
+    server.set_developer_origins(Some(format!("http://{}/developer/", service.address)), None);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/developer/key",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", &format!("http://{}", server.local_addr)),
+        ],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+
+    // The original accepts a change of the key only when the frontend marks
+    // the request.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/developer/key",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", &format!("http://{}", server.local_addr)),
+        ],
+        b"{}",
+    );
+    assert_eq!(response.status, 403);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/developer/key",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", &format!("http://{}", server.local_addr)),
+            ("X-EFBX-Developer-Key", "1"),
+        ],
+        b"{}",
+    );
+    assert_eq!(response.status, 200);
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("GET /developer/keys.php")));
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("POST /developer/keys.php")));
+    for request in &requests {
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer stored-access-token"),
+            "the original sends the access code of the account: {request}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_key_of_the_developer_when_the_request_comes_from_another_origin() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original accepts the route only when the request carries the origin
+    // of the frontend of efbX itself.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/developer/key",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 403);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("same_origin_request_required")
+    );
+
+    // The original refuses the request of another origin before the route
+    // sees it.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/developer/key",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", "http://other.invalid"),
+        ],
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(
+        response.header("x-efbx-access-error"),
+        Some("cross_origin")
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn serves_the_page_of_the_data_of_the_developers() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let service = MockOrigin::start(vec![
+        MockAnswer::bytes(
+            "GET",
+            "/data/index.php",
+            200,
+            "text/html",
+            b"<html>streams</html>",
+        ),
+        MockAnswer::bytes(
+            "GET",
+            "/data/users.php",
+            200,
+            "text/html",
+            b"<html>users</html>",
+        ),
+    ]);
+    server.set_developer_origins(None, Some(format!("http://{}/data/", service.address)));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/admin/data?page=users",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Referer", &format!("http://{}/monitor/", server.local_addr)),
+            ("X-efbX-Dev-Data", "1"),
+            ("Origin", &format!("http://{}", server.local_addr)),
+        ],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(response.body, b"<html>users</html>");
+
+    // The original refuses the page that it does not know.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/admin/data?page=other",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Referer", &format!("http://{}/monitor/", server.local_addr)),
+            ("X-efbX-Dev-Data", "1"),
+        ],
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(response.body, b"Unknown page.");
+
+    // The original serves the page only to the application of the data of the
+    // developers on the machine of the pilot.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/admin/data",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(response.body, b"Open Dev Data inside efbX on this PC.");
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /data/users.php"));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn relays_the_actions_of_the_developers() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let service = MockOrigin::start(vec![
+        MockAnswer::json(
+            "POST",
+            "/billing/admin-action-paddle.php",
+            200,
+            r#"{"success":true}"#,
+        ),
+        MockAnswer::json(
+            "POST",
+            "/developer/admin-approval.php",
+            200,
+            r#"{"success":true}"#,
+        ),
+    ]);
+    server.set_developer_origins(Some(format!("http://{}/developer/", service.address)), None);
+    server.set_billing_api_origin(Some(format!("http://{}/billing/", service.address)));
+
+    for route in ["/efbx/admin/billing-action", "/efbx/admin/developer-action"] {
+        let response = http_post(
+            server.local_addr,
+            route,
+            &[
+                ("X-EFBX-Access", &token),
+                ("Referer", &format!("http://{}/monitor/", server.local_addr)),
+                ("X-efbX-Dev-Data", "1"),
+            ],
+            br#"{"action":"approve"}"#,
+        );
+        assert_eq!(response.status, 200, "the route {route} is relayed");
+    }
+
+    // The original refuses the action of a request that comes from another
+    // place.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/admin/billing-action",
+        &[("X-EFBX-Access", &token)],
+        br#"{"action":"approve"}"#,
+    );
+    assert_eq!(response.status, 403);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("local_dev_app_required"));
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("POST /billing/admin-action-paddle.php")));
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("POST /developer/admin-approval.php")));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn shuts_the_application_down() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/admin/shutdown",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["message"], serde_json::json!("efbX is shutting down."));
+
+    server.shutdown();
+}
+
+#[test]
 fn refuses_the_catalogue_of_the_application_store_without_a_session() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();

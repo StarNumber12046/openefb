@@ -621,6 +621,10 @@ fn poll_gui_commands(cx: &mut gpui::App, gui: openefb_server::GuiControl) {
                     }
                     cx.update(|app| app.quit());
                 }
+                openefb_server::GuiCommand::Shutdown => {
+                    info!("efbX is shutting down after a request of the frontend");
+                    cx.update(|app| app.quit());
+                }
             }
         }
     })

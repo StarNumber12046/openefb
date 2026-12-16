@@ -33,6 +33,8 @@ pub(crate) struct CloudService {
     app_store_url: RwLock<String>,
     billing_summary_url: RwLock<String>,
     billing_api_url: RwLock<String>,
+    developer_url: RwLock<String>,
+    dev_data_url: RwLock<String>,
 }
 
 impl CloudService {
@@ -60,6 +62,14 @@ impl CloudService {
                     super::vendor::BILLING_API,
                 )
                 .unwrap_or_default(),
+            ),
+            developer_url: RwLock::new(
+                super::vendor::folder(super::vendor::DEVELOPER_VARIABLE, super::vendor::DEVELOPER)
+                    .unwrap_or_default(),
+            ),
+            dev_data_url: RwLock::new(
+                super::vendor::folder(super::vendor::DEV_DATA_VARIABLE, super::vendor::DEV_DATA)
+                    .unwrap_or_default(),
             ),
         })
     }
@@ -115,6 +125,64 @@ impl CloudService {
     /// Replaces the address of the service that drives the payments.
     pub(crate) fn set_billing_api_url(&self, url: Option<String>) {
         if let Ok(mut configured) = self.billing_api_url.write() {
+            *configured = url
+                .map(|value| {
+                    if value.ends_with('/') {
+                        value
+                    } else {
+                        format!("{value}/")
+                    }
+                })
+                .unwrap_or_default();
+        }
+    }
+
+    /// The address of the service of the developers of efbX.
+    pub(crate) fn developer_url(&self) -> Option<String> {
+        let url = self
+            .developer_url
+            .read()
+            .map(|url| url.clone())
+            .unwrap_or_else(|_| super::vendor::DEVELOPER.to_owned());
+        if url.trim().is_empty() {
+            None
+        } else {
+            Some(url)
+        }
+    }
+
+    /// The address of the service of the data of the developers of efbX.
+    pub(crate) fn dev_data_url(&self) -> Option<String> {
+        let url = self
+            .dev_data_url
+            .read()
+            .map(|url| url.clone())
+            .unwrap_or_else(|_| super::vendor::DEV_DATA.to_owned());
+        if url.trim().is_empty() {
+            None
+        } else {
+            Some(url)
+        }
+    }
+
+    /// Replaces the address of the service of the developers of efbX.
+    pub(crate) fn set_developer_url(&self, url: Option<String>) {
+        if let Ok(mut configured) = self.developer_url.write() {
+            *configured = url
+                .map(|value| {
+                    if value.ends_with('/') {
+                        value
+                    } else {
+                        format!("{value}/")
+                    }
+                })
+                .unwrap_or_default();
+        }
+    }
+
+    /// Replaces the address of the service of the data of the developers.
+    pub(crate) fn set_dev_data_url(&self, url: Option<String>) {
+        if let Ok(mut configured) = self.dev_data_url.write() {
             *configured = url
                 .map(|value| {
                     if value.ends_with('/') {

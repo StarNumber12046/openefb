@@ -22,6 +22,11 @@ pub enum GuiCommand {
     /// The application of efbX has to start again and this instance has to
     /// leave.
     Restart,
+    /// The application of efbX has to leave.
+    ///
+    /// The original shuts the whole application down when the frontend asks
+    /// for it through `GET /efbx/admin/shutdown`.
+    Shutdown,
 }
 
 /// The shared object that carries the commands of the connector.
@@ -53,6 +58,14 @@ impl GuiControl {
         self.set(GuiCommand::Restart);
     }
 
+    /// Asks the application of efbX to leave.
+    ///
+    /// The original shuts the whole application down, the connector and the
+    /// window of efbX together.
+    pub fn request_shutdown(&self) {
+        self.set(GuiCommand::Shutdown);
+    }
+
     /// The command that the window of efbX has to carry out.
     ///
     /// The command is taken, so that the same command is not carried out
@@ -74,15 +87,18 @@ impl GuiControl {
 
     /// Publishes a command.
     ///
-    /// A restart wins over a request to close the window, because the
-    /// application of efbX leaves in both cases and the restart is the
-    /// stronger request.
+    /// The shutdown of the application wins over every other command, because
+    /// the application leaves in every case. The restart wins over a request
+    /// to close the window, because the application leaves in both cases and
+    /// the restart is the stronger request.
     fn set(&self, command: GuiCommand) {
         let Ok(mut pending) = self.command.lock() else {
             return;
         };
-        match *pending {
-            Some(GuiCommand::Restart) => {}
+        match (*pending, command) {
+            (Some(GuiCommand::Shutdown), _) => {}
+            (_, GuiCommand::Shutdown) => *pending = Some(GuiCommand::Shutdown),
+            (Some(GuiCommand::Restart), _) => {}
             _ => *pending = Some(command),
         }
     }
@@ -117,5 +133,18 @@ mod tests {
         control.request_restart();
         control.request_kill_gui();
         assert_eq!(control.take(), Some(GuiCommand::Restart));
+    }
+
+    #[test]
+    fn prefers_the_shutdown_over_every_other_command() {
+        let control = GuiControl::new();
+        control.request_restart();
+        control.request_shutdown();
+        assert_eq!(control.take(), Some(GuiCommand::Shutdown));
+
+        let control = GuiControl::new();
+        control.request_shutdown();
+        control.request_restart();
+        assert_eq!(control.take(), Some(GuiCommand::Shutdown));
     }
 }

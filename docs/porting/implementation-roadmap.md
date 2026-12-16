@@ -366,3 +366,19 @@ are defined in the [backend specification](backend-spec.md).
   - [x] `POST /efbx/raven/embed` gives the frontend of Raven the address, the
         credential and the state of the link, and it reads the challenge of
         forty-three characters of the pairing.
+- [x] The tools of the developers of efbX.
+  - [x] `GET`, `POST` and `DELETE /efbx/developer/key` relay the key of the
+        developer of the account. The route accepts only the requests of the
+        frontend of efbX, and a change of the key needs the header
+        `X-EFBX-Developer-Key: 1`.
+  - [x] `GET /efbx/admin/data` serves the page of the streams and the page of
+        the users of the service of the data. The route serves them only to the
+        application of the data of the developers on the machine of the pilot.
+  - [x] `POST /efbx/admin/billing-action` and
+        `POST /efbx/admin/developer-action` relay the actions of the
+        application of the data of the developers.
+  - [x] `GET /efbx/admin/shutdown` answers the frontend and then shuts the
+        whole application of efbX down, the connector and the window together.
+  - [x] The addresses of the service of the developers and of the service of
+        the data are configurable, so the routes wait for the replacement of
+        the origin.
