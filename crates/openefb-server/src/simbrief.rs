@@ -402,6 +402,11 @@ pub(crate) async fn refresh(
     if let Ok(mut stored) = state.simbrief_request_id.write() {
         *stored = request_id.clone().unwrap_or_default();
     }
+    // The original forgets the flight that the presence kept and it asks for
+    // an immediate update, because the plan of SimBrief names the flight.
+    state.flight_tracker.clear_retained_presence();
+    state.apply_presence_change();
+    state.presence_signal.request();
 
     no_store(json_response(
         StatusCode::OK,

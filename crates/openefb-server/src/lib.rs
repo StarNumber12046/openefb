@@ -73,6 +73,7 @@ mod oauth;
 mod origin_proxy;
 mod payload_api;
 pub mod pmdg_cdu;
+mod presence;
 mod runway_intersections;
 mod runways;
 mod runways_api;
@@ -89,6 +90,7 @@ mod sim_state;
 mod simbrief;
 mod simbrief_restart;
 mod simdata;
+mod social_api;
 mod static_files;
 mod tracked_logbook;
 mod updater;
@@ -229,6 +231,8 @@ pub struct ServerHandle {
     /// The flight that ended while the connector was not running and that
     /// waits for the airports of the account.
     pending_flight: Arc<std::sync::Mutex<Option<flight_tracker::TrackedFlight>>>,
+    /// The client that publishes the presence of the pilot.
+    presence: Arc<presence::PresenceService>,
 }
 
 impl ServerHandle {
@@ -293,6 +297,10 @@ impl ServerHandle {
         if let Ok(mut stored) = self.session.write() {
             *stored = Some(session.clone());
         }
+        // The original reads the access code of the running session every
+        // time that it opens the connection to the service of the presence.
+        self.presence
+            .set_token(Some(session.access_token.trim().to_owned()));
         Ok(())
     }
 
@@ -316,6 +324,9 @@ impl ServerHandle {
     /// The original reports the reason in `/efbx/auth/session`.
     pub fn set_session_failure(&self, reason: &str) {
         self.verified_session.set_failure(reason);
+        // The original does not publish the presence of a pilot that is not
+        // signed in.
+        self.presence.set_token(None);
     }
 
     /// Selects the service that restores and refreshes the account session.
@@ -359,11 +370,18 @@ impl ServerHandle {
                 self.disembarkation
                     .offer(&flight.id, flight.break_reason.as_deref(), &aircraft);
             }
+            // The original keeps the flight that ended for the presence of the
+            // pilot, so that the presence still names the flight while the
+            // pilot does not fly.
+            self.flight_tracker.retain_for_presence(&flight);
         }
         // The original writes the flight of the pilot into its recovery file
         // every five seconds, and it removes the file when the flight is in
         // the logbook of the account.
         self.persist_tracked_flight(moment);
+        // The original writes the file of the presence when the flight that
+        // the presence keeps changes.
+        self.apply_presence_change();
         self.sim_state.publish(state);
     }
 
@@ -405,6 +423,14 @@ impl ServerHandle {
                 tracing::warn!(%error, "the flight of the pilot could not be written");
             }
         }
+    }
+
+    /// Writes the change of the flight that the presence keeps into its file.
+    ///
+    /// The original writes the file of the presence when the flight that ended
+    /// is kept and it removes the file when a new flight starts.
+    fn apply_presence_change(&self) {
+        apply_presence_change(&self.flight_tracker, &self.app_data);
     }
 
     /// Removes the published snapshot of the simulator.
@@ -799,6 +825,25 @@ impl ServerHandle {
         // when it starts, so that the flight survives a crash of the
         // connector.
         self.restore_tracked_flight();
+        // The original reads the flight that the presence keeps from its own
+        // file when it starts, so that the presence of the pilot still names
+        // the flight that ended.
+        self.restore_retained_presence();
+    }
+
+    /// Reads the flight that the presence of the pilot keeps from its file.
+    ///
+    /// The original keeps the flight that ended in
+    /// `Flights/last_presence_flight_state.json`, so that the presence of the
+    /// pilot still names the flight while the pilot does not fly.
+    fn restore_retained_presence(&self) {
+        let Some(folder) = self.app_data.flights_folder() else {
+            return;
+        };
+        let Some(flight) = presence::read_state(&folder) else {
+            return;
+        };
+        self.flight_tracker.restore_retained_presence(flight);
     }
 
     /// Reads the flight of the pilot from its recovery file.
@@ -893,6 +938,15 @@ impl ServerHandle {
     ) {
         self.cloud.set_app_store_url(app_store_url);
         self.cloud.set_billing_summary_url(billing_summary_url);
+    }
+
+    /// Selects the address of the service of the presence.
+    ///
+    /// The original publishes the presence of the pilot in a WebSocket to the
+    /// service of efbX. The address is configurable, because the services of
+    /// efbX are to be replaced.
+    pub fn set_presence_url(&self, url: Option<String>) {
+        self.presence.set_url(url);
     }
 
     /// Selects the endpoints of the services of the weather.
@@ -1213,6 +1267,9 @@ impl ServerHandle {
 impl Drop for ServerHandle {
     fn drop(&mut self) {
         self.vpilot_capture.stop_monitor();
+        // The original stops the client of the presence when the connector
+        // shuts down.
+        self.presence.stop();
         self.shutdown();
     }
 }
@@ -1256,10 +1313,13 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let session_authenticated = Arc::new(AtomicBool::new(false));
     let sim_data = Arc::new(frontend_api::SimDataStore::default());
     let sim_state = Arc::new(sim_state::SimStateStore::default());
+    // The original downloads the airport list of OurAirports, so the port
+    // keeps the same lookup table for the tracker of the flight.
+    let airports = Arc::new(airports::AirportStore::default());
     // The original follows the flight of the pilot in the static
     // `FlightTracker`, so the port keeps the tracker in the state of the
     // server.
-    let flight_tracker = Arc::new(flight_tracker::FlightTracker::default());
+    let flight_tracker = Arc::new(flight_tracker::FlightTracker::new(Arc::clone(&airports)));
     // The original keeps the offer of the disembarkation of an arrival in a
     // static field, so the port keeps it in the state of the server.
     let disembarkation = Arc::new(disembarkation::Disembarkation::new());
@@ -1284,7 +1344,6 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         settings_file_path(),
     ));
     let verified_session = Arc::new(verified_session::VerifiedSessionStore::default());
-    let airports = Arc::new(airports::AirportStore::default());
     // The original writes the flight of the pilot into the logbook of the
     // account, so the connector and the routes share the same logbook.
     let logbook = Arc::new(logbook::LogbookStore::default());
@@ -1358,6 +1417,14 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         mobile_app::MobileQrService::new()
             .map_err(|error| std::io::Error::other(error.to_string()))?,
     );
+    // The original publishes the presence of the pilot in a WebSocket to the
+    // service of efbX, so the port keeps a client of its own.
+    let presence = Arc::new(presence::PresenceService::new());
+    let presence_signal = presence.signal();
+    // The original asks for an immediate update of the presence when the
+    // flight starts, when the plan changes and when the identity of the
+    // pilot changes.
+    flight_tracker.set_presence_signal(presence_signal.clone());
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -1431,13 +1498,24 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         mobile_qr: Arc::clone(&mobile_qr),
         fir_lookup: Arc::new(fir_lookup::FirLookup::default()),
         session_id: generate_session_id(),
+        presence_signal: presence_signal.clone(),
     };
+    // The original publishes the state of the pilot every minute, so the port
+    // builds the snapshot of the presence from the state of the connector.
+    {
+        let snapshot_state = state.clone();
+        presence.set_provider(Arc::new(move || snapshot_state.presence_snapshot()));
+    }
     let app = router(state, Arc::clone(&api_access));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
     // The original starts the monitor of the capture of vPilot when the
     // connector starts.
     vpilot_capture.start_monitor();
+
+    // The original starts the client of the presence when the server of the
+    // connector starts.
+    presence.start(&runtime);
 
     let thread = std::thread::Builder::new()
         .name("openefb-server".to_owned())
@@ -1513,7 +1591,30 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         mobile_qr: Arc::clone(&mobile_qr),
         logbook: Arc::clone(&logbook),
         pending_flight: Arc::new(std::sync::Mutex::new(None)),
+        presence: Arc::clone(&presence),
     })
+}
+
+/// Writes the change of the flight that the presence keeps into its file.
+///
+/// The original writes the file of the presence when the flight that ended is
+/// kept and it removes the file when a new flight starts.
+fn apply_presence_change(
+    flight_tracker: &flight_tracker::FlightTracker,
+    app_data: &frontend_api::AppDataPaths,
+) {
+    let Some(folder) = app_data.flights_folder() else {
+        return;
+    };
+    match flight_tracker.take_presence_change() {
+        Some(flight_tracker::PresenceChange::Retained(flight)) => {
+            if let Err(error) = presence::write_state(&folder, &flight) {
+                tracing::warn!(%error, "the flight of the presence could not be written");
+            }
+        }
+        Some(flight_tracker::PresenceChange::Cleared) => presence::delete_state(&folder),
+        None => {}
+    }
 }
 
 /// Writes the flight that ended while the connector was not running into the
@@ -1682,6 +1783,9 @@ async fn dispatch(
         }
         "/efbx/mobile-app/qr" => mobile_app::qr(State(state), method, request).await,
         "/efbx/fir/lookup" => fir_lookup::lookup(State(state), method, request).await,
+        "/efbx/social/presence" | "/efbx/social/presence-track" => {
+            social_api::presence(State(state), method, request).await
+        }
         "/efbx/flights/current/restart-from-simbrief" => {
             simbrief_restart::restart_from_simbrief(State(state), method, request).await
         }
@@ -2085,6 +2189,11 @@ struct AppState {
     /// The original keeps the same identifier for the whole run of the
     /// connector.
     session_id: String,
+    /// The signal that asks the client of the presence to publish the state.
+    ///
+    /// The original asks for an immediate update of the presence when the
+    /// plan of SimBrief changes.
+    presence_signal: presence::PresenceSignal,
 }
 
 impl AppState {
@@ -2123,6 +2232,55 @@ impl AppState {
     fn session_is_authenticated(&self) -> bool {
         self.session_authenticated.load(Ordering::Acquire)
     }
+
+    /// Writes the change of the flight that the presence keeps into its file.
+    ///
+    /// The original writes the file of the presence when the flight that ended
+    /// is kept and it removes the file when a new flight starts.
+    pub(crate) fn apply_presence_change(&self) {
+        apply_presence_change(&self.flight_tracker, &self.app_data);
+    }
+
+    /// The snapshot of the presence of the pilot.
+    ///
+    /// The original builds the snapshot of the presence from the flight that
+    /// it follows, from the state of the simulator, from the account of the
+    /// pilot and from the plan of SimBrief.
+    pub(crate) fn presence_snapshot(&self) -> serde_json::Value {
+        let flight = self.flight_tracker.flight_state_for_presence();
+        let simulator = self.sim_state.snapshot();
+        let account = self.account_status();
+        let simbrief = self
+            .simbrief_cache
+            .get()
+            .map(|plan| presence::SimBriefPresence::from_plan(&plan.plan));
+        presence::build_snapshot(&presence::PresenceInputs {
+            flight,
+            simulator: &simulator,
+            is_premium: account.is_premium,
+            is_founder: account.is_founder,
+            streak_days: self.logbook_streak_days(),
+            simbrief,
+            vatsim_cid: None,
+            sent_at: crate::utc::format_utc(Some(std::time::SystemTime::now())).unwrap_or_default(),
+        })
+    }
+
+    /// The number of days of the streak of the logbook.
+    ///
+    /// The original counts the days of the logbook that follow each other and
+    /// that end today or yesterday.
+    fn logbook_streak_days(&self) -> i64 {
+        let Some(path) = self.logbook_path() else {
+            return 0;
+        };
+        let Ok(entries) = self.logbook.entries(&path) else {
+            return 0;
+        };
+        let dates = presence::logbook_dates(&entries);
+        presence::streak_days(&dates, presence::chrono_stub::Date::today())
+    }
+
     /// The verified account session.
     fn verified_account_session(&self) -> Option<AuthenticatedSession> {
         self.session.read().ok().and_then(|session| session.clone())

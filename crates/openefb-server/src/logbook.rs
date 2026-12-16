@@ -821,7 +821,22 @@ pub(crate) async fn update(
         return unavailable();
     };
     match state.logbook.update(&path, id, &body) {
-        Ok(true) => json_response(json!({ "success": true })),
+        Ok(true) => {
+            // The original refreshes the flight that the presence of the
+            // pilot keeps, when the pilot corrects the entry of the flight.
+            if let Ok(entries) = state.logbook.entries(&path) {
+                if let Some(entry) = entries
+                    .iter()
+                    .find(|entry| entry.id.eq_ignore_ascii_case(id))
+                {
+                    state.flight_tracker.refresh_retained_presence(entry);
+                }
+            }
+            // The original writes the file of the presence when the pilot
+            // corrects the entry of the flight.
+            state.apply_presence_change();
+            json_response(json!({ "success": true }))
+        }
         Ok(false) => error_response(StatusCode::NOT_FOUND, "Logbook entry not found."),
         Err(error) => {
             tracing::warn!(%error, "the logbook entry could not be changed");

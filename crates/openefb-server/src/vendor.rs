@@ -39,6 +39,12 @@ pub(crate) const WEATHER_TILES: &str = "https://api2.efbx.io/weather/";
 /// The address of the service of the social network of efbX.
 pub(crate) const SOCIAL: &str = "https://api2.efbx.io/";
 
+/// The address of the service that receives the presence of the pilot.
+///
+/// The original opens a secure WebSocket to this address and publishes the
+/// state of the pilot every minute.
+pub(crate) const PRESENCE: &str = "wss://efbx-presence.katiepilot.workers.dev/ws";
+
 /// The address of the service that connects the device of Navigraph.
 pub(crate) const NAVIGRAPH: &str = "https://efbx.io/php/";
 
@@ -99,6 +105,9 @@ pub(crate) const WEATHER_TILES_VARIABLE: &str = "OPENEFB_ORIGIN_WEATHER_TILES";
 
 /// The name of the environment variable of the social network of efbX.
 pub(crate) const SOCIAL_VARIABLE: &str = "OPENEFB_ORIGIN_SOCIAL";
+
+/// The name of the environment variable of the service of the presence.
+pub(crate) const PRESENCE_VARIABLE: &str = "OPENEFB_ORIGIN_PRESENCE";
 
 /// The name of the environment variable of the service of Navigraph.
 pub(crate) const NAVIGRAPH_VARIABLE: &str = "OPENEFB_ORIGIN_NAVIGRAPH";

@@ -298,3 +298,20 @@ are defined in the [backend specification](backend-spec.md).
   - [x] `POST /efbx/flights/current/restart-from-simbrief` ends the flight that
         the connector follows and starts a new one that carries the plan of
         SimBrief that the connector holds.
+- [x] The presence of the pilot in the social network of efbX.
+  - [x] The connector keeps the flight that ended in
+        `Flights/last_presence_flight_state.json`, so that the presence still
+        names the flight while the pilot does not fly. It forgets the flight
+        when a new flight starts and when the pilot restarts the flight from a
+        plan of SimBrief.
+  - [x] The connector refreshes the flight that the presence keeps when the
+        pilot corrects the entry of the flight in the logbook.
+  - [x] The connector publishes the state of the pilot in a WebSocket, every
+        minute, and it asks for an immediate update when the flight starts,
+        when the plan changes and when the identity of the pilot changes. The
+        address of the service is configurable, so the client waits for the
+        replacement of the origin.
+  - [x] `GET /efbx/social/presence` and `GET /efbx/social/presence-track`
+        relay the presence of the social network of efbX. The address of the
+        service is configurable, so the routes wait for the replacement of the
+        origin.

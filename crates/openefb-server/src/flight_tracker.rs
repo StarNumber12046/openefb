@@ -11,7 +11,7 @@
 //! of `efbPro_Connector` under
 //! `tools/work/decompiled/efbX/efbPro_Connector/`.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Body;
@@ -23,7 +23,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::AppState;
-use crate::logbook::LandingEvent;
+use crate::airports::{self, AirportLookupItem};
+use crate::logbook::{LandingEvent, LogbookEntry};
+use crate::presence::PresenceSignal;
 use crate::sim_state::SimState;
 
 /// The largest number of points that the live track answers.
@@ -380,6 +382,38 @@ struct TrackerState {
     flight_written: bool,
     /// The moment of the last write of the recovery file.
     last_persist: Option<SystemTime>,
+    /// The flight that the presence of the pilot keeps.
+    ///
+    /// The original keeps the flight that ended, so that the presence of the
+    /// pilot still names it while the pilot does not fly.
+    retained_presence: Option<TrackedFlight>,
+    /// The change of the flight that the presence keeps.
+    ///
+    /// The server writes the change into the file of the presence.
+    presence_change: Option<PresenceChange>,
+    /// The signal that asks the client of the presence to publish the state.
+    ///
+    /// The original releases a semaphore of the presence when the flight
+    /// starts, when the plan changes and when the identity of the pilot
+    /// changes.
+    presence_signal: Option<PresenceSignal>,
+    /// Whether the tracker still needs to name the airports of the flight.
+    ///
+    /// The original names the airports of the flight when the push-back or
+    /// the arrival was recorded.
+    icaos_pending: bool,
+}
+
+/// The change of the flight that the presence of the pilot keeps.
+///
+/// The original writes the file of the presence when the flight ends and it
+/// removes the file when a new flight starts.
+#[derive(Clone, Debug)]
+pub(crate) enum PresenceChange {
+    /// The presence keeps this flight.
+    Retained(Box<TrackedFlight>),
+    /// The presence keeps no flight.
+    Cleared,
 }
 
 /// The plan of SimBrief that starts a new tracked flight.
@@ -427,20 +461,26 @@ pub(crate) struct SimBriefRestartResult {
 /// the state of the server and shares it with the thread of the simulator.
 pub(crate) struct FlightTracker {
     state: Mutex<TrackerState>,
+    /// The airports of the account.
+    ///
+    /// The original looks for the airport that is closest to the position of
+    /// the push-back and of the arrival, so the port needs the same lookup
+    /// table.
+    airports: Arc<airports::AirportStore>,
 }
 
-impl Default for FlightTracker {
-    fn default() -> Self {
+impl FlightTracker {
+    /// Builds the tracker of the flight of the pilot.
+    pub(crate) fn new(airports: Arc<airports::AirportStore>) -> Self {
         Self {
             state: Mutex::new(TrackerState {
                 initialized_at: Some(SystemTime::now()),
                 ..TrackerState::default()
             }),
+            airports,
         }
     }
-}
 
-impl FlightTracker {
     /// Observes a snapshot of the simulator.
     ///
     /// The original hands every snapshot of the SimConnect session to
@@ -449,6 +489,26 @@ impl FlightTracker {
         let snapshot = Snapshot::from_state(state);
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         guard.process(&snapshot);
+        let pending = guard.icaos_pending;
+        drop(guard);
+        if pending {
+            // The original looks for the airports of the flight when the
+            // push-back or the arrival was recorded.
+            self.update_cached_icaos();
+        }
+    }
+
+    /// Names the airports of the flight of the pilot.
+    ///
+    /// The original looks for the airport that is closest to the position of
+    /// the push-back and of the arrival, so that the flight names its
+    /// airports even when the pilot did not fetch a plan of SimBrief.
+    fn update_cached_icaos(&self) {
+        let Some(airports) = self.airports.snapshot() else {
+            return;
+        };
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.update_cached_icaos(&airports);
     }
 
     /// Records that the session of the simulator was lost.
@@ -501,6 +561,11 @@ impl FlightTracker {
         {
             return None;
         }
+        // The original names the airports of the flight every time that it
+        // writes the recovery file.
+        if let Some(airports) = self.airports.snapshot() {
+            guard.update_cached_icaos(&airports);
+        }
         let current = guard.current.clone()?;
         guard.last_persist = Some(utc);
         Some(current)
@@ -545,6 +610,83 @@ impl FlightTracker {
         });
         guard.current = Some(flight);
         guard.flight_written = false;
+    }
+
+    /// Keeps the flight that ended for the presence of the pilot.
+    ///
+    /// The original keeps the flight that ended in
+    /// `Flights/last_presence_flight_state.json`, so that the presence of the
+    /// pilot still names the flight while the pilot does not fly.
+    pub(crate) fn retain_for_presence(&self, flight: &TrackedFlight) {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.retain_for_presence(flight);
+    }
+
+    /// Forgets the flight that the presence of the pilot kept.
+    ///
+    /// The original removes the file of the presence when the plan of
+    /// SimBrief changes, when a new flight starts and when the pilot
+    /// restarts the flight from a plan.
+    pub(crate) fn clear_retained_presence(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.clear_retained_presence();
+    }
+
+    /// Selects the signal that asks the client of the presence to publish the
+    /// state of the pilot.
+    ///
+    /// The original asks for an immediate update when the flight starts, when
+    /// the plan changes and when the identity of the pilot changes.
+    pub(crate) fn set_presence_signal(&self, signal: PresenceSignal) {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.presence_signal = Some(signal);
+    }
+
+    /// The change of the flight that the presence of the pilot keeps.
+    ///
+    /// The server writes the change into the file of the presence.
+    pub(crate) fn take_presence_change(&self) -> Option<PresenceChange> {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.presence_change.take()
+    }
+
+    /// Reads the flight that the presence of the pilot kept.
+    ///
+    /// The original reads the file of the presence when it starts.
+    pub(crate) fn restore_retained_presence(&self, flight: TrackedFlight) {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.retained_presence = Some(flight);
+    }
+
+    /// Refreshes the flight that the presence of the pilot keeps from the
+    /// entry of the logbook that the pilot corrected.
+    ///
+    /// The original refreshes the flight that the presence keeps when the
+    /// notes of the entry name the flight of the tracker, so that the
+    /// presence of the pilot carries the corrections of the pilot.
+    pub(crate) fn refresh_retained_presence(&self, entry: &LogbookEntry) -> bool {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.refresh_retained_presence(entry)
+    }
+
+    /// The flight that the presence of the pilot publishes.
+    ///
+    /// The original publishes the flight that it follows when the flight has
+    /// really started and the flight that it kept when the pilot does not fly.
+    pub(crate) fn flight_state_for_presence(&self) -> Value {
+        let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(current) = guard.current.as_ref() {
+            if guard.has_real_flight_started() {
+                return serde_json::to_value(current).unwrap_or_else(|_| json!({}));
+            }
+        }
+        if let Some(retained) = guard.retained_presence.as_ref() {
+            return serde_json::to_value(retained).unwrap_or_else(|_| json!({}));
+        }
+        match guard.current.as_ref() {
+            Some(current) => serde_json::to_value(current).unwrap_or_else(|_| json!({})),
+            None => json!({}),
+        }
     }
 
     /// The flight that the connector follows.
@@ -686,6 +828,62 @@ impl FlightTracker {
 }
 
 impl TrackerState {
+    /// Keeps the flight that ended for the presence of the pilot.
+    ///
+    /// The original keeps the flight that ended, so that the presence of the
+    /// pilot still names it while the pilot does not fly.
+    fn retain_for_presence(&mut self, flight: &TrackedFlight) {
+        self.retained_presence = Some(flight.clone());
+        self.presence_change = Some(PresenceChange::Retained(Box::new(flight.clone())));
+    }
+
+    /// Forgets the flight that the presence of the pilot kept.
+    ///
+    /// The original removes the file of the presence when a new flight starts
+    /// and when the pilot restarts the flight from a plan of SimBrief.
+    fn clear_retained_presence(&mut self) {
+        if self.retained_presence.is_none() && self.presence_change.is_none() {
+            return;
+        }
+        self.retained_presence = None;
+        self.presence_change = Some(PresenceChange::Cleared);
+    }
+
+    /// Asks the client of the presence to publish the state of the pilot.
+    ///
+    /// The original releases the semaphore of the presence, so that the
+    /// service of the presence learns the change without waiting for the next
+    /// minute.
+    fn notify_presence(&self) {
+        if let Some(signal) = self.presence_signal.as_ref() {
+            signal.request();
+        }
+    }
+
+    /// Refreshes the flight that the presence keeps from the entry of the
+    /// logbook that the pilot corrected.
+    ///
+    /// The original compares the notes of the entry with the identifier of
+    /// the flight that the presence keeps and it copies the corrections of
+    /// the pilot into that flight.
+    fn refresh_retained_presence(&mut self, entry: &LogbookEntry) -> bool {
+        let Some(retained) = self.retained_presence.clone() else {
+            return false;
+        };
+        let notes = entry.notes.trim();
+        if !notes.eq_ignore_ascii_case(&format!("trackedFlightId:{}", retained.id)) {
+            return false;
+        }
+        let mut updated = retained.clone();
+        updated.user_flight_no = non_empty(&entry.flight_no);
+        updated.user_tail_number = non_empty(&entry.registration);
+        updated.out_icao = Some(entry.departure.trim().to_owned());
+        updated.in_icao = Some(entry.arrival.trim().to_owned());
+        self.retain_for_presence(&updated);
+        self.notify_presence();
+        true
+    }
+
     /// Follows the snapshot of the simulator.
     fn process(&mut self, snapshot: &Snapshot) {
         self.connected = true;
@@ -817,6 +1015,10 @@ impl TrackerState {
             flight.out_icao = None;
             flight.status = "airborne".to_owned();
             self.off_candidate_since = None;
+            // The original forgets the flight that the presence kept when the
+            // pilot starts a flight that is already in the air.
+            self.clear_retained_presence();
+            self.notify_presence();
         }
         self.last_sample_written = None;
         // The original writes every flight of the pilot into the logbook of
@@ -886,6 +1088,11 @@ impl TrackerState {
             // The original drops the flight of the preflight.
             self.current = None;
         }
+
+        // The original forgets the flight that the presence kept when the
+        // pilot restarts the flight from a plan of SimBrief.
+        self.clear_retained_presence();
+        self.notify_presence();
 
         // The original starts the new flight from the last snapshot of the
         // simulator and moves the moment of the snapshot to the moment of the
@@ -964,6 +1171,12 @@ impl TrackerState {
                     current.out_utc = Some(format_utc(snapshot.utc));
                     current.out_lat_lon = Some(vec![snapshot.latitude, snapshot.longitude]);
                     current.out_icao = None;
+                    // The original names the airport of the push-back again.
+                    self.icaos_pending = true;
+                    // The original forgets the flight that the presence kept
+                    // when the pilot starts the push-back of a flight.
+                    self.clear_retained_presence();
+                    self.notify_presence();
                 }
             } else {
                 self.below_out_speed_since = None;
@@ -1042,6 +1255,8 @@ impl TrackerState {
                     current.in_utc = Some(format_utc(snapshot.utc));
                     current.in_lat_lon = Some(vec![snapshot.latitude, snapshot.longitude]);
                     current.in_icao = None;
+                    // The original names the airport of the arrival again.
+                    self.icaos_pending = true;
                     current.status = "parked".to_owned();
                 }
             } else {
@@ -1056,11 +1271,35 @@ impl TrackerState {
             current.in_utc = None;
             current.in_lat_lon = None;
             current.in_icao = None;
+            // The original names the airport of the arrival again.
+            self.icaos_pending = true;
             current.status = "landed".to_owned();
             self.below_in_speed_since = None;
             self.stationary_since = None;
         }
         self.current = Some(current);
+    }
+
+    /// Names the airports of the flight of the pilot.
+    ///
+    /// The original looks for the airport that is closest to the position of
+    /// the push-back and of the arrival, so that the flight names its
+    /// airports even when the pilot did not fetch a plan of SimBrief.
+    fn update_cached_icaos(&mut self, airports: &[AirportLookupItem]) {
+        let Some(current) = self.current.as_mut() else {
+            return;
+        };
+        current.out_icao = resolve_icao(
+            airports,
+            current.out_lat_lon.as_deref(),
+            current.out_icao.as_deref(),
+        );
+        current.in_icao = resolve_icao(
+            airports,
+            current.in_lat_lon.as_deref(),
+            current.in_icao.as_deref(),
+        );
+        self.icaos_pending = false;
     }
 
     /// Ends the flight of the pilot.
@@ -1566,6 +1805,41 @@ fn track_revision(
         status.to_owned(),
     ]
     .join("|")
+}
+
+/// The value of a text of the logbook, when it carries one.
+fn non_empty(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
+/// Names the airport that is closest to a position.
+///
+/// The original looks for the airport that is closest to the position of the
+/// push-back and of the arrival, within five nautical miles, and it keeps the
+/// airport that it knows when the lookup finds none.
+fn resolve_icao(
+    airports: &[AirportLookupItem],
+    lat_lon: Option<&[f64]>,
+    current: Option<&str>,
+) -> Option<String> {
+    let Some(position) = lat_lon else {
+        return current.map(str::to_owned);
+    };
+    if position.len() < 2 {
+        return current.map(str::to_owned);
+    }
+    let ident =
+        crate::airports::find_nearest_airport_ident(airports, position[0], position[1], 5.0);
+    if ident.is_empty() {
+        current.map(str::to_owned)
+    } else {
+        Some(ident)
+    }
 }
 
 /// The name of a part of the identifier of a flight.

@@ -38,6 +38,7 @@ the original sends them.
 | `OPENEFB_ORIGIN_WEATHER` | `https://weather.efbx.io/v1/` | the weather of the airports |
 | `OPENEFB_ORIGIN_WEATHER_TILES` | `https://api2.efbx.io/weather/` | the tiles of the rain |
 | `OPENEFB_ORIGIN_SOCIAL` | `https://api2.efbx.io/` | the social network of efbX |
+| `OPENEFB_ORIGIN_PRESENCE` | `wss://efbx-presence.katiepilot.workers.dev/ws` | the service that receives the presence of the pilot |
 | `OPENEFB_ORIGIN_NAVIGRAPH` | `https://efbx.io/php/` | the connection of Navigraph |
 | `OPENEFB_ORIGIN_HISTORY` | `https://vatsim-history.efbx.io/history/v1/` | the history of VATSIM |
 | `OPENEFB_ORIGIN_VALIDATE` | `https://api2.efbx.io/auth/validate.php` | the validation of the session |
@@ -51,7 +52,9 @@ the original sends them.
 The address of the repository, of the records and of the order is a folder, so
 that the port may append the name of a file to it. The address of the
 validation, of the renewal, of the stream, of the catalogue, of the store and
-of the billing is the whole address of the service.
+of the billing is the whole address of the service. The address of the presence
+is the whole address of the WebSocket of the service, and it accepts `wss://`
+and `ws://` for a loopback address.
 
 ## The addresses of the original
 
@@ -72,6 +75,8 @@ The sources are the decompiled `WebServer.cs`, `Program.cs`,
 | the weather of the airports | `https://weather.efbx.io/v1/aviation?ids=<the airports>` |
 | the tiles of the rain | `https://api2.efbx.io/weather/tile.php?z=<the zoom>&x=<the column>&y=<the row>` |
 | the share of a screenshot | `https://api2.efbx.io/social/prepareScreenshotShare.php` and `https://api2.efbx.io/social/completeScreenshotShare.php` |
+| the presence of the social network | `https://api2.efbx.io/social/presence.php` and `https://api2.efbx.io/social/presenceTrack.php?userId=<the pilot>` |
+| the presence of the pilot | `wss://efbx-presence.katiepilot.workers.dev/ws` |
 | the validation of the session | `https://api2.efbx.io/auth/validate.php` |
 | the renewal of the session | `https://api2.efbx.io/auth/refreshTokens.php` |
 | the version of the connector | `https://api2.efbx.io/version/checkVersion.php` |

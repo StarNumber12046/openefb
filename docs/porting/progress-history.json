@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-16T03:17:00+01:00",
+  "generated_at": "2026-12-16T05:07:22+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -2360,10 +2360,10 @@
       "delta_total": 1
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-16T03:17:00+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "478bd59ceffb54ee97bcc12df6d71c2495cda6de",
+      "short": "478bd59",
+      "date": "2026-12-16T03:17:47+01:00",
+      "subject": "Keep the flight of the pilot in a recovery file",
       "done": 144,
       "total": 144,
       "percent": 100.0,
@@ -2396,6 +2396,44 @@
       "changed": true,
       "delta_done": 1,
       "delta_total": 1
+    },
+    {
+      "commit": "working-tree",
+      "short": "working tree",
+      "date": "2026-12-16T05:07:22+01:00",
+      "subject": "Uncommitted roadmap changes",
+      "done": 149,
+      "total": 149,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 15,
+          "total": 15
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 79,
+          "total": 79
+        }
+      },
+      "changed": true,
+      "delta_done": 5,
+      "delta_total": 5
     }
   ]
 }

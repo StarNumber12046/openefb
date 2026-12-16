@@ -14905,6 +14905,168 @@ fn reports_the_share_of_a_screenshot_that_the_service_refuses() {
 }
 
 #[test]
+fn relays_the_presence_of_the_social_network() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "GET",
+        "/social/presence.php",
+        200,
+        r#"{"success":true,"pilots":[{"userId":42,"callsign":"EFB123"}]}"#,
+    )]);
+    server.set_social_origin(Some(format!("http://{}/", service.address)));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/social/presence",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["pilots"][0]["callsign"], serde_json::json!("EFB123"));
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /social/presence.php"));
+    let recorded = requests[0].to_ascii_lowercase();
+    assert!(
+        recorded.contains("authorization: bearer stored-access-token"),
+        "the original sends the access code of the account: {}",
+        requests[0]
+    );
+    assert!(
+        recorded.contains("accept: application/json"),
+        "the original asks for JSON: {}",
+        requests[0]
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn relays_the_route_of_a_pilot_of_the_social_network() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "GET",
+        "/social/presenceTrack.php",
+        200,
+        r#"{"success":true,"userId":42}"#,
+    )]);
+    server.set_social_origin(Some(format!("http://{}/", service.address)));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/social/presence-track?userId=42",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["userId"], serde_json::json!(42));
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /social/presenceTrack.php?userId=42"));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_route_of_a_pilot_that_has_no_identifier() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    for query in ["", "?userId=0", "?userId=-3", "?userId=abc", "?userId="] {
+        let response = http_request(
+            server.local_addr,
+            "GET",
+            &format!("/efbx/social/presence-track{query}"),
+            &[("X-EFBX-Access", &token)],
+        );
+        assert_eq!(response.status, 400, "the query {query} is refused");
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid answer JSON");
+        assert_eq!(body["success"], serde_json::json!(false));
+        assert_eq!(body["error"], serde_json::json!("invalid_user"));
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_presence_of_the_social_network_without_an_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/social/presence",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 401);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("not_signed_in"));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_social_service_that_does_not_answer() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    // The port of the service is closed, so the answer of the connector says
+    // that the service of efbX did not answer.
+    let address = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the port");
+        listener.local_addr().expect("the address of the port")
+    };
+    server.set_social_origin(Some(format!("http://{address}/")));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/social/presence",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 502);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("social_api_unavailable"));
+
+    server.shutdown();
+}
+
+#[test]
 fn publishes_the_local_addresses_of_the_machine() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
@@ -16023,6 +16185,236 @@ fn writes_the_flight_that_the_pilot_restarts_into_the_logbook() {
 /// The path of the recovery file of the flight of the pilot.
 fn recovery_file(app_data: &Path) -> PathBuf {
     app_data.join("Flights").join("current_flight_state.json")
+}
+
+/// The path of the file of the flight that the presence of the pilot keeps.
+fn presence_file(app_data: &Path) -> PathBuf {
+    app_data
+        .join("Flights")
+        .join("last_presence_flight_state.json")
+}
+
+#[test]
+fn keeps_the_flight_that_ended_for_the_presence_of_the_pilot() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_airport_lookup(tracked_flight_airports());
+
+    let start = SystemTime::now() - Duration::from_secs(7_200);
+    fly_the_flight_of_the_pilot(&server, start);
+
+    // The original keeps the flight that ended in its own file, so that the
+    // presence of the pilot still names the flight while the pilot does not
+    // fly.
+    let path = presence_file(&app_data);
+    assert!(path.exists(), "the presence file of the flight exists");
+    let document: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("read the presence file"))
+            .expect("valid presence file JSON");
+    assert_eq!(
+        document["OutIcao"],
+        serde_json::json!("EDMM"),
+        "the presence file names the airport of the departure"
+    );
+    assert_eq!(
+        document["InIcao"],
+        serde_json::json!("EDDF"),
+        "the presence file names the airport of the arrival"
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_presence_of_the_pilot_in_the_service() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    // The service of the presence accepts one connection and reads the first
+    // frame of the pilot.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the service of the presence");
+    let address = listener.local_addr().expect("the address of the service");
+    let recorded = Arc::new(std::sync::Mutex::new(None::<String>));
+    let captured = Arc::clone(&recorded);
+    let service = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the runtime of the service");
+        runtime.block_on(async move {
+            let (stream, _) = listener.accept().expect("accept the connection");
+            stream
+                .set_nonblocking(true)
+                .expect("the stream of the service is not blocking");
+            let stream =
+                tokio::net::TcpStream::from_std(stream).expect("the stream of the service");
+            let mut websocket = tokio_tungstenite::accept_async(stream)
+                .await
+                .expect("the handshake of the presence");
+            if let Some(Ok(Message::Text(text))) = websocket.next().await {
+                if let Ok(mut captured) = captured.lock() {
+                    *captured = Some(text.to_string());
+                }
+            }
+            // The original keeps the connection open until it closes it.
+            let _ = websocket.close(None).await;
+        });
+    });
+
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    server.set_presence_url(Some(format!("ws://{address}/ws")));
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    // The original publishes the state of the pilot as soon as the connection
+    // is open.
+    let mut payload = None;
+    for _ in 0..120 {
+        if let Ok(recorded) = recorded.lock() {
+            if let Some(text) = recorded.clone() {
+                payload = Some(text);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    service.join().expect("the service of the presence stops");
+
+    let payload = payload.expect("the service of the presence received the state");
+    let document: serde_json::Value = serde_json::from_str(&payload).expect("valid presence JSON");
+    assert_eq!(document["type"], serde_json::json!("presence_update"));
+    assert!(document["sentAtUtc"].is_string());
+    assert!(document["simRunning"].is_boolean());
+    assert_eq!(
+        document["profile"]["isPremium"],
+        serde_json::json!(true),
+        "the presence names the account of the pilot"
+    );
+    assert!(document["flightState"].is_object());
+    assert!(document["position"].is_object());
+    assert!(document["flight"].is_object());
+
+    server.shutdown();
+}
+
+#[test]
+fn refreshes_the_flight_of_the_presence_when_the_pilot_corrects_the_logbook() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_airport_lookup(tracked_flight_airports());
+    let token = shell_token(&server);
+
+    let start = SystemTime::now() - Duration::from_secs(7_200);
+    fly_the_flight_of_the_pilot(&server, start);
+
+    // The original writes the flight of the pilot into the logbook of the
+    // account when the flight ends.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid logbook JSON");
+    let entries = body.as_array().expect("the entries of the logbook");
+    let entry = entries.first().expect("the entry of the flight");
+    let entry_id = entry["id"].as_str().expect("the identifier of the entry");
+
+    // The original copies the corrections of the pilot into the flight that
+    // the presence keeps.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/updatelogbook",
+        &[("X-EFBX-Access", &token)],
+        format!(
+            r#"{{"id":"{entry_id}","location":"logbook","flightNo":"EFB42","registration":"D-AEFB","departure":"EDDM","arrival":"EDDK"}}"#
+        )
+        .as_bytes(),
+    );
+    assert_eq!(response.status, 200);
+
+    let path = presence_file(&app_data);
+    let document: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("read the presence file"))
+            .expect("valid presence file JSON");
+    assert_eq!(
+        document["OutIcao"],
+        serde_json::json!("EDDM"),
+        "the presence file carries the airport of the departure"
+    );
+    assert_eq!(
+        document["InIcao"],
+        serde_json::json!("EDDK"),
+        "the presence file carries the airport of the arrival"
+    );
+    assert_eq!(
+        document["UserFlightNo"],
+        serde_json::json!("EFB42"),
+        "the presence file carries the flight number of the pilot"
+    );
+    assert_eq!(
+        document["UserTailNumber"],
+        serde_json::json!("D-AEFB"),
+        "the presence file carries the registration of the aircraft"
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn forgets_the_flight_of_the_presence_when_a_new_flight_starts() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_airport_lookup(tracked_flight_airports());
+
+    let start = SystemTime::now() - Duration::from_secs(7_200);
+    fly_the_flight_of_the_pilot(&server, start);
+    let path = presence_file(&app_data);
+    assert!(path.exists(), "the presence file of the flight exists");
+
+    // The original removes the file of the presence when the pilot starts
+    // the push-back of a new flight.
+    let again = start + Duration::from_secs(10_000);
+    publish_moment(&server, again, MUNICH, 0.0, 0.0, true, vec![true, true]);
+    publish_moment(
+        &server,
+        again + Duration::from_secs(1),
+        MUNICH,
+        0.0,
+        10.0,
+        true,
+        vec![true, true],
+    );
+    publish_moment(
+        &server,
+        again + Duration::from_secs(6),
+        MUNICH,
+        0.0,
+        10.0,
+        true,
+        vec![true, true],
+    );
+
+    assert!(!path.exists(), "the presence file of the flight is gone");
+    assert!(
+        !path.with_extension("json.bak").exists(),
+        "the backup of the presence file is gone"
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
 }
 
 /// The JSON of a flight of the pilot that ended while the connector was not
