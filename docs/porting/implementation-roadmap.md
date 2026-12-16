@@ -315,3 +315,54 @@ are defined in the [backend specification](backend-spec.md).
         relay the presence of the social network of efbX. The address of the
         service is configurable, so the routes wait for the replacement of the
         origin.
+- [x] The social network of efbX.
+  - [x] `GET /efbx/social/friends`, `GET /efbx/social/requests`,
+        `GET /efbx/social/blocked`, `GET /efbx/social/privacy`,
+        `GET /efbx/social/summary` and `GET /efbx/social/realtime-token` relay
+        the state of the social network of the account.
+  - [x] `GET /efbx/social/shared-screenshots`,
+        `GET /efbx/social/own-screenshot-shares` and
+        `GET /efbx/social/shared-screenshot-url` relay the shares of the
+        screenshots of the pilot.
+  - [x] `GET /efbx/social/presence-track` relays the route of a pilot, and
+        `GET /efbx/social/search` relays the search of a pilot, which accepts
+        a text of two to sixty-four characters.
+  - [x] `POST /efbx/social/request`, `POST /efbx/social/respond`,
+        `POST /efbx/social/remove`, `POST /efbx/social/block`,
+        `POST /efbx/social/unblock`, `POST /efbx/social/privacy` and
+        `POST /efbx/social/revoke-screenshot` change the social network of the
+        account, and the connector removes the fields that name the pilot that
+        acts from the body of the request.
+- [x] The billing of the account.
+  - [x] `GET /efbx/billing/revision` relays the revision of the billing of the
+        account, without a cache.
+  - [x] `POST /efbx/billing/payment-method-portal` asks for the portal of
+        Paddle, with the flow `manage`, `cancel` or `resume`.
+  - [x] `POST /efbx/billing/checkout` asks for the transaction of the payment
+        of the plan that the body names.
+  - [x] `POST /efbx/billing/upgrade-preview` asks for the preview of the
+        upgrade of the account to `premium_monthly` or `premium_annual`.
+  - [x] `POST /efbx/billing/refresh-apps` refreshes the catalogue of the
+        applications of the account, so that the applications that the pilot
+        bought appear at once.
+- [x] The link of Discord.
+  - [x] `GET /efbx/discord/status` and
+        `GET /efbx/discord/screenshot-destinations` read the state of the link
+        of Discord, and the route of the destinations accepts the number of a
+        server of Discord.
+  - [x] `POST /efbx/discord/connect`, `POST /efbx/discord/disconnect` and
+        `POST /efbx/discord/open` change the link of Discord. The frontend of
+        Discord marks these requests with the header `X-EFBX-Discord-UI`.
+  - [x] `POST /efbx/discord/post-screenshot`,
+        `POST /efbx/discord/post-to-server` and
+        `POST /efbx/discord/post-to-destinations` share a screenshot of the
+        pilot in Discord, with a ticket of the backend and with the service
+        that holds the screenshots.
+- [x] The link of Raven.
+  - [x] `POST /efbx/raven/settings` reads the state of the link of Raven and
+        changes it, and it accepts only the requests of the account that is
+        signed in, from the network of the machine of the pilot and from the
+        frontend of the connector itself.
+  - [x] `POST /efbx/raven/embed` gives the frontend of Raven the address, the
+        credential and the state of the link, and it reads the challenge of
+        forty-three characters of the pairing.

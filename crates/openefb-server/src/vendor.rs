@@ -39,6 +39,15 @@ pub(crate) const WEATHER_TILES: &str = "https://api2.efbx.io/weather/";
 /// The address of the service of the social network of efbX.
 pub(crate) const SOCIAL: &str = "https://api2.efbx.io/";
 
+/// The address of the service of the link of Discord.
+pub(crate) const DISCORD: &str = "https://api2.efbx.io/discord/";
+
+/// The address of the service that receives the screenshots of Discord.
+pub(crate) const DISCORD_SCREENSHOTS: &str = "https://discord-screenshots.efbx.io/";
+
+/// The address of the service that links the account of Raven.
+pub(crate) const RAVEN: &str = "https://api2.efbx.io/raven/";
+
 /// The address of the service that receives the presence of the pilot.
 ///
 /// The original opens a secure WebSocket to this address and publishes the
@@ -70,6 +79,9 @@ pub(crate) const APP_STORE: &str = "https://efbx.io/php/getAppStoreData.php";
 
 /// The address of the service that holds the summary of the billing account.
 pub(crate) const BILLING: &str = "https://api2.efbx.io/billing/summary-paddle.php";
+
+/// The address of the service that drives the payments of the account.
+pub(crate) const BILLING_API: &str = "https://api2.efbx.io/billing/";
 
 /// The address of the portal of the account, which may read the identity of
 /// the device.
@@ -109,6 +121,18 @@ pub(crate) const SOCIAL_VARIABLE: &str = "OPENEFB_ORIGIN_SOCIAL";
 /// The name of the environment variable of the service of the presence.
 pub(crate) const PRESENCE_VARIABLE: &str = "OPENEFB_ORIGIN_PRESENCE";
 
+/// The name of the environment variable of the service of the link of
+/// Discord.
+pub(crate) const DISCORD_VARIABLE: &str = "OPENEFB_ORIGIN_DISCORD";
+
+/// The name of the environment variable of the service that receives the
+/// screenshots of Discord.
+pub(crate) const DISCORD_SCREENSHOTS_VARIABLE: &str = "OPENEFB_ORIGIN_DISCORD_SCREENSHOTS";
+
+/// The name of the environment variable of the service that links the account
+/// of Raven.
+pub(crate) const RAVEN_VARIABLE: &str = "OPENEFB_ORIGIN_RAVEN";
+
 /// The name of the environment variable of the service of Navigraph.
 pub(crate) const NAVIGRAPH_VARIABLE: &str = "OPENEFB_ORIGIN_NAVIGRAPH";
 
@@ -135,6 +159,10 @@ pub(crate) const APP_STORE_VARIABLE: &str = "OPENEFB_ORIGIN_APP_STORE";
 /// The name of the environment variable of the summary of the billing
 /// account.
 pub(crate) const BILLING_VARIABLE: &str = "OPENEFB_ORIGIN_BILLING";
+
+/// The name of the environment variable of the service that drives the
+/// payments of the account.
+pub(crate) const BILLING_API_VARIABLE: &str = "OPENEFB_ORIGIN_BILLING_API";
 
 /// The name of the environment variable of the portal of the account.
 pub(crate) const ACCOUNT_PORTAL_VARIABLE: &str = "OPENEFB_ORIGIN_ACCOUNT_PORTAL";

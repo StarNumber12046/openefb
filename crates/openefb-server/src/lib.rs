@@ -29,6 +29,7 @@ mod app_repository;
 mod app_routes;
 mod app_store;
 mod backgrounds;
+mod billing;
 mod chart_geometry;
 mod chart_pdf;
 mod chart_theme;
@@ -37,6 +38,7 @@ mod cloud_api;
 mod connector_api;
 mod connector_http;
 mod device_identity;
+mod discord;
 mod disembarkation;
 mod door_api;
 mod door_core;
@@ -74,6 +76,7 @@ mod origin_proxy;
 mod payload_api;
 pub mod pmdg_cdu;
 mod presence;
+mod raven;
 mod runway_intersections;
 mod runways;
 mod runways_api;
@@ -233,6 +236,10 @@ pub struct ServerHandle {
     pending_flight: Arc<std::sync::Mutex<Option<flight_tracker::TrackedFlight>>>,
     /// The client that publishes the presence of the pilot.
     presence: Arc<presence::PresenceService>,
+    /// The service of the link of Discord.
+    discord: Arc<discord::DiscordService>,
+    /// The service of the link of Raven.
+    raven: Arc<raven::RavenService>,
 }
 
 impl ServerHandle {
@@ -940,6 +947,16 @@ impl ServerHandle {
         self.cloud.set_billing_summary_url(billing_summary_url);
     }
 
+    /// Selects the address of the service that drives the payments.
+    ///
+    /// The original asks the backend for the revision of the billing, for the
+    /// portal of the payment method, for the transaction of the payment and
+    /// for the preview of the upgrade of the account. The address defaults to
+    /// the server of efbX.
+    pub fn set_billing_api_origin(&self, url: Option<String>) {
+        self.cloud.set_billing_api_url(url);
+    }
+
     /// Selects the address of the service of the presence.
     ///
     /// The original publishes the presence of the pilot in a WebSocket to the
@@ -947,6 +964,26 @@ impl ServerHandle {
     /// efbX are to be replaced.
     pub fn set_presence_url(&self, url: Option<String>) {
         self.presence.set_url(url);
+    }
+
+    /// Selects the addresses of the services of Discord.
+    ///
+    /// The original relays the routes of the link of Discord to the backend of
+    /// efbX and it sends the screenshots of the pilot to the service that
+    /// holds them. The addresses are configurable, because the services of
+    /// efbX are to be replaced.
+    pub fn set_discord_origins(&self, origin: Option<String>, screenshots: Option<String>) {
+        self.discord.set_origin(origin);
+        self.discord.set_screenshots_origin(screenshots);
+    }
+
+    /// Selects the address of the service that links the account of Raven.
+    ///
+    /// The original asks the backend of efbX for the link of the account of
+    /// Raven. The address is configurable, because the services of efbX are
+    /// to be replaced.
+    pub fn set_raven_origin(&self, origin: Option<String>) {
+        self.raven.set_origin(origin);
     }
 
     /// Selects the endpoints of the services of the weather.
@@ -1421,6 +1458,12 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // service of efbX, so the port keeps a client of its own.
     let presence = Arc::new(presence::PresenceService::new());
     let presence_signal = presence.signal();
+    // The original relays the routes of the link of Discord to the backend of
+    // efbX, so the port keeps a client of its own.
+    let discord = Arc::new(discord::DiscordService::new());
+    // The original asks the backend of efbX for the link of the account of
+    // Raven, so the port keeps a client of its own.
+    let raven = Arc::new(raven::RavenService::new());
     // The original asks for an immediate update of the presence when the
     // flight starts, when the plan changes and when the identity of the
     // pilot changes.
@@ -1499,6 +1542,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         fir_lookup: Arc::new(fir_lookup::FirLookup::default()),
         session_id: generate_session_id(),
         presence_signal: presence_signal.clone(),
+        discord: Arc::clone(&discord),
+        raven: Arc::clone(&raven),
     };
     // The original publishes the state of the pilot every minute, so the port
     // builds the snapshot of the presence from the state of the connector.
@@ -1592,6 +1637,8 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         logbook: Arc::clone(&logbook),
         pending_flight: Arc::new(std::sync::Mutex::new(None)),
         presence: Arc::clone(&presence),
+        discord: Arc::clone(&discord),
+        raven: Arc::clone(&raven),
     })
 }
 
@@ -1783,8 +1830,47 @@ async fn dispatch(
         }
         "/efbx/mobile-app/qr" => mobile_app::qr(State(state), method, request).await,
         "/efbx/fir/lookup" => fir_lookup::lookup(State(state), method, request).await,
-        "/efbx/social/presence" | "/efbx/social/presence-track" => {
-            social_api::presence(State(state), method, request).await
+        "/efbx/discord/status" | "/efbx/discord/screenshot-destinations" => {
+            discord::link_get(State(state), method, request).await
+        }
+        "/efbx/discord/open" | "/efbx/discord/connect" | "/efbx/discord/disconnect" => {
+            discord::link_post(State(state), method, request).await
+        }
+        "/efbx/discord/post-screenshot"
+        | "/efbx/discord/post-to-server"
+        | "/efbx/discord/post-to-destinations" => {
+            discord::screenshot_post(State(state), method, request).await
+        }
+        "/efbx/raven/settings" | "/efbx/raven/embed" => {
+            let remote = connect_info.as_ref().map(|extension| extension.0.ip());
+            let local = connect_info.as_ref().map(|extension| extension.0.ip());
+            raven::action(State(state), method, request, remote, local).await
+        }
+        "/efbx/social/friends"
+        | "/efbx/social/requests"
+        | "/efbx/social/blocked"
+        | "/efbx/social/privacy"
+        | "/efbx/social/summary"
+        | "/efbx/social/realtime-token"
+        | "/efbx/social/presence"
+        | "/efbx/social/presence-track"
+        | "/efbx/social/search"
+        | "/efbx/social/shared-screenshots"
+        | "/efbx/social/own-screenshot-shares"
+        | "/efbx/social/shared-screenshot-url"
+        | "/efbx/social/request"
+        | "/efbx/social/respond"
+        | "/efbx/social/remove"
+        | "/efbx/social/block"
+        | "/efbx/social/unblock"
+        | "/efbx/social/revoke-screenshot" => {
+            // The route of the privacy of the pilot accepts a reading and a
+            // change, so the method decides the answer of the connector.
+            if method == Method::POST {
+                social_api::post(State(state), method, request).await
+            } else {
+                social_api::get(State(state), method, request).await
+            }
         }
         "/efbx/flights/current/restart-from-simbrief" => {
             simbrief_restart::restart_from_simbrief(State(state), method, request).await
@@ -1795,6 +1881,15 @@ async fn dispatch(
         "/efbx/settings/events" => settings_events::settings_events(State(state), method).await,
         "/efbx/apps/catalogue" => cloud_api::app_catalogue(State(state), method).await,
         "/efbx/billing/summary" => cloud_api::billing_summary(State(state), method).await,
+        "/efbx/billing/revision" => billing::revision(State(state), method).await,
+        "/efbx/billing/payment-method-portal" => {
+            billing::payment_method_portal(State(state), method, request).await
+        }
+        "/efbx/billing/checkout" => billing::checkout(State(state), method, request).await,
+        "/efbx/billing/upgrade-preview" => {
+            billing::upgrade_preview(State(state), method, request).await
+        }
+        "/efbx/billing/refresh-apps" => billing::refresh_apps(State(state), method).await,
         "/efbx/backgrounds/state" => background_state(State(state), method).await,
         "/efbx/vpilot/message" => vpilot::message(State(state), request, connect_info).await,
         "/efbx/vpilot/messages" => {
@@ -2194,6 +2289,10 @@ struct AppState {
     /// The original asks for an immediate update of the presence when the
     /// plan of SimBrief changes.
     presence_signal: presence::PresenceSignal,
+    /// The service of the link of Discord.
+    discord: Arc<discord::DiscordService>,
+    /// The service of the link of Raven.
+    raven: Arc<raven::RavenService>,
 }
 
 impl AppState {
@@ -2592,6 +2691,14 @@ impl AppState {
             .map(|session| session.access_token)
             .filter(|token| !token.trim().is_empty())
             .or_else(|| self.root_access_code())
+    }
+
+    /// The address of the service that drives the payments of the account.
+    ///
+    /// The original names the whole address of every route of the billing, so
+    /// that the port may replace the service that drives the payments.
+    fn billing_api_origin(&self) -> Option<String> {
+        self.cloud.billing_api_url()
     }
 
     /// The stream of the application repository of the account.

@@ -4164,6 +4164,562 @@ fn publishes_the_catalogue_of_the_application_store() {
 }
 
 #[test]
+fn relays_the_routes_of_the_billing_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let service = MockOrigin::start(vec![
+        MockAnswer::json(
+            "GET",
+            "/billing/revision-paddle.php",
+            200,
+            r#"{"success":true,"revision":7}"#,
+        ),
+        MockAnswer::json(
+            "POST",
+            "/billing/create-paddle-portal.php",
+            200,
+            r#"{"success":true,"url":"https://portal.invalid"}"#,
+        ),
+        MockAnswer::json(
+            "POST",
+            "/billing/create-paddle-transaction.php",
+            200,
+            r#"{"success":true,"id":"tx-1"}"#,
+        ),
+        MockAnswer::json(
+            "POST",
+            "/billing/preview-paddle-upgrade.php",
+            200,
+            r#"{"success":true,"amount":1000}"#,
+        ),
+    ]);
+    server.set_billing_api_origin(Some(format!("http://{}/billing/", service.address)));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/billing/revision",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid revision JSON");
+    assert_eq!(body["revision"], serde_json::json!(7));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/billing/payment-method-portal",
+        &[("X-EFBX-Access", &token)],
+        br#"{"flow":"cancel"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid portal JSON");
+    assert_eq!(body["url"], serde_json::json!("https://portal.invalid"));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/billing/checkout",
+        &[("X-EFBX-Access", &token)],
+        br#"{"plan":"premium_monthly"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid checkout JSON");
+    assert_eq!(body["id"], serde_json::json!("tx-1"));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/billing/upgrade-preview",
+        &[("X-EFBX-Access", &token)],
+        br#"{"plan":"premium_annual"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid preview JSON");
+    assert_eq!(body["amount"], serde_json::json!(1000));
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), 4);
+    for request in &requests {
+        let recorded = request.to_ascii_lowercase();
+        assert!(
+            recorded.contains("authorization: bearer stored-access-token"),
+            "the original sends the access code of the account: {request}"
+        );
+    }
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("GET /billing/revision-paddle.php")));
+    assert!(requests.iter().any(|request| request
+        .starts_with("POST /billing/create-paddle-portal.php")
+        && request.contains(r#""flow":"cancel""#)));
+    assert!(requests.iter().any(|request| request
+        .starts_with("POST /billing/create-paddle-transaction.php")
+        && request.contains(r#""plan":"premium_monthly""#)));
+    assert!(requests.iter().any(|request| request
+        .starts_with("POST /billing/preview-paddle-upgrade.php")
+        && request.contains(r#""plan":"premium_annual""#)));
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_routes_of_the_billing_account_without_an_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(app_data.join("Settings.json"), br#"{"root":{}}"#).expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/billing/revision",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 401);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("Not signed in"));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/billing/checkout",
+        &[("X-EFBX-Access", &token)],
+        br#"{"plan":"premium_monthly"}"#,
+    );
+    assert_eq!(response.status, 401);
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_payment_of_a_plan_that_the_body_does_not_name() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "POST",
+        "/billing/create-paddle-transaction.php",
+        200,
+        r#"{"success":true}"#,
+    )]);
+    server.set_billing_api_origin(Some(format!("http://{}/billing/", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/billing/checkout",
+        &[("X-EFBX-Access", &token)],
+        br#"{}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_plan"));
+
+    // The original only accepts the two plans of the premium account for the
+    // preview of the upgrade.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/billing/upgrade-preview",
+        &[("X-EFBX-Access", &token)],
+        br#"{"plan":"premium_weekly"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_plan"));
+
+    // The original refuses a flow that it does not know.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/billing/payment-method-portal",
+        &[("X-EFBX-Access", &token)],
+        br#"{"flow":"destroy"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_portal_flow"));
+
+    assert!(service.requests().is_empty());
+
+    server.shutdown();
+}
+
+#[test]
+fn relays_the_routes_of_the_link_of_discord() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let service = MockOrigin::start(vec![
+        MockAnswer::json("GET", "/discord/status.php", 200, r#"{"success":true}"#),
+        MockAnswer::json(
+            "GET",
+            "/discord/screenshotDestinations.php",
+            200,
+            r#"{"success":true}"#,
+        ),
+        MockAnswer::json("POST", "/discord/connect.php", 200, r#"{"success":true}"#),
+        MockAnswer::json(
+            "POST",
+            "/discord/disconnect.php",
+            200,
+            r#"{"success":true}"#,
+        ),
+        MockAnswer::json(
+            "POST",
+            "/discord/openDiscordLaunch.php",
+            200,
+            r#"{"success":true}"#,
+        ),
+    ]);
+    server.set_discord_origins(Some(format!("http://{}/discord/", service.address)), None);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/discord/status",
+        &[("X-EFBX-Access", &token), ("X-EFBX-Discord-UI", "1")],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/discord/screenshot-destinations?guild=123456789012345",
+        &[("X-EFBX-Access", &token), ("X-EFBX-Discord-UI", "1")],
+    );
+    assert_eq!(response.status, 200);
+
+    for route in [
+        "/efbx/discord/connect",
+        "/efbx/discord/disconnect",
+        "/efbx/discord/open",
+    ] {
+        let response = http_post(
+            server.local_addr,
+            route,
+            &[("X-EFBX-Access", &token), ("X-EFBX-Discord-UI", "1")],
+            b"{}",
+        );
+        assert_eq!(response.status, 200, "the route {route} is relayed");
+    }
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), 5);
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("GET /discord/status.php")));
+    assert!(requests.iter().any(|request| request
+        .starts_with("GET /discord/screenshotDestinations.php?guild=123456789012345")));
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("POST /discord/connect.php")));
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("POST /discord/disconnect.php")));
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("POST /discord/openDiscordLaunch.php")));
+    for request in &requests {
+        let recorded = request.to_ascii_lowercase();
+        assert!(
+            recorded.contains("authorization: bearer stored-access-token"),
+            "the original sends the access code of the account: {request}"
+        );
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_routes_of_the_link_of_discord_that_the_frontend_does_not_ask_for() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    // The original refuses a request that does not come from the frontend of
+    // Discord.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/discord/status",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 403);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("Invalid Discord request"));
+
+    // The original refuses a server of Discord that it does not know.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/discord/screenshot-destinations?guild=12",
+        &[("X-EFBX-Access", &token), ("X-EFBX-Discord-UI", "1")],
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("Invalid Discord server"));
+
+    // The original refuses a reading of a route that changes the link, and
+    // the policy of the connector refuses it before the route answers.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/discord/connect",
+        &[("X-EFBX-Access", &token), ("X-EFBX-Discord-UI", "1")],
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(
+        response.header("x-efbx-access-error"),
+        Some("page_not_allowed")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn shares_a_screenshot_in_discord() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+    let screenshots = app_data.join("Screenshots");
+    fs::create_dir_all(&screenshots).expect("create the folder of the screenshots");
+    fs::write(screenshots.join("shot.png"), b"\x89PNG\r\n\x1a\n").expect("write the screenshot");
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let service = MockOrigin::start(vec![
+        MockAnswer::json(
+            "POST",
+            "/discord/prepareScreenshotPost.php",
+            200,
+            r#"{"success":true,"ticket":"ticket-1","results":[]}"#,
+        ),
+        MockAnswer::bytes("POST", "/reserve", 204, "application/json", b""),
+        MockAnswer::json(
+            "POST",
+            "/upload",
+            200,
+            r#"{"results":[{"success":true,"channelId":"123456789012345"}]}"#,
+        ),
+    ]);
+    server.set_discord_origins(
+        Some(format!("http://{}/discord/", service.address)),
+        Some(format!("http://{}/", service.address)),
+    );
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/discord/post-screenshot",
+        &[("X-EFBX-Access", &token), ("X-EFBX-Discord-UI", "1")],
+        br#"{"id":"shot","caption":"hello"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("POST /discord/prepareScreenshotPost.php")));
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("POST /reserve")));
+    assert!(requests
+        .iter()
+        .any(|request| request.starts_with("POST /upload")));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_share_of_a_screenshot_that_does_not_exist() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/discord/post-screenshot",
+        &[("X-EFBX-Access", &token), ("X-EFBX-Discord-UI", "1")],
+        br#"{"id":"missing","caption":"hello"}"#,
+    );
+    assert_eq!(response.status, 404);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("Screenshot not found"));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn asks_the_backend_for_the_link_of_raven() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "POST",
+        "/raven/link.php",
+        200,
+        r#"{"configured":true,"linked":true,"needsReconnect":false}"#,
+    )]);
+    server.set_raven_origin(Some(format!("http://{}/raven/", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/raven/settings",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", &format!("http://{}", server.local_addr)),
+            ("Sec-Fetch-Site", "same-origin"),
+        ],
+        br#"{"action":"status"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["configured"], serde_json::json!(true));
+    assert_eq!(body["linked"], serde_json::json!(true));
+    assert_eq!(body["desktop"], serde_json::json!(true));
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("POST /raven/link.php"));
+    assert!(
+        requests[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer stored-access-token"),
+        "the original sends the access code of the account: {}",
+        requests[0]
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_link_of_raven_when_the_request_comes_from_another_origin() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+    server.set_app_data_root(Some(app_data.clone()));
+
+    server.bind_account("12345").expect("bind the test account");
+    let index = http_get(server.local_addr, "/");
+    let token = bootstrap_token(&index);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/raven/settings",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", "http://other.invalid"),
+            ("Sec-Fetch-Site", "same-origin"),
+        ],
+        br#"{"action":"status"}"#,
+    );
+    assert_eq!(response.status, 403);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["error"], serde_json::json!("access_denied"));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
 fn refuses_the_catalogue_of_the_application_store_without_a_session() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
@@ -14983,6 +15539,259 @@ fn relays_the_route_of_a_pilot_of_the_social_network() {
     let requests = service.requests();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("GET /social/presenceTrack.php?userId=42"));
+
+    server.shutdown();
+}
+
+#[test]
+fn relays_the_routes_of_the_social_network() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    let service = MockOrigin::start(vec![
+        MockAnswer::json("GET", "/social/friends.php", 200, r#"{"success":true}"#),
+        MockAnswer::json("GET", "/social/requests.php", 200, r#"{"success":true}"#),
+        MockAnswer::json("GET", "/social/blocked.php", 200, r#"{"success":true}"#),
+        MockAnswer::json("GET", "/social/privacy.php", 200, r#"{"success":true}"#),
+        MockAnswer::json("GET", "/social/summary.php", 200, r#"{"success":true}"#),
+        MockAnswer::json(
+            "GET",
+            "/social/realtimeToken.php",
+            200,
+            r#"{"success":true,"token":"rt-1"}"#,
+        ),
+        MockAnswer::json("GET", "/social/search.php", 200, r#"{"success":true}"#),
+        MockAnswer::json(
+            "GET",
+            "/social/sharedScreenshots.php",
+            200,
+            r#"{"success":true}"#,
+        ),
+        MockAnswer::json(
+            "GET",
+            "/social/sharedScreenshotUrl.php",
+            200,
+            r#"{"success":true,"url":"https://example.invalid/x"}"#,
+        ),
+    ]);
+    server.set_social_origin(Some(format!("http://{}/", service.address)));
+
+    let routes = [
+        ("/efbx/social/friends", "/social/friends.php"),
+        ("/efbx/social/requests", "/social/requests.php"),
+        ("/efbx/social/blocked", "/social/blocked.php"),
+        ("/efbx/social/privacy", "/social/privacy.php"),
+        ("/efbx/social/summary", "/social/summary.php"),
+        ("/efbx/social/realtime-token", "/social/realtimeToken.php"),
+        ("/efbx/social/search?q=dlh", "/social/search.php?q=dlh"),
+        (
+            "/efbx/social/shared-screenshots",
+            "/social/sharedScreenshots.php",
+        ),
+        (
+            "/efbx/social/shared-screenshots?includeOwn=1",
+            "/social/sharedScreenshots.php?includeOwn=1",
+        ),
+        (
+            "/efbx/social/own-screenshot-shares",
+            "/social/sharedScreenshots.php?ownOnly=1",
+        ),
+        (
+            "/efbx/social/shared-screenshot-url?id=7",
+            "/social/sharedScreenshotUrl.php?id=7",
+        ),
+    ];
+    for (route, _) in routes {
+        let response = http_request(
+            server.local_addr,
+            "GET",
+            route,
+            &[("X-EFBX-Access", &token)],
+        );
+        assert_eq!(response.status, 200, "the route {route} is relayed");
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid answer JSON");
+        assert_eq!(
+            body["success"],
+            serde_json::json!(true),
+            "the route {route}"
+        );
+    }
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), routes.len());
+    for (route, expected) in routes {
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.starts_with(&format!("GET {expected}"))),
+            "the route {route} reaches {expected}: {requests:?}"
+        );
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_search_that_is_too_short() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "GET",
+        "/social/search.php",
+        200,
+        r#"{"success":true}"#,
+    )]);
+    server.set_social_origin(Some(format!("http://{}/", service.address)));
+
+    for query in [
+        "",
+        "?q=",
+        "?q=d",
+        "?q=abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz1",
+    ] {
+        let response = http_request(
+            server.local_addr,
+            "GET",
+            &format!("/efbx/social/search{query}"),
+            &[("X-EFBX-Access", &token)],
+        );
+        assert_eq!(response.status, 400, "the query {query} is refused");
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid answer JSON");
+        assert_eq!(body["success"], serde_json::json!(false));
+        assert_eq!(body["error"], serde_json::json!("invalid_search"));
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn relays_the_changes_of_the_social_network() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    let service = MockOrigin::start(vec![
+        MockAnswer::json(
+            "POST",
+            "/social/sendRequest.php",
+            200,
+            r#"{"success":true}"#,
+        ),
+        MockAnswer::json(
+            "POST",
+            "/social/respondRequest.php",
+            200,
+            r#"{"success":true}"#,
+        ),
+        MockAnswer::json(
+            "POST",
+            "/social/removeFriend.php",
+            200,
+            r#"{"success":true}"#,
+        ),
+        MockAnswer::json("POST", "/social/blockUser.php", 200, r#"{"success":true}"#),
+        MockAnswer::json(
+            "POST",
+            "/social/unblockUser.php",
+            200,
+            r#"{"success":true}"#,
+        ),
+        MockAnswer::json("POST", "/social/privacy.php", 200, r#"{"success":true}"#),
+        MockAnswer::json(
+            "POST",
+            "/social/revokeScreenshotShare.php",
+            200,
+            r#"{"success":true}"#,
+        ),
+    ]);
+    server.set_social_origin(Some(format!("http://{}/", service.address)));
+
+    let routes = [
+        ("/efbx/social/request", "/social/sendRequest.php"),
+        ("/efbx/social/respond", "/social/respondRequest.php"),
+        ("/efbx/social/remove", "/social/removeFriend.php"),
+        ("/efbx/social/block", "/social/blockUser.php"),
+        ("/efbx/social/unblock", "/social/unblockUser.php"),
+        ("/efbx/social/privacy", "/social/privacy.php"),
+        (
+            "/efbx/social/revoke-screenshot",
+            "/social/revokeScreenshotShare.php",
+        ),
+    ];
+    for (route, _) in routes {
+        let response = http_post(
+            server.local_addr,
+            route,
+            &[("X-EFBX-Access", &token)],
+            br#"{"userId":99,"actingUserId":100,"value":"x"}"#,
+        );
+        assert_eq!(response.status, 200, "the route {route} is relayed");
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid answer JSON");
+        assert_eq!(
+            body["success"],
+            serde_json::json!(true),
+            "the route {route}"
+        );
+    }
+
+    let requests = service.requests();
+    assert_eq!(requests.len(), routes.len());
+    for (route, expected) in routes {
+        let request = requests
+            .iter()
+            .find(|request| request.starts_with(&format!("POST {expected}")))
+            .unwrap_or_else(|| panic!("the route {route} reaches {expected}: {requests:?}"));
+        // The original removes the fields that name the pilot that acts, so
+        // that the backend of efbX trusts the access code of the account.
+        assert!(
+            !request.contains("\"userId\"") && !request.contains("\"actingUserId\""),
+            "the route {route} does not name the pilot that acts: {request}"
+        );
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_a_shared_screenshot_that_has_no_identifier() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    server
+        .apply_session(&premium_session(), &[])
+        .expect("apply the session of the account");
+
+    for query in ["", "?id=0", "?id=-2", "?id=abc"] {
+        let response = http_request(
+            server.local_addr,
+            "GET",
+            &format!("/efbx/social/shared-screenshot-url{query}"),
+            &[("X-EFBX-Access", &token)],
+        );
+        assert_eq!(response.status, 400, "the query {query} is refused");
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid answer JSON");
+        assert_eq!(body["success"], serde_json::json!(false));
+        assert_eq!(
+            body["error"],
+            serde_json::json!("invalid_shared_screenshot")
+        );
+    }
 
     server.shutdown();
 }

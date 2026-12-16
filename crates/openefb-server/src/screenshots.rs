@@ -942,7 +942,7 @@ async fn read_body(request: Request) -> Result<Vec<u8>, StatusCode> {
 }
 
 /// The folder that holds the screenshots of the account.
-fn screenshots_root(state: &AppState) -> Option<PathBuf> {
+pub(crate) fn screenshots_root(state: &AppState) -> Option<PathBuf> {
     state.app_data.screenshots_folder()
 }
 
@@ -999,7 +999,7 @@ fn enumerate_images(root: &Path) -> Vec<PathBuf> {
 ///
 /// The original looks for the picture of the type JPEG first and for the
 /// picture of the type PNG second.
-fn find_image(root: &Path, id: &str) -> Option<PathBuf> {
+pub(crate) fn find_image(root: &Path, id: &str) -> Option<PathBuf> {
     if !safe_screenshot_id(id) {
         return None;
     }

@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-16T05:07:22+01:00",
+  "generated_at": "2026-12-16T06:00:00+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -2398,10 +2398,10 @@
       "delta_total": 1
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-16T05:07:22+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "a6dad204099111815ff3854344eda317b422b607",
+      "short": "a6dad20",
+      "date": "2026-12-16T05:07:54+01:00",
+      "subject": "Publish the presence of the pilot in the social network of efbX",
       "done": 149,
       "total": 149,
       "percent": 100.0,
@@ -2434,6 +2434,44 @@
       "changed": true,
       "delta_done": 5,
       "delta_total": 5
+    },
+    {
+      "commit": "working-tree",
+      "short": "working tree",
+      "date": "2026-12-16T06:00:00+01:00",
+      "subject": "Uncommitted roadmap changes",
+      "done": 167,
+      "total": 167,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 15,
+          "total": 15
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 97,
+          "total": 97
+        }
+      },
+      "changed": true,
+      "delta_done": 18,
+      "delta_total": 18
     }
   ]
 }

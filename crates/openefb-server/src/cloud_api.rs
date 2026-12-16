@@ -32,6 +32,7 @@ pub(crate) struct CloudService {
     client: Client,
     app_store_url: RwLock<String>,
     billing_summary_url: RwLock<String>,
+    billing_api_url: RwLock<String>,
 }
 
 impl CloudService {
@@ -53,7 +54,19 @@ impl CloudService {
                 super::vendor::address(super::vendor::BILLING_VARIABLE, super::vendor::BILLING)
                     .unwrap_or_default(),
             ),
+            billing_api_url: RwLock::new(
+                super::vendor::folder(
+                    super::vendor::BILLING_API_VARIABLE,
+                    super::vendor::BILLING_API,
+                )
+                .unwrap_or_default(),
+            ),
         })
+    }
+
+    /// The client of the backend of efbX.
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
     }
 
     fn app_store_url(&self) -> String {
@@ -70,6 +83,23 @@ impl CloudService {
             .unwrap_or_else(|_| super::vendor::BILLING.to_owned())
     }
 
+    /// The address of the service that drives the payments of the account.
+    ///
+    /// The original names the whole address of every route of the billing, so
+    /// that the port may replace the service that drives the payments.
+    pub(crate) fn billing_api_url(&self) -> Option<String> {
+        let url = self
+            .billing_api_url
+            .read()
+            .map(|url| url.clone())
+            .unwrap_or_else(|_| super::vendor::BILLING_API.to_owned());
+        if url.trim().is_empty() {
+            None
+        } else {
+            Some(url)
+        }
+    }
+
     pub(crate) fn set_app_store_url(&self, url: Option<String>) {
         if let Ok(mut configured) = self.app_store_url.write() {
             *configured = url.unwrap_or_else(|| super::vendor::APP_STORE.to_owned());
@@ -79,6 +109,21 @@ impl CloudService {
     pub(crate) fn set_billing_summary_url(&self, url: Option<String>) {
         if let Ok(mut configured) = self.billing_summary_url.write() {
             *configured = url.unwrap_or_else(|| super::vendor::BILLING.to_owned());
+        }
+    }
+
+    /// Replaces the address of the service that drives the payments.
+    pub(crate) fn set_billing_api_url(&self, url: Option<String>) {
+        if let Ok(mut configured) = self.billing_api_url.write() {
+            *configured = url
+                .map(|value| {
+                    if value.ends_with('/') {
+                        value
+                    } else {
+                        format!("{value}/")
+                    }
+                })
+                .unwrap_or_default();
         }
     }
 }

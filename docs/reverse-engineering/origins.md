@@ -39,6 +39,9 @@ the original sends them.
 | `OPENEFB_ORIGIN_WEATHER_TILES` | `https://api2.efbx.io/weather/` | the tiles of the rain |
 | `OPENEFB_ORIGIN_SOCIAL` | `https://api2.efbx.io/` | the social network of efbX |
 | `OPENEFB_ORIGIN_PRESENCE` | `wss://efbx-presence.katiepilot.workers.dev/ws` | the service that receives the presence of the pilot |
+| `OPENEFB_ORIGIN_DISCORD` | `https://api2.efbx.io/discord/` | the link of the account with Discord |
+| `OPENEFB_ORIGIN_DISCORD_SCREENSHOTS` | `https://discord-screenshots.efbx.io/` | the service that receives the screenshots of Discord |
+| `OPENEFB_ORIGIN_RAVEN` | `https://api2.efbx.io/raven/` | the link of the account with Raven |
 | `OPENEFB_ORIGIN_NAVIGRAPH` | `https://efbx.io/php/` | the connection of Navigraph |
 | `OPENEFB_ORIGIN_HISTORY` | `https://vatsim-history.efbx.io/history/v1/` | the history of VATSIM |
 | `OPENEFB_ORIGIN_VALIDATE` | `https://api2.efbx.io/auth/validate.php` | the validation of the session |
@@ -47,6 +50,7 @@ the original sends them.
 | `OPENEFB_ORIGIN_APP_CATALOGUE` | `https://efbx.io/php/getUserApps.php` | the catalogue of the applications of the account |
 | `OPENEFB_ORIGIN_APP_STORE` | `https://efbx.io/php/getAppStoreData.php` | the catalogue of the application store |
 | `OPENEFB_ORIGIN_BILLING` | `https://api2.efbx.io/billing/summary-paddle.php` | the summary of the billing account |
+| `OPENEFB_ORIGIN_BILLING_API` | `https://api2.efbx.io/billing/` | the service that drives the payments of the account |
 | `OPENEFB_ORIGIN_ACCOUNT_PORTAL` | `https://account.efbx.io` | the portal of the account, which may read the identity of the device |
 
 The address of the repository, of the records and of the order is a folder, so
@@ -54,7 +58,10 @@ that the port may append the name of a file to it. The address of the
 validation, of the renewal, of the stream, of the catalogue, of the store and
 of the billing is the whole address of the service. The address of the presence
 is the whole address of the WebSocket of the service, and it accepts `wss://`
-and `ws://` for a loopback address.
+and `ws://` for a loopback address. The address of the social network, of the
+link of Discord, of the screenshots of Discord, of the link of Raven and of the
+service of the payments is a folder, so that the port may append the name of a
+route to it.
 
 ## The addresses of the original
 
@@ -109,4 +116,8 @@ The test suite uses these setters to point a route at a mock service:
 - `ServerHandle::set_navigraph_origin`,
 - `ServerHandle::set_vatsim_history_origin`,
 - `ServerHandle::set_app_store_url`,
-- `ServerHandle::set_billing_summary_url`.
+- `ServerHandle::set_billing_summary_url`,
+- `ServerHandle::set_billing_api_origin`,
+- `ServerHandle::set_presence_url`,
+- `ServerHandle::set_discord_origins`,
+- `ServerHandle::set_raven_origin`.
