@@ -15597,3 +15597,425 @@ fn refuses_the_restart_of_the_flight_without_a_plan_of_simbrief() {
 
     server.shutdown();
 }
+
+/// The airports of the flight of the pilot in the tests.
+fn tracked_flight_airports() -> Vec<openefb_server::AirportLookupItem> {
+    vec![
+        openefb_server::AirportLookupItem {
+            ident: "EDMM".to_owned(),
+            iata_code: Some("MUC".to_owned()),
+            name: Some("Munich Airport".to_owned()),
+            municipality: Some("Munich".to_owned()),
+            iso_country: Some("DE".to_owned()),
+            iso_region: Some("BY".to_owned()),
+            airport_type: Some("large_airport".to_owned()),
+            latitude_deg: 48.3538,
+            longitude_deg: 11.7861,
+        },
+        openefb_server::AirportLookupItem {
+            ident: "EDDF".to_owned(),
+            iata_code: Some("FRA".to_owned()),
+            name: Some("Frankfurt Airport".to_owned()),
+            municipality: Some("Frankfurt".to_owned()),
+            iso_country: Some("DE".to_owned()),
+            iso_region: Some("HE".to_owned()),
+            airport_type: Some("large_airport".to_owned()),
+            latitude_deg: 50.0379,
+            longitude_deg: 8.5622,
+        },
+    ]
+}
+
+/// The position of the airport of Munich.
+const MUNICH: (f64, f64) = (48.3538, 11.7861);
+
+/// The position of the airport of Frankfurt.
+const FRANKFURT: (f64, f64) = (50.0379, 8.5622);
+
+/// Publishes one moment of the flight of the pilot.
+fn publish_moment(
+    server: &openefb_server::ServerHandle,
+    moment: SystemTime,
+    position: (f64, f64),
+    altitude_ft: f64,
+    ground_speed_kt: f64,
+    on_ground: bool,
+    engines_running: Vec<bool>,
+) {
+    server.publish_sim_state(
+        FlightMoment {
+            utc: moment,
+            latitude: position.0,
+            longitude: position.1,
+            altitude_ft,
+            ground_speed_kt,
+            on_ground,
+            vertical_speed_fps: 0.0,
+            engines_running,
+        }
+        .state(),
+    );
+}
+
+/// Flies the aircraft of the pilot from Munich to Frankfurt.
+///
+/// The original needs the push-back, the take-off, the landing and the
+/// arrival before it writes the flight of the pilot into the logbook of the
+/// account.
+fn fly_the_flight_of_the_pilot(server: &openefb_server::ServerHandle, start: SystemTime) {
+    // The push-back needs five seconds of a speed above two knots.
+    publish_moment(server, start, MUNICH, 0.0, 0.0, true, vec![true, true]);
+    publish_moment(
+        server,
+        start + Duration::from_secs(1),
+        MUNICH,
+        0.0,
+        10.0,
+        true,
+        vec![true, true],
+    );
+    publish_moment(
+        server,
+        start + Duration::from_secs(6),
+        MUNICH,
+        0.0,
+        10.0,
+        true,
+        vec![true, true],
+    );
+    publish_moment(
+        server,
+        start + Duration::from_secs(10),
+        MUNICH,
+        0.0,
+        60.0,
+        true,
+        vec![true, true],
+    );
+
+    // The take-off needs two seconds of a speed that may be in the air.
+    publish_moment(
+        server,
+        start + Duration::from_secs(15),
+        MUNICH,
+        1_000.0,
+        250.0,
+        false,
+        vec![true, true],
+    );
+    publish_moment(
+        server,
+        start + Duration::from_secs(18),
+        MUNICH,
+        3_000.0,
+        280.0,
+        false,
+        vec![true, true],
+    );
+
+    // The cruise from Munich to Frankfurt.
+    for step in 1..=8 {
+        let share = step as f64 / 8.0;
+        let latitude = MUNICH.0 + (FRANKFURT.0 - MUNICH.0) * share;
+        let longitude = MUNICH.1 + (FRANKFURT.1 - MUNICH.1) * share;
+        publish_moment(
+            server,
+            start + Duration::from_secs(18 + 150 * step),
+            (latitude, longitude),
+            20_000.0,
+            450.0,
+            false,
+            vec![true, true],
+        );
+    }
+
+    // The landing needs three seconds on the ground.
+    publish_moment(
+        server,
+        start + Duration::from_secs(1_340),
+        FRANKFURT,
+        0.0,
+        30.0,
+        true,
+        vec![true, true],
+    );
+    publish_moment(
+        server,
+        start + Duration::from_secs(1_344),
+        FRANKFURT,
+        0.0,
+        20.0,
+        true,
+        vec![true, true],
+    );
+
+    // The arrival needs twenty seconds below one knot.
+    publish_moment(
+        server,
+        start + Duration::from_secs(1_350),
+        FRANKFURT,
+        0.0,
+        0.0,
+        true,
+        vec![true, true],
+    );
+    publish_moment(
+        server,
+        start + Duration::from_secs(1_372),
+        FRANKFURT,
+        0.0,
+        0.0,
+        true,
+        vec![true, true],
+    );
+
+    // The end of the flight needs one second with every engine stopped.
+    publish_moment(
+        server,
+        start + Duration::from_secs(1_376),
+        FRANKFURT,
+        0.0,
+        0.0,
+        true,
+        vec![false, false],
+    );
+    publish_moment(
+        server,
+        start + Duration::from_secs(1_378),
+        FRANKFURT,
+        0.0,
+        0.0,
+        true,
+        vec![false, false],
+    );
+}
+
+#[test]
+fn writes_the_flight_of_the_pilot_into_the_logbook() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_airport_lookup(tracked_flight_airports());
+    let token = shell_token(&server);
+
+    let start = SystemTime::now() - Duration::from_secs(7_200);
+    fly_the_flight_of_the_pilot(&server, start);
+
+    // The connector keeps the flight of the pilot when it ends.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid flight JSON");
+    let flight_id = body["Id"]
+        .as_str()
+        .expect("the identifier of the flight")
+        .to_owned();
+
+    // The original writes the flight of the pilot into the logbook of the
+    // account when the flight ends.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid logbook JSON");
+    let entries = body.as_array().expect("the entries of the logbook");
+    assert_eq!(entries.len(), 1);
+    let entry = &entries[0];
+    assert_eq!(
+        entry["notes"],
+        serde_json::json!(format!("trackedFlightId:{flight_id}"))
+    );
+    assert_eq!(entry["departure"], serde_json::json!("EDMM"));
+    assert_eq!(entry["arrival"], serde_json::json!("EDDF"));
+    assert_eq!(entry["aircraftType"], serde_json::json!("A320"));
+    assert_eq!(entry["role"], serde_json::json!("PIC"));
+    assert_eq!(entry["captain"], serde_json::json!("Self"));
+    assert_eq!(entry["engine"], serde_json::json!("ME"));
+    assert_eq!(entry["landings"], serde_json::json!(1));
+    assert_eq!(entry["night"], serde_json::json!(0.0));
+    assert!(!entry["routePolyline"]
+        .as_str()
+        .unwrap_or_default()
+        .is_empty());
+    assert!(entry["outZ"].as_str().unwrap_or_default().contains(':'));
+    assert!(entry["inZ"].as_str().unwrap_or_default().contains(':'));
+
+    // The original never writes the same flight of the pilot twice.
+    publish_moment(
+        &server,
+        start + Duration::from_secs(1_380),
+        FRANKFURT,
+        0.0,
+        0.0,
+        true,
+        vec![false, false],
+    );
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid logbook JSON");
+    assert_eq!(
+        body.as_array().expect("the entries of the logbook").len(),
+        1
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_flight_that_the_pilot_restarts_into_the_logbook() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    write_simbrief_settings(&app_data, "42", "pilot");
+    server.set_app_data_root(Some(app_data.clone()));
+    server.set_airport_lookup(tracked_flight_airports());
+    let service = MockSimBrief::start(SIMBRIEF_PLAN_JSON, SIMBRIEF_PLAN_XML);
+    server.set_simbrief_fetcher_url(Some(format!(
+        "http://{}/api/xml.fetcher.php",
+        service.address
+    )));
+    let token = shell_token(&server);
+
+    // The original downloads the plan of the pilot before it restarts the
+    // tracked flight.
+    let refresh = http_post(
+        server.local_addr,
+        "/efbx/simbrief/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(
+        refresh.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&refresh.body)
+    );
+
+    // The aircraft of the pilot takes off near Munich.
+    let now = SystemTime::now();
+    let start = now - Duration::from_secs(60);
+    publish_moment(&server, start, MUNICH, 0.0, 0.0, true, vec![true, true]);
+    publish_moment(
+        &server,
+        start + Duration::from_secs(1),
+        MUNICH,
+        0.0,
+        10.0,
+        true,
+        vec![true, true],
+    );
+    publish_moment(
+        &server,
+        start + Duration::from_secs(6),
+        MUNICH,
+        0.0,
+        10.0,
+        true,
+        vec![true, true],
+    );
+    publish_moment(
+        &server,
+        start + Duration::from_secs(7),
+        MUNICH,
+        1_000.0,
+        250.0,
+        false,
+        vec![true, true],
+    );
+    publish_moment(
+        &server,
+        start + Duration::from_secs(9),
+        MUNICH,
+        3_000.0,
+        280.0,
+        false,
+        vec![true, true],
+    );
+    publish_moment(
+        &server,
+        now,
+        (MUNICH.0 + 0.05, MUNICH.1),
+        5_000.0,
+        280.0,
+        false,
+        vec![true, true],
+    );
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current",
+        &[("X-EFBX-Access", &token)],
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid flight JSON");
+    let previous_flight_id = body["Id"]
+        .as_str()
+        .expect("the identifier of the flight")
+        .to_owned();
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flights/current/restart-from-simbrief",
+        &[("X-EFBX-Access", &token)],
+        br#"{"requestId":"plan-42"}"#,
+    );
+    assert_eq!(
+        response.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&response.body)
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(
+        body["previousFlightId"],
+        serde_json::json!(previous_flight_id)
+    );
+    assert_eq!(body["previousFlightLogged"], serde_json::json!(true));
+    assert_eq!(body["departure"], serde_json::json!("EDDF"));
+    assert_eq!(body["arrival"], serde_json::json!("EGLL"));
+
+    // The original writes the flight that ended into the logbook of the
+    // account before it starts the new flight.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/logbook",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid logbook JSON");
+    let entries = body.as_array().expect("the entries of the logbook");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0]["notes"],
+        serde_json::json!(format!("trackedFlightId:{previous_flight_id}"))
+    );
+    assert_eq!(
+        entries[0]["remarks"],
+        serde_json::json!("Flight break - new SimBrief plan")
+    );
+    assert_eq!(entries[0]["departure"], serde_json::json!("EDMM"));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}

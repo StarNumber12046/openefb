@@ -271,12 +271,102 @@ use a tolerance of `0.0025` nautical miles and the air parts a tolerance of
 `0.005` nautical miles. The connector raises the tolerance until the route
 fits into the limit of the points.
 
+## The flight of the pilot in the logbook
+
+The connector writes the flight of the pilot into the logbook of the account
+when the flight ends. The source is `FlightTracker.cs`:
+
+- `FlightTracker.cs:2705` — `PersistCurrentFlight(finalWrite)`, the write of
+  the flight that ended.
+- `FlightTracker.cs:2818` — `AppendFlightToLogbook`, the write of the entry.
+- `FlightTracker.cs:2842` — `GetLastMovementUtc`, the end of a flight that
+  never arrived.
+- `FlightTracker.cs:2860` — `InferArrivalFromLanding`, the airport of a
+  landing.
+- `FlightTracker.cs:2883` — `InferGroundedFlightArrival`, the airport of a
+  flight that stands still after the landing.
+- `FlightTracker.cs:2905` — `InferInterruptedInUtc`, the arrival of a flight
+  that was interrupted.
+- `FlightTracker.cs:2932` — `BuildLogbookEntry`, the fields of the entry.
+- `FlightTracker.cs:3022` — `GetEffectiveTouchdownZoneCompliance`, the zone of
+  the touchdown.
+- `FlightTracker.cs:3040` — `BuildTouchdownRemarks`, the remarks of the
+  landing.
+- `FlightTracker.cs:997` — `GetEngineClass`, the class of the engines.
+- `FlightTracker.cs:3367` — `GetNextLogbookId`, the identifier of the entry.
+
+The connector reads the entries of the logbook and it writes the flight only
+when no entry carries the identifier of the flight in its notes. The notes of
+the entry are `trackedFlightId:` and the identifier of the flight, so that the
+same flight is never written twice. When the logbook does not accept the
+flight, the connector keeps the flight of the pilot and writes it again later.
+
+The entry carries the fields of the original:
+
+| Field | Value |
+| --- | --- |
+| `id` | the largest number of the logbook and one, written with eleven digits |
+| `date` | the date of the push-back, of the start or of the end of the flight |
+| `flightNo` | the flight number of the pilot, or the one of the plan of SimBrief |
+| `aircraftType` | the title of the aircraft |
+| `registration` | the registration of the pilot, or the one of the plan of SimBrief |
+| `departure` | the airport that lies closest to the position of the push-back |
+| `arrival` | the airport that lies closest to the position of the arrival |
+| `outZ` and `inZ` | the times of the push-back and of the arrival as `HH:mm` |
+| `totalTime` | the hours between the push-back and the arrival, rounded to two decimals |
+| `night` | always zero |
+| `role` | always `PIC` |
+| `engine` | `SE` for one engine, `ME` for more and empty for none |
+| `captain` | always `Self` |
+| `otherCrew` | the first officer of the plan of SimBrief, when the flight follows the plan |
+| `remarks` | the reason of the break, the diversion and the remarks of the landing |
+| `notes` | `trackedFlightId:` and the identifier of the flight |
+| `routePolyline` | the route of the flight, written as a polyline |
+| `routeAltFt` | the altitudes of the route of the flight |
+
+The remarks of the flight name the reason of the break: `Sim connection lost`
+for `SIM_CONNECTION_LOST`, `Aircraft changed` for `AIRCRAFT_CHANGE`,
+`Teleport detected` for `TELEPORT` and `Flight break - new SimBrief plan` for
+`SIMBRIEF_REIMPORT`. A flight that was teleported names the same reason, a
+development taxi-in test names `Development taxi-in test` and a flight that
+landed somewhere else names `Diversion`.
+
+The remarks of the landing name the wind, the visibility and the zone of the
+touchdown: `Wind 250°T/12 kt (XW 5 kt)`, `VIS 9999 m` and `TDZ compliant` or
+`Not TDZ compliant`. A landing that followed another landing outside of the
+zone within twenty seconds is not compliant.
+
+The airport of the arrival is named when the position of the arrival lies
+within twenty nautical miles of an airport. A flight that never arrived names
+the airport of its landing when the aircraft stands still after the landing,
+when the position of the aircraft and the position of the landing lie within
+three nautical miles of each other and when both of them name the same
+airport. The arrival of such a flight is the last moment of the aircraft on
+the ground after the landing.
+
+The fields of the plan of SimBrief replace the fields of the pilot when the
+flight followed the plan, that is when the departure and the arrival of the
+flight name the airports of the plan, or when the flight was a diversion.
+
+The connector writes the flight of the pilot into the logbook when the flight
+ends and when the pilot restarts the flight from a plan of SimBrief. The
+answer of `POST /efbx/flights/current/restart-from-simbrief` then names the
+flight that ended in the field `previousFlightId` and it reports in the field
+`previousFlightLogged` that the flight is in the logbook.
+
 ## The port
 
 The Rust connector keeps the tracker in
 `crates/openefb-server/src/flight_tracker.rs`. The server shares the tracker
 with the thread of the SimConnect session, which hands it every snapshot that
 the adapter publishes.
+
+The port writes the flight of the pilot into the logbook in
+`crates/openefb-server/src/tracked_logbook.rs`. The server hands the flight
+that ended to that module in `AppState::publish_sim_state`, and the route of
+the restart from SimBrief hands it the flight that the restart ends. Both
+paths use the same logbook store, so the logbook of the account never carries
+the same flight of the pilot twice.
 
 The port deviates from the original in one place: the original writes the
 numbers of the revision of the track with the round-trip format of .NET, which

@@ -621,31 +621,8 @@ fn read_value(bytes: &[u8], offset: &mut usize) -> Option<i64> {
 /// The original writes the polyline of the route with the precision of a
 /// hundredth of a degree and rounds a value in the middle away from zero.
 fn encode_polyline(points: &[RoutePoint]) -> String {
-    let mut encoded = String::new();
-    let mut previous_latitude = 0_i64;
-    let mut previous_longitude = 0_i64;
-    for point in points {
-        let latitude = (point.lat * 100_000.0).round() as i64;
-        let longitude = (point.lon * 100_000.0).round() as i64;
-        encode_signed_number(latitude - previous_latitude, &mut encoded);
-        encode_signed_number(longitude - previous_longitude, &mut encoded);
-        previous_latitude = latitude;
-        previous_longitude = longitude;
-    }
-    encoded
-}
-
-/// Writes one value of the polyline of a flight.
-fn encode_signed_number(value: i64, encoded: &mut String) {
-    let mut number = value << 1;
-    if value < 0 {
-        number = !number;
-    }
-    while number >= 32 {
-        encoded.push((((0x20 | (number & 0x1f)) + 63) as u8) as char);
-        number >>= 5;
-    }
-    encoded.push(((number + 63) as u8) as char);
+    let points: Vec<(f64, f64)> = points.iter().map(|point| (point.lat, point.lon)).collect();
+    super::logbook::encode_polyline(&points)
 }
 
 /// The airport of the landing of a flight.

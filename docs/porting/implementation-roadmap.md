@@ -166,6 +166,8 @@ are defined in the [backend specification](backend-spec.md).
         follows.
   - [x] `GET /efbx/flights/current/track` reports the live track of the route
         of the flight and the difference of its points.
+  - [x] The connector writes the flight of the pilot into the logbook of the
+        account when the flight ends, and it writes it only once.
 - [x] Charts.
   - [x] `POST /efbx/charts/pdf-geometry` reads the straight lines of a page of a
         chart for the viewer of PDF.

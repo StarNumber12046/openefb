@@ -453,6 +453,40 @@ pub(crate) fn ensure_logbook_exists(path: &Path) -> Result<(), LogbookError> {
     Ok(())
 }
 
+/// Writes the route of a flight as a polyline.
+///
+/// The original writes the polyline of the route with the precision of a
+/// hundredth of a degree and rounds a value in the middle away from zero.
+/// It uses the same encoding for the flights that the pilot tracked and for
+/// the flights that the repair of the logbook merges.
+pub(crate) fn encode_polyline(points: &[(f64, f64)]) -> String {
+    let mut encoded = String::new();
+    let mut previous_latitude = 0_i64;
+    let mut previous_longitude = 0_i64;
+    for (latitude, longitude) in points {
+        let latitude = (latitude * 100_000.0).round() as i64;
+        let longitude = (longitude * 100_000.0).round() as i64;
+        encode_signed_number(latitude - previous_latitude, &mut encoded);
+        encode_signed_number(longitude - previous_longitude, &mut encoded);
+        previous_latitude = latitude;
+        previous_longitude = longitude;
+    }
+    encoded
+}
+
+/// Writes one value of the polyline of a flight.
+fn encode_signed_number(value: i64, encoded: &mut String) {
+    let mut number = value << 1;
+    if value < 0 {
+        number = !number;
+    }
+    while number >= 32 {
+        encoded.push((((0x20 | (number & 0x1f)) + 63) as u8) as char);
+        number >>= 5;
+    }
+    encoded.push(((number + 63) as u8) as char);
+}
+
 /// Reads the entries of the logbook.
 ///
 /// The original recovers an unreadable file from the rolling backup and

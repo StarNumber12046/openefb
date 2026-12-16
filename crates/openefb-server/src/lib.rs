@@ -89,6 +89,7 @@ mod simbrief;
 mod simbrief_restart;
 mod simdata;
 mod static_files;
+mod tracked_logbook;
 mod updater;
 mod utc;
 mod vatsim_history;
@@ -222,6 +223,8 @@ pub struct ServerHandle {
     airline_logo: Arc<airline_logo::AirlineLogoService>,
     /// The service of the code of the application of the mobile phone.
     mobile_qr: Arc<mobile_app::MobileQrService>,
+    /// The logbook of the account.
+    logbook: Arc<logbook::LogbookStore>,
 }
 
 impl ServerHandle {
@@ -330,12 +333,27 @@ impl ServerHandle {
         // The original hands every snapshot of the simulator to the tracker
         // of the flight, so the port does the same.
         self.flight_tracker.observe(&state);
-        // The original offers the disembarkation of an arrival when the
-        // flight of the pilot ends.
-        if let Some(arrival) = self.flight_tracker.take_completed_arrival() {
-            let aircraft = state.title.clone().unwrap_or_default();
-            self.disembarkation
-                .offer(&arrival.id, arrival.break_reason.as_deref(), &aircraft);
+        // The original writes the flight of the pilot into the logbook of the
+        // account when the flight ends, and it offers the disembarkation of
+        // the arrival when it wrote the flight.
+        if let Some(flight) = self.flight_tracker.take_finished_flight() {
+            let outcome = tracked_logbook::append_flight_of_the_account(
+                &self.logbook,
+                &self.app_data,
+                &self.airports,
+                &flight,
+            );
+            if matches!(
+                outcome,
+                tracked_logbook::AppendOutcome::Appended | tracked_logbook::AppendOutcome::Present
+            ) {
+                self.flight_tracker.mark_flight_written();
+            }
+            if matches!(outcome, tracked_logbook::AppendOutcome::Appended) {
+                let aircraft = state.title.clone().unwrap_or_default();
+                self.disembarkation
+                    .offer(&flight.id, flight.break_reason.as_deref(), &aircraft);
+            }
         }
         self.sim_state.publish(state);
     }
@@ -1153,6 +1171,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     ));
     let verified_session = Arc::new(verified_session::VerifiedSessionStore::default());
     let airports = Arc::new(airports::AirportStore::default());
+    // The original writes the flight of the pilot into the logbook of the
+    // account, so the connector and the routes share the same logbook.
+    let logbook = Arc::new(logbook::LogbookStore::default());
     let airport_cache = Arc::new(std::sync::RwLock::new(None));
     let runways = Arc::new(runways::RunwayStore::default());
     let runway_cache = Arc::new(std::sync::RwLock::new(None));
@@ -1275,7 +1296,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         simbrief_callsign: Arc::clone(&simbrief_callsign),
         simbrief_request_id: Arc::clone(&simbrief_request_id),
         vpilot: Arc::new(vpilot::VpilotBridge::default()),
-        logbook: Arc::new(logbook::LogbookStore::default()),
+        logbook: Arc::clone(&logbook),
         visited_countries: Arc::new(visited_countries::VisitedCountriesStore::default()),
         import_progress: Arc::new(volanta_import::ImportProgressStore::default()),
         install_state: Arc::new(std::sync::RwLock::new(installer::InstallState::default())),
@@ -1376,6 +1397,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         vpilot_capture: Arc::clone(&vpilot_capture),
         airline_logo: Arc::clone(&airline_logo),
         mobile_qr: Arc::clone(&mobile_qr),
+        logbook: Arc::clone(&logbook),
     })
 }
 
@@ -1905,6 +1927,24 @@ impl AppState {
             .flights_folder()
             .as_deref()
             .map(logbook::path_in)
+    }
+
+    /// Writes the flight of the pilot into the logbook of the account.
+    ///
+    /// The original writes the flight of the pilot into the logbook when the
+    /// flight ends and it never writes the same flight twice. The answer tells
+    /// whether the flight was written or whether it was already in the
+    /// logbook.
+    pub(crate) fn append_tracked_flight(
+        &self,
+        flight: &flight_tracker::TrackedFlight,
+    ) -> tracked_logbook::AppendOutcome {
+        tracked_logbook::append_flight_of_the_account(
+            &self.logbook,
+            &self.app_data,
+            &self.airports,
+            flight,
+        )
     }
 
     /// Whether a verified efbX account session is available.

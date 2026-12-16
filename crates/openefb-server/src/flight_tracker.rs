@@ -353,9 +353,12 @@ struct TrackerState {
     live_track_revisions: Vec<TrackResponse>,
     /// The moment when the answer of the live track was built.
     live_track_built_at: Option<Instant>,
-    /// The flight of the pilot that the connector offered for the
-    /// disembarkation.
-    offered_arrival: Option<String>,
+    /// Whether the flight of the pilot was written into the logbook of the
+    /// account.
+    ///
+    /// The original writes the flight of the pilot into the logbook when the
+    /// flight ends and it never writes the same flight twice.
+    flight_written: bool,
 }
 
 /// The plan of SimBrief that starts a new tracked flight.
@@ -397,15 +400,6 @@ pub(crate) struct SimBriefRestartResult {
     pub previous_flight_logged: bool,
 }
 
-/// The arrival that the tracker finished.
-#[derive(Clone, Debug)]
-pub(crate) struct CompletedArrival {
-    /// The identifier of the flight.
-    pub id: String,
-    /// The reason why the flight of the pilot broke.
-    pub break_reason: Option<String>,
-}
-
 /// The tracker of the flight of the pilot.
 ///
 /// The original keeps the tracker in a static class, so the port keeps it in
@@ -445,23 +439,26 @@ impl FlightTracker {
         guard.break_because_disconnected(utc);
     }
 
-    /// The arrival that the tracker finished and that nobody offered yet.
+    /// The flight that ended and that nobody wrote into the logbook yet.
     ///
-    /// The original offers the disembarkation of an arrival when it writes
-    /// the flight of the pilot into the logbook of the account.
-    pub(crate) fn take_completed_arrival(&self) -> Option<CompletedArrival> {
-        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+    /// The original writes the flight of the pilot into the logbook of the
+    /// account when the flight ends. It offers the disembarkation of the
+    /// arrival when it wrote the flight.
+    pub(crate) fn take_finished_flight(&self) -> Option<TrackedFlight> {
+        let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let current = guard.current.as_ref()?;
-        current.completed_utc.as_ref()?;
-        if guard.offered_arrival.as_deref() == Some(current.id.as_str()) {
+        if current.completed_utc.is_none() || guard.flight_written {
             return None;
         }
-        let arrival = CompletedArrival {
-            id: current.id.clone(),
-            break_reason: current.break_reason.clone(),
-        };
-        guard.offered_arrival = Some(arrival.id.clone());
-        Some(arrival)
+        Some(current.clone())
+    }
+
+    /// Records that the flight of the pilot is in the logbook of the account.
+    ///
+    /// The original never writes the same flight of the pilot twice.
+    pub(crate) fn mark_flight_written(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.flight_written = true;
     }
 
     /// The flight that the connector follows.
@@ -500,13 +497,19 @@ impl FlightTracker {
     ///
     /// The original ends the flight of the pilot, writes it into the logbook
     /// of the account and starts a new flight from the last snapshot of the
-    /// simulator, so that the new flight carries the plan of SimBrief.
-    pub(crate) fn restart_from_simbrief(
+    /// simulator, so that the new flight carries the plan of SimBrief. The
+    /// closure writes the flight that ended into the logbook and it answers
+    /// whether the flight is in the logbook.
+    pub(crate) fn restart_from_simbrief<F>(
         &self,
         plan: &SimBriefRestartPlan,
-    ) -> SimBriefRestartResult {
+        write_previous_flight: F,
+    ) -> SimBriefRestartResult
+    where
+        F: FnOnce(&TrackedFlight) -> bool,
+    {
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        guard.restart_from_simbrief(plan)
+        guard.restart_from_simbrief(plan, write_previous_flight)
     }
 
     /// The update of the live track of the flight.
@@ -730,6 +733,9 @@ impl TrackerState {
             self.off_candidate_since = None;
         }
         self.last_sample_written = None;
+        // The original writes every flight of the pilot into the logbook of
+        // the account, so the new flight waits for its own entry.
+        self.flight_written = false;
         self.current = Some(flight);
         self.add_sample(snapshot);
     }
@@ -738,8 +744,17 @@ impl TrackerState {
     ///
     /// The original ends the flight of the pilot, writes it into the logbook
     /// of the account and starts a new flight from the last snapshot of the
-    /// simulator, so that the new flight carries the plan of SimBrief.
-    fn restart_from_simbrief(&mut self, plan: &SimBriefRestartPlan) -> SimBriefRestartResult {
+    /// simulator, so that the new flight carries the plan of SimBrief. The
+    /// closure writes the flight that ended into the logbook and it answers
+    /// whether the flight is in the logbook.
+    fn restart_from_simbrief<F>(
+        &mut self,
+        plan: &SimBriefRestartPlan,
+        write_previous_flight: F,
+    ) -> SimBriefRestartResult
+    where
+        F: FnOnce(&TrackedFlight) -> bool,
+    {
         let mut result = SimBriefRestartResult::default();
         let Some(current) = self.current.as_ref() else {
             result.error = Some("no_current_flight");
@@ -762,8 +777,8 @@ impl TrackerState {
         }
 
         // The original ends the flight of the pilot and writes it into the
-        // logbook of the account. The port does not write the tracked flight
-        // into the logbook, so the flight is only ended here.
+        // logbook of the account. It keeps the flight when the logbook does
+        // not accept it.
         if self.has_real_flight_started() {
             if let Some(current) = self.current.as_mut() {
                 current.teleport_detected = false;
@@ -771,6 +786,16 @@ impl TrackerState {
                 current.status = "completed".to_owned();
                 current.completed_utc = Some(format_utc(now));
             }
+            let Some(ended) = self.current.clone() else {
+                result.error = Some("previous_flight_finalisation_failed");
+                return result;
+            };
+            if !write_previous_flight(&ended) {
+                result.error = Some("previous_flight_finalisation_failed");
+                return result;
+            }
+            result.previous_flight_logged = true;
+            self.flight_written = true;
         } else {
             // The original drops the flight of the preflight.
             self.current = None;
@@ -1505,7 +1530,7 @@ fn seconds_between(from: SystemTime, to: SystemTime) -> f64 {
 }
 
 /// Rounds a value the way .NET rounds with `MidpointRounding.AwayFromZero`.
-fn round_away(value: f64, digits: u32) -> f64 {
+pub(crate) fn round_away(value: f64, digits: u32) -> f64 {
     let factor = 10_f64.powi(digits as i32);
     (value * factor).round() / factor
 }
@@ -1584,7 +1609,7 @@ fn same_touchdown_position(first: &Snapshot, second: &Snapshot) -> bool {
 ///
 /// The original simplifies the route of the flight, keeps the ground
 /// transitions and rounds the positions to five decimals.
-fn prepare_route_for_output(
+pub(crate) fn prepare_route_for_output(
     samples: &[FlightSample],
     maximum_points: Option<usize>,
     preserve_ground_transitions: bool,

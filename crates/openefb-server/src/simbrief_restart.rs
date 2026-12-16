@@ -147,9 +147,8 @@ pub(crate) async fn restart_from_simbrief(
         ));
     }
 
-    let restart = state
-        .flight_tracker
-        .restart_from_simbrief(&SimBriefRestartPlan {
+    let restart = state.flight_tracker.restart_from_simbrief(
+        &SimBriefRestartPlan {
             departure: departure.clone(),
             arrival: arrival.clone(),
             callsign: callsign.clone(),
@@ -158,7 +157,16 @@ pub(crate) async fn restart_from_simbrief(
             navlog: document.get("navlog").cloned(),
             origin_lat_long,
             destination_lat_long,
-        });
+        },
+        |flight| {
+            // The original writes the flight that ended into the logbook of
+            // the account before it starts the new flight.
+            !matches!(
+                state.append_tracked_flight(flight),
+                super::tracked_logbook::AppendOutcome::Failed
+            )
+        },
+    );
 
     if let Some(error) = restart.error {
         let (status, detail) = describe_failure(error);

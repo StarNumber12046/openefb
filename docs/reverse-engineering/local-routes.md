@@ -459,6 +459,7 @@ into the logbook of the account and marks it with the reason
   The address of the portal is configurable with
   `ServerHandle::set_mobile_qr_portal`.
 - The route of the restart of the flight uses
-  `flight_tracker::FlightTracker::restart_from_simbrief`. The port does not
-  write the tracked flights into the logbook, so the flight that ended is only
-  ended and the field `previousFlightLogged` stays `false`.
+  `flight_tracker::FlightTracker::restart_from_simbrief`. The port writes the
+  flight that ended into the logbook of the account with
+  `tracked_logbook::append_flight_of_the_account`, so the field
+  `previousFlightLogged` reports that the flight is in the logbook.
