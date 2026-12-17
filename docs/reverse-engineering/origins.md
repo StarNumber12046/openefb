@@ -122,6 +122,22 @@ The original writes the address of the portal of the account in the header
 that only the portal may read it. The port keeps the address of the original
 and the environment may replace it.
 
+## The legacy locations of the background
+
+The original keeps three locations of the background of the home screen, and it
+moves a value of the first two to the folder of the frontend:
+
+```text
+https://repo.efbx.io/bgs/
+https://tiles.efbx.io/bgs/
+img/bgs/
+```
+
+The port keeps the same three locations, because they name the values that the
+backend of efbX already keeps for the account. They are the names of the data
+of the original and not the addresses of the requests of the port, so they do
+not follow the rule of the environment.
+
 ## The setters of the server
 
 The port also lets a program replace the address of a service while it runs.
