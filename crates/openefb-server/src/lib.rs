@@ -89,6 +89,7 @@ mod oauth;
 mod origin_proxy;
 mod payload_api;
 pub mod pmdg_cdu;
+mod premium_required;
 mod presence;
 mod raven;
 mod runway_intersections;
@@ -1979,6 +1980,13 @@ fn router(state: AppState, api_access: Arc<connector_api::ConnectorApiAccess>) -
             Arc::clone(&api_access),
             connector_api::guard,
         ))
+        // The original serves the page of the subscription before it checks
+        // the access of the API, so the middleware of the page runs before
+        // the check of the access.
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            premium_required::guard,
+        ))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&api_access),
             connector_http::cors,
@@ -2442,6 +2450,12 @@ async fn dispatch(
         }
         _ if path.starts_with("/efbx/wf2024/data/") => {
             wf2024::data_resource(State(state), method, request).await
+        }
+        _ if path.starts_with("/efbx/premium-required/") => {
+            // The original keeps the pictures of the page of the subscription
+            // inside its assembly, and it answers an empty body when they are
+            // not there.
+            premium_required::missing_asset()
         }
         _ => static_files::serve_frontend(State(state), request).await,
     }

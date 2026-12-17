@@ -22,6 +22,8 @@ const ALLOW_PRIVATE_NETWORK: HeaderName =
     HeaderName::from_static("access-control-allow-private-network");
 const CACHE_CONTROL: HeaderName = HeaderName::from_static("cache-control");
 const ACCESS_ERROR: HeaderName = HeaderName::from_static("x-efbx-access-error");
+/// The header that names the reason of the page of the subscription.
+const PREMIUM_REQUIRED: HeaderName = HeaderName::from_static("x-efbx-premium-required");
 
 /// The only origin that may read the device identity from the connector.
 ///
@@ -72,6 +74,14 @@ pub(crate) async fn cors(
 
 /// Adds the cross-origin headers for one route.
 fn apply_cors(headers: &mut HeaderMap, path: &str, enforcing: bool) {
+    if headers.contains_key(PREMIUM_REQUIRED) {
+        // The original serves the page of the subscription before it checks
+        // the access of the API, so the page keeps the permissive origin even
+        // when the path of it is a route of the API.
+        headers.insert(ALLOW_ORIGIN, HeaderValue::from_static("*"));
+        return;
+    }
+
     if path == PRIVATE_STORE_ROUTE {
         // The private store drops the cross-origin headers again because it
         // only serves same-origin requests.

@@ -491,3 +491,12 @@ are defined in the [backend specification](backend-spec.md).
   - [x] `GET /efbx/diagnostics/memory` publishes the memory of the process, the
         memory of the garbage collector and the memory that the connector tracks
         by itself.
+- [x] The page of the subscription of the premium apps.
+  - [x] A device that is not the computer of the pilot reads the page of the
+        subscription while the account has no premium subscription, and the
+        page is served before the access of the API is checked.
+  - [x] The routes that stay readable without a subscription keep their
+        answer: the state of the simulator, the public flight plans and the
+        identity of the device.
+  - [x] The native application of a phone reads the normal answer of the
+        connector.

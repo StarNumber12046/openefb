@@ -9,6 +9,7 @@ assemblies and web payload. Generated decompilation remains under the ignored
 - [Persistence and local data](persistence-and-data.md)
 - [HTTP route inventory](route-inventory.md)
 - [HTTP and frontend delivery](http-and-static-delivery.md)
+- [The page of the subscription of the premium apps](premium-subscription.md)
 - [The addresses of the services of efbX](origins.md)
 - [Frontend HTTP contract](frontend-contract.md)
 - [Phase 2 frontend integration](phase-2-frontend-integration.md)

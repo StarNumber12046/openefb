@@ -19646,3 +19646,68 @@ fn publishes_the_diagnostics_of_the_memory() {
 
     server.shutdown();
 }
+
+/// The address of the machine that is not the loopback.
+///
+/// The test that reads the page of the subscription needs a request that does
+/// not come from the local machine, so it looks for the address of an
+/// interface of the machine. The address of the documentation of the internet
+/// protocol never answers, and the connection of the datagram sends no
+/// packet.
+fn external_address() -> Option<std::net::Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let address = socket.local_addr().ok()?.ip();
+    match address {
+        std::net::IpAddr::V4(ipv4) if !ipv4.is_loopback() && !ipv4.is_unspecified() => Some(ipv4),
+        _ => None,
+    }
+}
+
+#[test]
+fn serves_the_page_of_the_subscription_to_a_device_without_a_subscription() {
+    let Some(external) = external_address() else {
+        // The machine has no address that is not the loopback, so the request
+        // of another device cannot be made.
+        return;
+    };
+    let frontend = TestFrontend::create();
+    let mut server = spawn_server(ServerConfig {
+        bind_addr: "0.0.0.0:0".parse().expect("valid test address"),
+        app_name: "OpenEFB Test",
+        app_version: "test-version",
+        frontend_root: Some(frontend.root.clone()),
+    })
+    .expect("start test server");
+    let address = SocketAddr::new(std::net::IpAddr::V4(external), server.local_addr.port());
+
+    // The original answers the request of a device that is not the local
+    // machine with the page of the subscription, before it checks the access
+    // of the API, so the request carries no token.
+    let response = http_get(address, "/");
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("x-efbx-premium-required"),
+        Some("premium_apps")
+    );
+    assert_eq!(
+        response.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert!(String::from_utf8_lossy(&response.body).contains("Premium Subscription Required"));
+
+    // The original keeps the origin of every answer, because the page of the
+    // subscription is served before the access of the API is checked.
+    assert_eq!(response.header("access-control-allow-origin"), Some("*"));
+
+    // The local machine reads the normal answer of the frontend.
+    let local_address = SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        server.local_addr.port(),
+    );
+    let local = http_get(local_address, "/");
+    assert_eq!(local.status, 200);
+    assert_eq!(local.header("x-efbx-premium-required"), None);
+
+    server.shutdown();
+}

@@ -173,5 +173,6 @@ The route handlers themselves are not yet implemented. Account restoration,
 the refresh-token flow, the authenticated application catalogue and the
 VATSIM OAuth callback are implemented; see
 [Account session, device identity and VATSIM OAuth](account-session-and-oauth.md).
-The remaining feature routes and the premium-state variants remain follow-up
-work.
+The remaining feature routes remain follow-up work, and the page of the
+subscription of the premium apps is implemented; see
+[The page of the subscription of the premium apps](premium-subscription.md).
