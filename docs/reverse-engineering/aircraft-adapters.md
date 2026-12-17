@@ -245,6 +245,169 @@ then pulses the local variable `L:MD11_EFB_READ_READY` from zero to one, so
 that the aircraft applies the load. The route of the fuel of the MD-11 does
 not need that step, because it writes the tanks of the aircraft itself.
 
+## The routes of the payload
+
+The profile of the aircraft names the route of its payload. The original knows
+these routes:
+
+| Route | Adapter |
+| --- | --- |
+| `generic_msfs_stations` | the payload stations of the simulator |
+| `pmdg_737_cdu_zfw` | the page of the payload of the right CDU of the PMDG 737 |
+| `inibuilds_a350_setzfw` | the event of the iniBuilds aircraft |
+| `inibuilds_a380_stations` | the passenger and cargo stations 3 to 12 of the iniBuilds A380 |
+| `ifly_737max_zfw` | the local variables of the electronic flight bag of the iFly 737 MAX |
+| `bbs_757_lvars` | two local variables of the BlueBird 757 |
+| `tfdi_md11_zfw` | the electronic flight bag of the TFDi MD-11 |
+| `fenix_graphql` | the GraphQL service of the Fenix aircraft |
+
+`UsesAbsoluteZfwControl` (38924) names the two routes that hand the whole
+load of the aircraft to the aircraft itself: `inibuilds_a350_setzfw` and
+`tfdi_md11_zfw`. `UsesAircraftZfwControl` (38915) adds `pmdg_737_cdu_zfw`.
+`UsesPayloadStations` (38902) names the routes that write into the stations of
+the simulator: `generic_msfs_stations`, `inibuilds_a380_stations` and
+`ifly_737max_zfw`.
+
+The original names the adapter in the field `strategy`:
+
+- `tfdiMd11EfbZfwLvar` for the TFDi MD-11,
+- `iniA350SetZfw` for the iniBuilds A350,
+- `bbs757PassengerCargoLvars` for the BlueBird 757,
+- `pmdg737CduFsActionsPayload` for the PMDG 737,
+- `pmdg737CduLoadLevelReset` for the reset of the PMDG 737.
+
+### The TFDi MD-11
+
+`SetTfdiMd11ZfwKg` (21998) writes the zero fuel weight into the local
+variable `L:MD11_EFB_PAYLOAD_ZFW` in pounds — the amount in kilograms is
+multiplied with `2.20462262185`. The write has three steps:
+
+1. it writes the amount into the register,
+2. it reads the register back and refuses the write when the aircraft does not
+   report the amount within fifty pounds. It tries three times and waits a
+   hundred and fifty milliseconds between two attempts,
+3. it pulses the register `L:MD11_EFB_READ_READY` from zero to one, with a
+   hundred milliseconds between the two writes, so that the aircraft applies
+   the load.
+
+When the register does not hold the amount after the three attempts, the
+original throws an `InvalidOperationException` with the message
+
+> TFDi MD-11 targets could not be verified before applying: L:MD11_EFB_PAYLOAD_ZFW
+> target=<the amount> lb/readback=<the amount> lb. READY was not sent.
+
+The original then waits at most ten seconds for the weight balance of the
+aircraft to report the zero fuel weight, and it reads it every two hundred
+milliseconds. A reading must hold for a second before it confirms the load.
+The tolerance of the reading is `22.6796185` kilograms, which are fifty
+pounds. When the window ends, the original sets the capacity of the aircraft
+to the amount that it observed, publishes the state `capacity_limited` and
+answers with the advisory
+
+> TFDi EFB ZFW target <the target> kg was not confirmed; actual <the amount>
+> kg. Check ZFW.
+
+When the aircraft reported nothing at all, the advisory names the missing
+telemetry instead:
+
+> TFDi EFB ZFW target <the target> kg was not confirmed because fresh ZFW
+> telemetry was unavailable. Check ZFW.
+
+The route still answers with `200` in both cases. The zero fuel weight that
+the aircraft reported may be missing in the answer, when the aircraft reported
+nothing at all.
+
+### The iniBuilds A350
+
+`SetIniZeroFuelWeightKg` (18939) sends the event `INIB.SET_ZFW` of the
+simulator with the amount of the zero fuel weight in kilograms as the data of
+the event. The event is the thirty third of the enumeration of the connector
+(`Events.INIB_SET_ZFW`, the number `32`) and it is sent in the group of the
+PMDG aircraft (`Groups.PMDG_NG3_EVENTS`, the number `1`). The amount is
+rounded to the nearest even number.
+
+The original waits at most ten seconds for the weight balance of the aircraft
+to report the zero fuel weight, and it reads it every two hundred
+milliseconds. A reading must hold for a second before it confirms the load.
+The tolerance of the reading is one kilogram. While the aircraft does not
+report the amount, the original sends the event again every five seconds and
+publishes the state `correcting`.
+
+When the window ends, the original sets the capacity of the aircraft to the
+amount that it observed — or to the target when the aircraft reported
+nothing — publishes the state `capacity_limited` and answers with the advisory
+
+> iniBuilds ZFW did not reach <the target> kg within 10 seconds; actual ZFW is
+> <the amount> kg. Loading completed with an advisory.
+
+When the aircraft reported nothing at all, the advisory names the missing
+reading instead:
+
+> The iniBuilds aircraft did not provide fresh ZFW readback within 10 seconds.
+> Loading completed with an advisory.
+
+The route still answers with `200` in both cases. The zero fuel weight of the
+answer is the amount that the aircraft reported, or the target when it
+reported nothing.
+
+### The BlueBird 757
+
+`SetBbs757PayloadWeightsKg` (15040) writes the weight of the passengers and
+the weight of the cargo into two local variables of the aircraft, in pounds:
+
+| Variable | Amount |
+| --- | --- |
+| `L:BBS_EFBX_SET_PAX_WEIGHT_LBS` | the weight of the passengers |
+| `L:BBS_EFBX_SET_CARGO_WEIGHT_LBS` | the weight of the cargo |
+
+The aircraft applies the load itself, so the original keeps no state of the
+zero fuel weight for this route. An order that names neither the passengers
+nor the cargo, but that asks for a payload that is not zero, is
+`400 bbs_payload_split_required`.
+
+### The PMDG 737
+
+`SetPmdg737ZfwViaCduKg` (20950) drives the right CDU of the aircraft to the
+page of the payload and writes the zero fuel weight into it:
+
+1. it reads the unit of the weight of the aircraft out of the data of its
+   electronic flight bag. An order that does not know the unit is refused with
+   *PMDG 737 CDU units could not be detected. Select the aircraft's actual
+   KG/LBS units before ordering; no ZFW entry was sent.*,
+2. it rounds the amount away from zero to thousands of the unit of the
+   aircraft, with one decimal, and writes that number into the scratchpad of
+   the CDU,
+3. it hands the number to the second key of the right column of the page of
+   the payload.
+
+The amount that the aircraft receives is the rounded number of thousands
+multiplied with a thousand and divided with the unit of the aircraft, so the
+amount that the aircraft carries may lie a little below the amount that the
+order asked for.
+
+The original then reads the local variable `L:ZFW_Lvar` of the aircraft, which
+holds the amount in pounds, and waits at most twenty-five seconds for a
+reading that is within fifty kilograms of the amount that it commanded. A
+reading must hold for a second before it confirms the load. When the aircraft
+reports more than fifty kilograms below the amount that it commanded, the
+original writes the amount into the CDU again, at most twice and every five
+seconds.
+
+When the window ends without a reading, the original throws an
+`InvalidOperationException` with the message
+
+> PMDG L:ZFW_Lvar did not confirm the CDU target <the amount> kg (requested
+> <the target> kg; actual <the amount>).
+
+The message ends with the message of the last reading that failed, so that the
+pilot knows why the variable did not answer. The route answers with an error
+in that case, because the original refuses the order.
+
+The original also watches the capacity of the aircraft: when two consecutive
+entries do not raise the zero fuel weight, it sets the capacity of the
+aircraft to the amount that it observed, publishes the state `capacity_limited`
+and answers with `capacityLimited` true.
+
 ## `POST /ini/setfuel`
 
 The route writes the total fuel of the aircraft. The body is a dictionary of
@@ -363,8 +526,9 @@ and the answer of a failed write is `502` with the error
 ## The port
 
 The Rust connector keeps the routes of the adapters in
-`crates/openefb-server/src/aircraft_adapters.rs` and the adapters of the fuel
-in `crates/openefb-server/src/aircraft_fuel.rs`. The client of the GraphQL
+`crates/openefb-server/src/aircraft_adapters.rs`, the adapters of the fuel in
+`crates/openefb-server/src/aircraft_fuel.rs` and the adapters of the payload in
+`crates/openefb-server/src/aircraft_payload.rs`. The client of the GraphQL
 service of the Fenix aircraft lives in `crates/openefb-server/src/fenix.rs`
 and the client of the service of the FS Labs aircraft lives in
 `crates/openefb-server/src/fslabs.rs`.
@@ -374,6 +538,12 @@ adapters of the original. It writes the fuel of the BlueBird 757, the
 iniBuilds aircraft, the iniBuilds A380, the iniBuilds A220, the FlyByWire
 aircraft, the FS Labs aircraft, the Fenix aircraft, the PMDG 737, the PMDG
 777 and the TFDi MD-11.
+
+The port writes the payload of the TFDi MD-11, the iniBuilds A350, the
+BlueBird 757 and the PMDG 737. The adapters of the iniBuilds A380, of the
+iFly 737 MAX and of the Fenix aircraft are not ported yet: the route of the
+payload answers `409` with the error `payload_set_failed` and the detail
+*The payload adapter of the route '<the route>' is not available yet.*
 
 The port speaks the CommBus of the simulator through the native call of the
 library of Microsoft Flight Simulator 2024. The export of the call is
@@ -399,3 +569,15 @@ The port drives the CDU of the PMDG aircraft itself, the way the original
 does. The transport of the simulator reads the screen of the CDU through the
 client data of the simulator and sends the keys of the CDU as the events of
 the aircraft.
+
+The port differs from the original in three points of the payload:
+
+* it reads the zero fuel weight that the aircraft reports as the empty weight
+  of the aircraft plus the sum of the weights of its payload stations, while
+  the original computes it out of the gross weight and of the fuel on board,
+* it publishes a final state of the progress of the payload for every route
+  that takes the load itself, while the original publishes the progress only
+  in its progressive flows,
+* it does not watch the capacity of the PMDG 737, so the state
+  `capacity_limited` of that aircraft is not published.
+

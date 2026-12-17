@@ -151,6 +151,10 @@ pub const CDU_READBACK_REQUIRED: &str = "PMDG 737 FO CDU readback is required. E
 /// PMDG 737 does not arrive.
 pub const PMDG_737_UNITS_UNKNOWN: &str = "PMDG 737 CDU units could not be detected. Select the aircraft's actual KG/LBS units before ordering; no fuel entry was sent.";
 
+/// The message that the original answers when the unit of the weight of the
+/// PMDG 737 does not arrive and the order asks for the zero fuel weight.
+pub const PMDG_737_ZFW_UNITS_UNKNOWN: &str = "PMDG 737 CDU units could not be detected. Select the aircraft's actual KG/LBS units before ordering; no ZFW entry was sent.";
+
 /// The keys of the CDU of the PMDG aircraft.
 ///
 /// The original keeps the keys of the CDU of the PMDG 737 and of the PMDG
@@ -317,6 +321,22 @@ impl PmdgCduScreen {
         let lower = self.lines.get(number * 2).map(String::as_str).unwrap_or("");
         let start = if right { 12 } else { 0 };
         format!("{} {}", slice(upper, start, 12), slice(lower, start, 12))
+    }
+
+    /// The value that one of the keys of the CDU shows.
+    ///
+    /// The original reads the value of a key out of the line of the key and
+    /// strips the arrows and the percent sign that the CDU writes around it.
+    pub fn key_value(&self, number: usize, right: bool) -> String {
+        let lower = self.lines.get(number * 2).map(String::as_str).unwrap_or("");
+        let start = if right { 12 } else { 0 };
+        slice(lower, start, 12)
+            .trim()
+            .trim_matches(['<', '>'])
+            .trim()
+            .trim_end_matches('%')
+            .trim()
+            .to_owned()
     }
 }
 
@@ -629,6 +649,58 @@ impl<'a> PmdgCduSession<'a> {
         Ok(())
     }
 
+    /// Writes the level of the load into the CDU of the aircraft.
+    ///
+    /// The original writes the level into the scratchpad of the CDU and waits
+    /// until the key shows the level that it asked for. It tries twice.
+    async fn enter_level(
+        &self,
+        percent: i64,
+        page: &str,
+        number: usize,
+        right: bool,
+    ) -> Result<(), String> {
+        let value = percent.to_string();
+        let title = self.read().await?.title();
+        if !title.to_uppercase().contains(&page.to_uppercase()) {
+            return Err(format!("PMDG reset is not on the {page} page."));
+        }
+        let key = key_for(number, right)
+            .ok_or_else(|| format!("The CDU of the PMDG 737 has no key {number}."))?;
+        for attempt in 1..=2 {
+            self.check()?;
+            self.require_key_label(number, right, &["LEVEL", "LOAD"])
+                .await?;
+            let screen = self.read().await?;
+            if screen.title() != title {
+                return Err("PMDG reset page changed before entry.".to_owned());
+            }
+            if screen.scratchpad() != value {
+                self.prepare_entry(&value).await?;
+            }
+            self.press_key(key, 600).await?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let screen = self.read().await?;
+                if screen.title() != title {
+                    return Err("PMDG reset page changed after entry.".to_owned());
+                }
+                if screen.scratchpad().is_empty() && screen.key_value(number, right) == value {
+                    return Ok(());
+                }
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            tracing::warn!(attempt, "the CDU of the PMDG 737 did not confirm the level");
+        }
+        Err(format!(
+            "PMDG {page} reset was not confirmed after two LSK {number}{} attempts. Reset stopped.",
+            if right { "R" } else { "L" }
+        ))
+    }
+
     /// Clears the scratchpad of the CDU and writes the value into it.
     async fn prepare_entry(&self, value: &str) -> Result<String, String> {
         let mut screen = self.read().await?;
@@ -717,6 +789,21 @@ pub async fn cdu_fuel_unit(
     route: &str,
     manual_unit_is_kg: Option<bool>,
 ) -> Result<bool, String> {
+    weight_unit(ops, route, manual_unit_is_kg, PMDG_737_UNITS_UNKNOWN).await
+}
+
+/// The unit of the weight of the PMDG aircraft.
+///
+/// The original reads the unit from the data of the electronic flight bag of
+/// the aircraft. The PMDG 737 refuses the order when the unit does not
+/// arrive, while the PMDG 777 falls back to kilograms. The message names the
+/// operation that the order asks for.
+async fn weight_unit(
+    ops: &Arc<dyn AircraftOps>,
+    route: &str,
+    manual_unit_is_kg: Option<bool>,
+    unknown: &str,
+) -> Result<bool, String> {
     if let Some(manual) = manual_unit_is_kg {
         return Ok(manual);
     }
@@ -724,7 +811,175 @@ pub async fn cdu_fuel_unit(
     match (route, detected) {
         (PMDG_777_ROUTE, detected) => Ok(detected.unwrap_or(true)),
         (_, Some(detected)) => Ok(detected),
-        (_, None) => Err(PMDG_737_UNITS_UNKNOWN.to_owned()),
+        (_, None) => Err(unknown.to_owned()),
+    }
+}
+
+/// The value that the CDU of the aircraft receives for the zero fuel weight.
+///
+/// The original rounds the amount away from zero, writes it in thousands of
+/// the unit of the aircraft and computes the amount that it commanded.
+pub fn cdu_zfw_value(zfw_kg: f64, unit_is_kg: bool) -> Result<(String, f64), String> {
+    if !zfw_kg.is_finite() || zfw_kg <= 0.0 {
+        return Err("The zero fuel weight must be a positive number.".to_owned());
+    }
+    let amount = if unit_is_kg {
+        zfw_kg
+    } else {
+        zfw_kg * POUNDS_PER_KILOGRAM
+    };
+    let thousands = round_away_from_zero(amount / 1000.0, 1);
+    let entry = format!("{thousands:.1}");
+    let divisor = if unit_is_kg { 1.0 } else { POUNDS_PER_KILOGRAM };
+    let commanded_kg = thousands * 1000.0 / divisor;
+    Ok((entry, commanded_kg))
+}
+
+/// Writes the zero fuel weight of the PMDG 737 through its right CDU.
+///
+/// The original drives the right CDU of the aircraft to the page of the
+/// payload and writes the zero fuel weight into it. It returns the amount
+/// that it commanded, which the CDU rounds to thousands of its unit.
+pub async fn set_zfw_via_cdu(
+    ops: &Arc<dyn AircraftOps>,
+    zfw_kg: f64,
+    manual_unit_is_kg: Option<bool>,
+) -> Result<f64, String> {
+    let unit_is_kg = weight_unit(
+        ops,
+        PMDG_737_ROUTE,
+        manual_unit_is_kg,
+        PMDG_737_ZFW_UNITS_UNKNOWN,
+    )
+    .await?;
+    let (entry, commanded_kg) = cdu_zfw_value(zfw_kg, unit_is_kg)?;
+    set_737_zfw_via_cdu(ops, &entry).await?;
+    Ok(commanded_kg)
+}
+
+/// Writes the level of the load of the PMDG 737 into its right CDU.
+///
+/// The original sets the level of the load to zero through the third key of
+/// the right column of the page of the payload, so that the boarding starts
+/// from an empty aircraft.
+pub async fn reset_payload_load_level_via_cdu(ops: &Arc<dyn AircraftOps>) -> Result<(), String> {
+    let session = PmdgCduSession::open(ops).await?;
+    navigate_to_payload(&session, false).await?;
+    session.require_key_label(3, true, &["LOAD"]).await?;
+    session.enter_level(0, "PAYLOAD", 3, true).await
+}
+
+/// Writes the zero fuel weight of the PMDG 737 through the right CDU.
+///
+/// The original reads the screen of the CDU before every step and starts the
+/// walkthrough once more when the aircraft does not confirm a step.
+async fn set_737_zfw_via_cdu(ops: &Arc<dyn AircraftOps>, entry: &str) -> Result<(), String> {
+    let session = PmdgCduSession::open(ops).await?;
+
+    let mut last_error = None;
+    for attempt in 1..=2 {
+        session.check()?;
+        let recovering = attempt == 2;
+        let result = if recovering {
+            // The original restarts the walkthrough from the menu of the
+            // aircraft when the first attempt failed.
+            session.read().await?;
+            session.press(PmdgCduKey::Menu, 450, None).await?;
+            walkthrough_737_zfw(&session, entry, true).await
+        } else {
+            walkthrough_737_zfw(&session, entry, false).await
+        };
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                if attempt == 1 && is_recoverable(&error) {
+                    tracing::warn!(%error, "the walkthrough of the CDU of the PMDG 737 failed");
+                    last_error = Some(error);
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        "PMDG FO CDU did not confirm the entry of the zero fuel weight.".to_owned()
+    }))
+}
+
+/// Walks the PMDG 737 to the page of the payload and writes the zero fuel
+/// weight.
+///
+/// The original skips the walkthrough when the CDU already shows the page of
+/// the payload.
+async fn walkthrough_737_zfw(
+    session: &PmdgCduSession<'_>,
+    entry: &str,
+    recovering: bool,
+) -> Result<(), String> {
+    navigate_to_payload(session, recovering).await?;
+    session.require_key_label(2, true, &["ZFW"]).await?;
+    session.enter(entry, PmdgCduKey::R2).await
+}
+
+/// Walks the PMDG 737 to the page of the payload.
+///
+/// The original opens the menu of the aircraft, chooses the page of the
+/// actions of the simulator and then the page of the payload.
+async fn navigate_to_payload(session: &PmdgCduSession<'_>, recovering: bool) -> Result<(), String> {
+    if !recovering && session.is_on_page("PAYLOAD").await? {
+        tracing::info!("the CDU of the PMDG 737 already shows the page of the payload");
+        return Ok(());
+    }
+    if !recovering {
+        session
+            .press(PmdgCduKey::Menu, 450, Some("FS ACTIONS"))
+            .await?;
+    }
+    session.require_key_label(5, true, &["FS ACTIONS"]).await?;
+    session
+        .press(PmdgCduKey::R5, 450, Some("FS ACTIONS"))
+        .await?;
+    session.require_key_label(2, false, &["PAYLOAD"]).await?;
+    session.press(PmdgCduKey::L2, 450, Some("PAYLOAD")).await?;
+    Ok(())
+}
+
+/// Rounds a value away from zero, the way the original rounds the amount of
+/// the CDU.
+fn round_away_from_zero(value: f64, digits: u32) -> f64 {
+    if !value.is_finite() {
+        return value;
+    }
+    let factor = 10f64.powi(digits as i32);
+    let scaled = value * factor;
+    if !scaled.is_finite() {
+        return value;
+    }
+    if scaled >= 0.0 {
+        (scaled + 0.5).floor() / factor
+    } else {
+        (scaled - 0.5).ceil() / factor
+    }
+}
+
+/// The key of the CDU that belongs to a position of a column.
+///
+/// The original keeps the six keys of both columns in one enumeration.
+fn key_for(number: usize, right: bool) -> Option<PmdgCduKey> {
+    match (number, right) {
+        (1, false) => Some(PmdgCduKey::L1),
+        (2, false) => Some(PmdgCduKey::L2),
+        (3, false) => Some(PmdgCduKey::L3),
+        (4, false) => Some(PmdgCduKey::L4),
+        (5, false) => Some(PmdgCduKey::L5),
+        (6, false) => Some(PmdgCduKey::L6),
+        (1, true) => Some(PmdgCduKey::R1),
+        (2, true) => Some(PmdgCduKey::R2),
+        (3, true) => Some(PmdgCduKey::R3),
+        (4, true) => Some(PmdgCduKey::R4),
+        (5, true) => Some(PmdgCduKey::R5),
+        (6, true) => Some(PmdgCduKey::R6),
+        _ => None,
     }
 }
 
@@ -835,8 +1090,9 @@ fn is_recoverable(error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        cdu_fuel_value, decode_ng3_weight_unit, decode_screen, decode_x777_weight_unit, PmdgCduKey,
-        PmdgCduScreen, CDU_SCREEN_SIZE, PMDG_737_ROUTE, PMDG_777_ROUTE,
+        cdu_fuel_value, cdu_zfw_value, decode_ng3_weight_unit, decode_screen,
+        decode_x777_weight_unit, PmdgCduKey, PmdgCduScreen, CDU_SCREEN_SIZE, PMDG_737_ROUTE,
+        PMDG_777_ROUTE,
     };
 
     /// Builds the bytes of a screen of the CDU.
@@ -958,6 +1214,24 @@ mod tests {
         assert_eq!(cdu_fuel_value(1_234.5, true).unwrap(), 1_235);
         assert_eq!(cdu_fuel_value(-10.0, true).unwrap(), 0);
         assert_eq!(cdu_fuel_value(1.0, false).unwrap(), 2);
+    }
+
+    #[test]
+    fn writes_the_zero_fuel_weight_in_thousands_of_the_unit() {
+        // The original writes the amount in thousands of the unit of the
+        // aircraft, with one decimal, and computes the amount that it
+        // commanded.
+        let (entry, commanded) = cdu_zfw_value(50_000.0, true).unwrap();
+        assert_eq!(entry, "50.0");
+        assert_eq!(commanded, 50_000.0);
+
+        let (entry, commanded) = cdu_zfw_value(50_000.0, false).unwrap();
+        assert_eq!(entry, "110.2");
+        // The CDU rounds the amount down to the nearest ten kilograms, so the
+        // amount that it commands lies a little below the target.
+        assert!(commanded < 50_000.0 && commanded > 49_980.0);
+
+        assert!(cdu_zfw_value(0.0, true).is_err());
     }
 
     #[test]

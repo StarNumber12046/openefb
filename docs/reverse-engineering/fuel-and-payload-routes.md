@@ -191,6 +191,92 @@ route was found, the mode of the order, the empty weight, the requested and
 the applied payload, the applied zero fuel weight and the stations that it
 wrote.
 
+## The adapters of the payload
+
+The route chooses the adapter of the payload with the route that the profile
+of the loaded aircraft names. The four adapters that hand the load to the
+aircraft itself answer with their own fields.
+
+### The absolute zero fuel weight
+
+The routes `tfdi_md11_zfw` and `inibuilds_a350_setzfw` take the whole load
+of the aircraft, so they answer with these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `aircraftTitle` | the title of the loaded aircraft |
+| `route`, `routeLabel`, `matchedBy` | the adapter and the way it was found |
+| `inputMode` | the mode of the order |
+| `strategy` | `tfdiMd11EfbZfwLvar` or `iniA350SetZfw` |
+| `transport` | `SimConnect LVAR` or `SimConnect event` |
+| `plannedZfwKg` | the zero fuel weight that the order asked for |
+| `appliedZfwKg` | the zero fuel weight that the aircraft reported |
+| `appliedPayloadKg` | the applied zero fuel weight without the empty weight |
+| `passengerCount`, `cargoWeightKg` | the values of the order |
+| `zfwMatched` | whether the aircraft reported the amount |
+| `zfwToleranceKg` | the tolerance of the reading |
+
+The target of the order is `zfwKg` when the order names it and the empty
+weight of the aircraft plus the requested payload otherwise. A target that
+lies below the empty weight of the aircraft is an `InvalidOperationException`
+with the message *Aircraft payload requires valid aircraft empty weight and
+target ZFW.*
+
+The original answers with `200` even when the aircraft does not report the
+amount: the state of the load is then `capacity_limited` and `zfwMatched` is
+false. The zero fuel weight that the aircraft reported may be missing in the
+answer of the TFDi MD-11, when the aircraft reported nothing at all.
+
+### The PMDG 737
+
+The route `pmdg_737_cdu_zfw` drives the right CDU of the aircraft to the page
+of the payload and answers with these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `route`, `routeLabel` | the adapter |
+| `inputMode` | the mode of the order |
+| `strategy` | `pmdg737CduFsActionsPayload` |
+| `plannedZfwKg` | the zero fuel weight that the order asked for |
+| `commandedZfwKg` | the amount that the CDU accepted, in kilograms |
+| `appliedZfwKg` | the zero fuel weight that the aircraft reported |
+| `appliedPayloadKg` | the applied zero fuel weight without the empty weight |
+| `zfwMatched` | whether the aircraft confirmed the amount |
+| `capacityLimited` | whether the aircraft was full |
+| `zfwToleranceKg` | the difference between the target and the amount of the CDU, plus two kilograms |
+
+An order that asks for the reset of the aircraft, but that names no zero fuel
+weight and no payload, answers with the strategy `pmdg737CduLoadLevelReset`
+and the field `loadLevel` zero, after the original wrote the level of the
+load into the third key of the right column of the page of the payload.
+
+When the aircraft does not confirm the amount within twenty-five seconds, the
+original throws an `InvalidOperationException`, so the route answers with an
+error instead of an amount.
+
+### The BlueBird 757
+
+The route `bbs_757_lvars` writes the weight of the passengers and the weight
+of the cargo into two local variables of the aircraft and answers with these
+fields:
+
+| Field | Meaning |
+| --- | --- |
+| `aircraftTitle` | the title of the loaded aircraft |
+| `route`, `routeLabel`, `matchedBy` | the adapter and the way it was found |
+| `inputMode` | the mode of the order |
+| `strategy` | `bbs757PassengerCargoLvars` |
+| `transport` | `SimConnect LVAR` |
+| `emptyWeightKg` | the empty weight of the aircraft |
+| `requestedPayloadKg` | the payload that the order asked for |
+| `appliedPayloadKg` | the payload that the adapter wrote |
+| `appliedZfwKg` | the empty weight plus the applied payload |
+| `passengerWeightKg`, `cargoWeightKg` | the weights of the order |
+| `passengerCount` | the number of the passengers of the order |
+
+The details of the four adapters are in [the adapters of the
+aircraft](aircraft-adapters.md).
+
 ## The payload stations
 
 `Program.SetPayloadStationWeightsKgCore` (15094) writes the weight of a

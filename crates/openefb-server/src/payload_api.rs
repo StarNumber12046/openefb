@@ -2,9 +2,9 @@
 //!
 //! The original connector answers `POST /efbx/setpayload` with the plan
 //! that it wrote into the payload stations of the aircraft. The route
-//! supports the generic stations of Microsoft Flight Simulator. The
-//! adapters of the other aircraft are part of the aircraft integration
-//! milestone, so the port reports them as unavailable for now.
+//! supports the generic stations of Microsoft Flight Simulator and the
+//! adapters of the aircraft that take the load themselves, which live in
+//! `aircraft_payload`.
 
 use std::sync::Arc;
 
@@ -13,13 +13,16 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
-use crate::aircraft_context::aircraft_reset_block_reason;
+use crate::aircraft_context::{aircraft_reset_block_reason, AircraftRoutes};
 use crate::aircraft_ops::{AircraftOps, PayloadStationInfo};
+use crate::aircraft_payload;
+use crate::aircraft_profiles::GENERIC_PAYLOAD_ROUTE;
 use crate::fuel_core::{
     apply_load_plan, capture_payload_load_plan, distribute_payload_evenly, payload_input_mode,
-    read_payload_order, requested_passenger_kg, requested_payload_kg, round_weight,
+    read_payload_order, requested_passenger_kg, requested_payload_kg, round_weight, PayloadOrder,
     PayloadOrderError,
 };
+use crate::pmdg_cdu;
 use crate::sim_state::round_to_even;
 
 use super::frontend_api::read_body;
@@ -124,15 +127,12 @@ pub(crate) async fn payload_set(
 
     let requested_payload_kg = requested_payload_kg(&order, empty_weight_kg);
 
-    // The adapters of the other aircraft are not ported yet.
-    if routes.payload_route != "generic_msfs_stations" {
-        return payload_failure(
-            StatusCode::CONFLICT,
-            &format!(
-                "The payload adapter of the route '{}' is not available yet.",
-                routes.payload_route
-            ),
-        );
+    // The original chooses the adapter of the payload with the route of the
+    // loaded aircraft. Only the generic stations of the simulator write into
+    // the stations of the aircraft; the other adapters hand the load to the
+    // aircraft itself.
+    if routes.payload_route != GENERIC_PAYLOAD_ROUTE {
+        return aircraft_payload_response(&state, &ops, &order, &routes, &payload).await;
     }
 
     let stations = writable_stations(&ops);
@@ -293,6 +293,137 @@ fn writable_stations(ops: &Arc<dyn AircraftOps>) -> Vec<PayloadStationInfo> {
         .collect::<Vec<_>>();
     stations.sort_by_key(|station| station.index);
     stations
+}
+
+/// The answer of the connector when the aircraft takes the load itself.
+///
+/// The original chooses the adapter of the payload with the route of the
+/// loaded aircraft and answers with the fields of the adapter.
+async fn aircraft_payload_response(
+    state: &AppState,
+    ops: &Arc<dyn AircraftOps>,
+    order: &PayloadOrder,
+    routes: &AircraftRoutes,
+    payload: &Value,
+) -> Response {
+    let empty_weight_kg = ops.empty_weight_kg();
+    let requested_payload_kg = requested_payload_kg(order, empty_weight_kg);
+    let input_mode = payload_input_mode(order);
+
+    // The original resets the level of the load of the PMDG 737 when the
+    // order asks for a safe reset of the aircraft.
+    if routes.payload_route == aircraft_payload::PMDG_737_PAYLOAD_ROUTE
+        && payload.get("safeAircraftReset").and_then(Value::as_bool) == Some(true)
+        && order.zfw_kg.is_none()
+        && requested_payload_kg == 0.0
+    {
+        if let Err(error) = pmdg_cdu::reset_payload_load_level_via_cdu(ops).await {
+            return payload_failure(StatusCode::CONFLICT, &error);
+        }
+        return json_response(json!({
+            "success": true,
+            "route": routes.payload_route,
+            "routeLabel": routes.payload_label,
+            "strategy": "pmdg737CduLoadLevelReset",
+            "loadLevel": 0,
+            "detail": "PAYLOAD load level 0 entered through LSK 3R.",
+        }));
+    }
+
+    let context = aircraft_payload::PayloadContext {
+        route: routes.payload_route,
+        label: &routes.payload_label,
+        matched_by: &routes.payload_matched_by,
+        input_mode: input_mode.name(),
+        empty_weight_kg,
+        requested_payload_kg,
+    };
+    let outcome = match aircraft_payload::apply(
+        ops,
+        order,
+        &context,
+        manual_pmdg_unit_is_kg(payload),
+        &state.fueling_status(),
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(failure) => return payload_error_response(failure),
+    };
+
+    // The original publishes the progress of the loading of the payload and
+    // the state of the zero fuel weight, so that the route of the state of
+    // the fuel may show them.
+    let passengers = order.passenger_count.unwrap_or_default().max(0.0) as i64;
+    state
+        .fueling_status()
+        .set_payload_progress(&crate::simdata::PayloadProgress {
+            available: true,
+            active: false,
+            passengers_loaded: passengers,
+            passengers_target: passengers,
+            cargo_loaded_kg: outcome.applied_payload_kg,
+            cargo_target_kg: requested_payload_kg,
+            delivery_method: input_mode.name().to_owned(),
+            route: routes.payload_route.to_owned(),
+            zfw: Value::Null,
+        });
+    if let Some(zfw) = &outcome.zfw {
+        state.fueling_status().set_payload_zfw(zfw.clone());
+    }
+
+    let mut fields = serde_json::Map::new();
+    fields.insert("success".to_owned(), Value::Bool(true));
+    for (key, value) in outcome.fields {
+        fields.insert(key, value);
+    }
+    json_response(Value::Object(fields))
+}
+
+/// The unit of the weight that the operator chose for the PMDG aircraft.
+///
+/// The original reads the unit from the body of the order and accepts the
+/// names that the frontend sends.
+fn manual_pmdg_unit_is_kg(payload: &Value) -> Option<bool> {
+    const NAMES: [&str; 7] = [
+        "PmdgManualFuelUnits",
+        "pmdgManualFuelUnits",
+        "PmdgFuelUnitsOverride",
+        "pmdgFuelUnitsOverride",
+        "pmdgFuelUnitOverride",
+        "ManualFuelUnits",
+        "manualFuelUnits",
+    ];
+    for name in NAMES {
+        let Some(value) = payload.get(name) else {
+            continue;
+        };
+        let text = match value {
+            Value::Bool(flag) => return Some(*flag),
+            Value::String(text) => text.clone(),
+            _ => continue,
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        return match text.trim().to_uppercase().as_str() {
+            "KG" | "KGS" | "KILOGRAM" | "KILOGRAMS" => Some(true),
+            "LB" | "LBS" | "POUND" | "POUNDS" => Some(false),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// The answer of the connector when an adapter of the payload failed.
+fn payload_error_response(failure: aircraft_payload::PayloadFailure) -> Response {
+    let mut response = json_response(json!({
+        "success": false,
+        "error": failure.error,
+        "detail": failure.detail,
+    }));
+    *response.status_mut() = failure.status;
+    response
 }
 
 /// The answer of the connector when the order of the payload is invalid.

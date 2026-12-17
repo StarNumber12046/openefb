@@ -2663,6 +2663,30 @@ const TEST_AIRCRAFT_PROFILES: &str = r#"{
         }
       },
       "aircraftFolderContains": [ "test" ]
+    },
+    {
+      "name": "TFDi MD-11",
+      "fuel": { "route": "tfdi_md11", "gsxRefuelRateKgPerMinute": 1200 },
+      "payload": { "route": "tfdi_md11_zfw" },
+      "aircraftFolderContains": [ "tfdi-md11" ]
+    },
+    {
+      "name": "iniBuilds A350",
+      "fuel": { "route": "inibuilds_setfuel" },
+      "payload": { "route": "inibuilds_a350_setzfw" },
+      "aircraftFolderContains": [ "inibuilds-a350" ]
+    },
+    {
+      "name": "BlueBird 757",
+      "fuel": { "route": "bbs_757_setfuel", "gsxRefuelRateKgPerMinute": 1200 },
+      "payload": { "route": "bbs_757_lvars" },
+      "aircraftFolderContains": [ "bbs-757" ]
+    },
+    {
+      "name": "PMDG 737",
+      "fuel": { "route": "pmdg_737", "gsxRefuelRateKgPerMinute": 1200 },
+      "payload": { "route": "pmdg_737_cdu_zfw" },
+      "aircraftFolderContains": [ "pmdg-737" ]
     }
   ]
 }"#;
@@ -2686,6 +2710,7 @@ struct FakeAircraft {
             Vec<u8>,
         )>,
     >,
+    zfw_kg: std::sync::Mutex<Option<f64>>,
     pmdg_cdu: std::sync::Mutex<FakeCduState>,
     pmdg_keys: std::sync::Mutex<Vec<(String, u32)>>,
     pmdg_weight_unit: std::sync::Mutex<Option<bool>>,
@@ -2730,6 +2755,7 @@ impl FakeAircraft {
             written_gpu: std::sync::Mutex::new(Vec::new()),
             written_events: std::sync::Mutex::new(Vec::new()),
             written_comm_bus: std::sync::Mutex::new(Vec::new()),
+            zfw_kg: std::sync::Mutex::new(None),
             pmdg_cdu: std::sync::Mutex::new(FakeCduState::new()),
             pmdg_keys: std::sync::Mutex::new(Vec::new()),
             pmdg_weight_unit: std::sync::Mutex::new(Some(true)),
@@ -2823,6 +2849,17 @@ impl FakeAircraft {
         self
     }
 
+    /// Gives the fake aircraft the zero fuel weight that it reports.
+    ///
+    /// The original reads the weight balance of the aircraft, so the fake
+    /// aircraft reports the amount that the test gave it.
+    fn with_zfw_kg(self, zfw_kg: f64) -> Self {
+        let mut current = self.zfw_kg.lock().expect("lock the weight of the aircraft");
+        *current = Some(zfw_kg);
+        drop(current);
+        self
+    }
+
     /// The keys of the CDU that the routes pressed.
     fn cdu_keys(&self) -> Vec<(String, u32)> {
         self.pmdg_keys
@@ -2839,10 +2876,16 @@ enum FakeCduAction {
     Menu,
     /// The first key of the left column.
     L1,
+    /// The second key of the left column.
+    L2,
     /// The fifth key of the right column.
     R5,
     /// The sixth key of the right column.
     R6,
+    /// The second key of the right column.
+    R2,
+    /// The third key of the right column.
+    R3,
     /// A digit of the keyboard.
     Digit(u8),
     /// The key of the point.
@@ -2856,8 +2899,10 @@ enum FakeCduAction {
 /// The original reads the screen of the CDU of the PMDG aircraft and drives
 /// it with the keys of the aircraft. The fake aircraft walks the same pages
 /// as the real one: the menu holds the label of the FS Actions page, the
-/// FS Actions page holds the label of the page of the fuel and the page of
-/// the fuel holds the label of the total of the fuel.
+/// FS Actions page holds the label of the page of the fuel and of the page
+/// of the payload, the page of the fuel holds the label of the total of the
+/// fuel and the page of the payload holds the label of the zero fuel weight
+/// and of the level of the load.
 #[derive(Debug, Clone)]
 struct FakeCduState {
     /// The title of the page.
@@ -2866,6 +2911,11 @@ struct FakeCduState {
     rows: Vec<(String, String)>,
     /// The scratchpad of the CDU.
     scratchpad: String,
+    /// The zero fuel weight that the operator entered, in thousands of the
+    /// unit of the aircraft.
+    zfw_thousands: Option<f64>,
+    /// The level of the load that the operator entered.
+    load_level: String,
 }
 
 impl FakeCduState {
@@ -2875,6 +2925,8 @@ impl FakeCduState {
             title: "MENU".to_owned(),
             rows: (0..6).map(|_| (String::new(), String::new())).collect(),
             scratchpad: String::new(),
+            zfw_thousands: None,
+            load_level: String::new(),
         }
     }
 
@@ -2888,11 +2940,32 @@ impl FakeCduState {
             lines[index * 2 + 1] = format!("{left_upper}{right_upper}");
             lines[index * 2 + 2] = format!("{left_lower}{right_lower}");
         }
+        if self.title == "PAYLOAD" {
+            // The aircraft shows the value that the operator entered next to
+            // the label of the key.
+            patch_value(&mut lines[4], 12, &self.zfw_thousands_text());
+            patch_value(&mut lines[6], 12, &self.load_level);
+        }
         lines[13] = self.scratchpad.clone();
         openefb_server::PmdgCduScreen {
             powered: true,
             lines,
         }
+    }
+
+    /// The zero fuel weight that the CDU shows.
+    fn zfw_thousands_text(&self) -> String {
+        self.zfw_thousands
+            .map(|thousands| format!("{thousands:.1}"))
+            .unwrap_or_default()
+    }
+
+    /// The zero fuel weight that the aircraft accepted, in kilograms.
+    ///
+    /// The original reads the zero fuel weight of the PMDG aircraft out of
+    /// the local variable `L:ZFW_Lvar`, which holds the amount in pounds.
+    fn zfw_kg(&self) -> Option<f64> {
+        self.zfw_thousands.map(|thousands| thousands * 1000.0)
     }
 
     /// Presses one key of the CDU.
@@ -2908,6 +2981,7 @@ impl FakeCduState {
                 self.title = "FS ACTIONS".to_owned();
                 self.rows = (0..6).map(|_| (String::new(), String::new())).collect();
                 self.rows[0].0 = "FUEL".to_owned();
+                self.rows[1].0 = "PAYLOAD".to_owned();
                 self.scratchpad.clear();
             }
             FakeCduAction::R6 => {
@@ -2927,6 +3001,28 @@ impl FakeCduState {
                     self.scratchpad.clear();
                 }
             }
+            FakeCduAction::L2 => {
+                if self.title == "FS ACTIONS" {
+                    self.title = "PAYLOAD".to_owned();
+                    self.rows = (0..6).map(|_| (String::new(), String::new())).collect();
+                    self.rows[1].1 = "ZFW".to_owned();
+                    self.rows[2].1 = "LOAD".to_owned();
+                } else {
+                    self.scratchpad.clear();
+                }
+            }
+            FakeCduAction::R2 => {
+                if self.title == "PAYLOAD" {
+                    self.zfw_thousands = self.scratchpad.parse::<f64>().ok();
+                }
+                self.scratchpad.clear();
+            }
+            FakeCduAction::R3 => {
+                if self.title == "PAYLOAD" {
+                    self.load_level = self.scratchpad.clone();
+                }
+                self.scratchpad.clear();
+            }
             FakeCduAction::Digit(digit) => {
                 self.scratchpad.push(char::from(b'0' + digit));
             }
@@ -2934,6 +3030,17 @@ impl FakeCduState {
             FakeCduAction::Clear => self.scratchpad.clear(),
         }
     }
+}
+
+/// Writes a value into a part of a line of the CDU.
+fn patch_value(line: &mut String, start: usize, value: &str) {
+    let mut characters: Vec<char> = line.chars().collect();
+    for (offset, character) in value.chars().take(12).enumerate() {
+        if start + offset < characters.len() {
+            characters[start + offset] = character;
+        }
+    }
+    *line = characters.into_iter().collect();
 }
 
 /// Splits a label of the CDU into its upper and its lower half.
@@ -2966,6 +3073,9 @@ fn fake_cdu_action(event: u32) -> Option<FakeCduAction> {
         // position and the menu of the centre CDU of the PMDG 777.
         70_255 | 70_261 | 70_307 => FakeCduAction::Menu,
         70_238 | 70_285 => FakeCduAction::L1,
+        70_239 => FakeCduAction::L2,
+        70_245 => FakeCduAction::R2,
+        70_246 => FakeCduAction::R3,
         70_248 => FakeCduAction::R5,
         70_296 => FakeCduAction::R6,
         // The digits of the right CDU of the PMDG 737.
@@ -3035,7 +3145,12 @@ impl openefb_server::AircraftOps for FakeAircraft {
     }
 
     fn payload_kg(&self) -> f64 {
-        0.0
+        // The original reads the weight balance of the aircraft, so the fake
+        // aircraft reports the zero fuel weight that the test gave it.
+        self.zfw_kg
+            .lock()
+            .map(|zfw| zfw.unwrap_or(0.0) - 40_000.0)
+            .unwrap_or(0.0)
     }
 
     fn set_fuel_tank_level_kg<'a>(
@@ -3082,6 +3197,17 @@ impl openefb_server::AircraftOps for FakeAircraft {
         name: &'a str,
     ) -> openefb_server::aircraft_ops::AircraftFuture<'a, Result<f64, String>> {
         Box::pin(async move {
+            // The PMDG aircraft publishes the zero fuel weight that it
+            // accepted in its own local variable, in pounds.
+            if name == "L:ZFW_Lvar" {
+                let zfw_kg = self
+                    .pmdg_cdu
+                    .lock()
+                    .ok()
+                    .and_then(|cdu| cdu.zfw_kg())
+                    .unwrap_or(0.0);
+                return Ok(zfw_kg * 2.204_622_621_85);
+            }
             // The fake answers with the value that the route wrote into the
             // variable before, the way the simulator answers the register of
             // the electronic flight bag of the aircraft.
@@ -3305,6 +3431,39 @@ fn start_with_fake_aircraft(
         running: true,
         title: Some("Test Aircraft".to_owned()),
         aircraft_folder: Some("test-aircraft".to_owned()),
+        ..SimState::default()
+    };
+    state.location.on_ground = true;
+    state.location.engines_running = vec![false, false];
+    state.updated_at = Some(SystemTime::now());
+    server.publish_sim_state(state);
+    (server, aircraft)
+}
+
+/// Starts a server that believes that an aircraft of the adapters of the
+/// payload is loaded and returns the fake aircraft with it.
+///
+/// The original chooses the adapter of the payload with the route that the
+/// profile of the loaded aircraft names.
+fn start_with_payload_aircraft(
+    frontend: &TestFrontend,
+    folder: &str,
+    aircraft: FakeAircraft,
+) -> (openefb_server::ServerHandle, Arc<FakeAircraft>) {
+    let server = frontend.start();
+    server.bind_account("12345").expect("bind the test account");
+    server.set_aircraft_profiles(Some(Arc::new(
+        openefb_server::AircraftProfileCatalogue::parse(TEST_AIRCRAFT_PROFILES)
+            .expect("the test aircraft profiles"),
+    )));
+    let aircraft = Arc::new(aircraft);
+    server.set_aircraft_ops(Arc::clone(&aircraft) as Arc<dyn openefb_server::AircraftOps>);
+
+    let mut state = SimState {
+        connected: true,
+        running: true,
+        title: Some("Test Aircraft".to_owned()),
+        aircraft_folder: Some(folder.to_owned()),
         ..SimState::default()
     };
     state.location.on_ground = true;
@@ -3829,6 +3988,268 @@ fn writes_the_payload_of_the_aircraft() {
     assert_eq!(body["requestedPayloadKg"], serde_json::json!(1000.0));
     assert_eq!(body["appliedPayloadKg"], serde_json::json!(1000.0));
     assert_eq!(body["appliedZfwKg"], serde_json::json!(41000.0));
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_zero_fuel_weight_of_the_tfdi_md11() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_payload_aircraft(
+        &frontend,
+        "tfdi-md11",
+        FakeAircraft::new().with_zfw_kg(50_000.0),
+    );
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"zfwKg": 50000}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid payload JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["route"], serde_json::json!("tfdi_md11_zfw"));
+    assert_eq!(body["routeLabel"], serde_json::json!("TFDi MD-11"));
+    assert_eq!(body["matchedBy"], serde_json::json!("AircraftFolder"));
+    assert_eq!(body["inputMode"], serde_json::json!("zfw"));
+    assert_eq!(body["strategy"], serde_json::json!("tfdiMd11EfbZfwLvar"));
+    assert_eq!(body["transport"], serde_json::json!("SimConnect LVAR"));
+    assert_eq!(body["plannedZfwKg"], serde_json::json!(50000.0));
+    assert_eq!(body["appliedZfwKg"], serde_json::json!(50000.0));
+    assert_eq!(body["appliedPayloadKg"], serde_json::json!(10000.0));
+    assert_eq!(body["zfwMatched"], serde_json::json!(true));
+    assert_eq!(body["zfwToleranceKg"], serde_json::json!(22.6796185));
+
+    // The original writes the amount in pounds into the register of the
+    // electronic flight bag of the aircraft and pulses the register that
+    // tells the aircraft that it may apply the load.
+    let variables = aircraft.variables();
+    assert_eq!(
+        variables[0],
+        (
+            "L:MD11_EFB_PAYLOAD_ZFW".to_owned(),
+            50_000.0 * 2.204_622_621_85
+        )
+    );
+    assert_eq!(variables[1], ("L:MD11_EFB_READ_READY".to_owned(), 0.0));
+    assert_eq!(variables[2], ("L:MD11_EFB_READ_READY".to_owned(), 1.0));
+
+    // The original publishes the state of the zero fuel weight, so that the
+    // route of the state of the fuel may show it.
+    let status = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata/fuelingstatus",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(status.status, 200);
+    let state: serde_json::Value =
+        serde_json::from_slice(&status.body).expect("valid fueling status JSON");
+    assert_eq!(state["PayloadZfw"]["State"], serde_json::json!("matched"));
+    assert_eq!(state["PayloadZfw"]["TargetKg"], serde_json::json!(50000.0));
+    assert_eq!(state["PayloadRoute"], serde_json::json!("tfdi_md11_zfw"));
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_event_of_the_zero_fuel_weight_of_the_inibuilds_a350() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_payload_aircraft(
+        &frontend,
+        "inibuilds-a350",
+        FakeAircraft::new().with_zfw_kg(50_000.0),
+    );
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"zfwKg": 50000}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid payload JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["route"], serde_json::json!("inibuilds_a350_setzfw"));
+    assert_eq!(body["strategy"], serde_json::json!("iniA350SetZfw"));
+    assert_eq!(body["transport"], serde_json::json!("SimConnect event"));
+    assert_eq!(body["plannedZfwKg"], serde_json::json!(50000.0));
+    assert_eq!(body["appliedZfwKg"], serde_json::json!(50000.0));
+    assert_eq!(body["zfwMatched"], serde_json::json!(true));
+    assert_eq!(body["zfwToleranceKg"], serde_json::json!(1.0));
+
+    // The original sends the event with the amount in kilograms in the group
+    // of the events of the PMDG aircraft.
+    assert_eq!(
+        aircraft.events(),
+        vec![(32, "INIB.SET_ZFW".to_owned(), 50_000, 1)]
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_weights_of_the_bluebird_757_into_its_local_variables() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) =
+        start_with_payload_aircraft(&frontend, "bbs-757", FakeAircraft::new());
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"passengerCount": 10, "cargoWeightKg": 1000}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid payload JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["route"], serde_json::json!("bbs_757_lvars"));
+    assert_eq!(
+        body["strategy"],
+        serde_json::json!("bbs757PassengerCargoLvars")
+    );
+    assert_eq!(body["transport"], serde_json::json!("SimConnect LVAR"));
+    assert_eq!(body["emptyWeightKg"], serde_json::json!(40000.0));
+    assert_eq!(body["requestedPayloadKg"], serde_json::json!(1800.0));
+    assert_eq!(body["appliedPayloadKg"], serde_json::json!(1800.0));
+    assert_eq!(body["appliedZfwKg"], serde_json::json!(41800.0));
+    assert_eq!(body["passengerWeightKg"], serde_json::json!(800.0));
+    assert_eq!(body["cargoWeightKg"], serde_json::json!(1000.0));
+    assert_eq!(body["passengerCount"], serde_json::json!(10));
+
+    // The original writes both weights in pounds.
+    let variables = aircraft.variables();
+    assert_eq!(
+        variables[0],
+        (
+            "L:BBS_EFBX_SET_PAX_WEIGHT_LBS".to_owned(),
+            800.0 * 2.204_622_621_85
+        )
+    );
+    assert_eq!(
+        variables[1],
+        (
+            "L:BBS_EFBX_SET_CARGO_WEIGHT_LBS".to_owned(),
+            1_000.0 * 2.204_622_621_85
+        )
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_payload_of_the_bluebird_757_without_a_split() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) =
+        start_with_payload_aircraft(&frontend, "bbs-757", FakeAircraft::new());
+    let token = shell_token(&server);
+
+    // The original refuses a combined payload, because it cannot tell the
+    // split of the passengers and of the cargo.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"payloadWeightKg": 1000}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("bbs_payload_split_required")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_zero_fuel_weight_of_the_pmdg_737_through_its_cdu() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) =
+        start_with_payload_aircraft(&frontend, "pmdg-737", FakeAircraft::new());
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"zfwKg": 50000}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid payload JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["route"], serde_json::json!("pmdg_737_cdu_zfw"));
+    assert_eq!(
+        body["strategy"],
+        serde_json::json!("pmdg737CduFsActionsPayload")
+    );
+    assert_eq!(body["inputMode"], serde_json::json!("zfw"));
+    assert_eq!(body["plannedZfwKg"], serde_json::json!(50000.0));
+    assert_eq!(body["commandedZfwKg"], serde_json::json!(50000.0));
+    // The original reads the amount in pounds out of the variable of the
+    // aircraft and converts it back into kilograms, so the reading lies a
+    // little above the amount that the CDU received.
+    let applied = body["appliedZfwKg"]
+        .as_f64()
+        .expect("the zero fuel weight of the aircraft");
+    assert!((applied - 50_000.0).abs() < 0.001);
+    let applied_payload = body["appliedPayloadKg"]
+        .as_f64()
+        .expect("the payload of the aircraft");
+    assert!((applied_payload - 10_000.0).abs() < 0.001);
+    assert_eq!(body["zfwMatched"], serde_json::json!(true));
+    assert_eq!(body["capacityLimited"], serde_json::json!(false));
+
+    // The original walks the menu of the aircraft to the page of the payload
+    // and writes the amount in thousands of the unit of the aircraft.
+    let keys: Vec<u32> = aircraft
+        .cdu_keys()
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    assert!(keys.contains(&70_255), "the menu of the CDU: {keys:?}");
+    assert!(keys.contains(&70_248), "the page of the actions: {keys:?}");
+    assert!(keys.contains(&70_239), "the page of the payload: {keys:?}");
+    assert!(
+        keys.contains(&70_245),
+        "the key of the zero fuel weight: {keys:?}"
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_payload_of_an_aircraft_whose_adapter_is_not_ported() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix");
+    let token = shell_token(&server);
+
+    // The original answers the Fenix aircraft with its own service of the
+    // boarding of the passengers. The port does not port that service yet.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"passengerCount": 10, "cargoWeightKg": 1000}"#,
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("payload_set_failed"));
+    assert!(body["detail"]
+        .as_str()
+        .expect("the message of the failure")
+        .contains("fenix_graphql"));
 
     server.shutdown();
 }

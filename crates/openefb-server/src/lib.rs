@@ -18,6 +18,7 @@ mod aircraft_adapters;
 mod aircraft_context;
 mod aircraft_fuel;
 pub mod aircraft_ops;
+mod aircraft_payload;
 mod aircraft_profiles;
 mod airline_logo;
 mod airports;

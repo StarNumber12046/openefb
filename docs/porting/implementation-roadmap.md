@@ -67,6 +67,10 @@ are defined in the [backend specification](backend-spec.md).
   - [x] `POST /efbx/fuel/set` writes the fuel of the BlueBird 757, the
         iniBuilds aircraft, the FlyByWire aircraft, the FS Labs aircraft,
         the Fenix aircraft, the PMDG 737, the PMDG 777 and the TFDi MD-11.
+  - [x] `POST /efbx/setpayload` writes the load of the TFDi MD-11, the
+        iniBuilds A350, the BlueBird 757 and the PMDG 737, and hands the load
+        to the aircraft itself. The adapters of the iniBuilds A380, of the
+        iFly 737 MAX and of the Fenix aircraft are still missing.
   - [x] `GET /efbx/fenix/fuel/capacity` reads the capacity of the fuel of
         the Fenix aircraft.
   - [x] `POST /efbx/fenix/fuel/planned` writes the planned fuel of the
