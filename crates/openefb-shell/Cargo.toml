@@ -18,5 +18,5 @@ tokio = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 webview2-com.workspace = true
-windows = { workspace = true, features = ["Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell"] }
+windows = { workspace = true, features = ["Win32_System_Com", "Win32_System_Registry", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 wry.workspace = true

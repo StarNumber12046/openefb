@@ -398,3 +398,96 @@ are defined in the [backend specification](backend-spec.md).
   - [x] `POST /efbx/airspaces/query` reads the airspaces of a point, of a
         route, of the way ahead and of the flight of the pilot out of the cache
         of the packs.
+- [x] The sign-in of the account and the connection of VATSIM.
+  - [x] `POST /auth` keeps the access code of the account and the token of the
+        renewal in the settings of the application, and it starts the
+        application again.
+  - [x] `POST /oauth/vatsim/validate` checks the access token of VATSIM and
+        keeps the profile of the pilot.
+  - [x] `POST /oauth/vatsim/refresh` renews the access token of VATSIM and
+        forgets the connection when the service refuses the renewal.
+  - [x] `POST /efbx/vatsim/disconnect` forgets the connection of VATSIM. The
+        credentials live in the file `Vatsim.json` of the folder of the account,
+        with the names of the fields of the original.
+  - [x] The addresses of the service of VATSIM are configurable, so the routes
+        wait for the replacement of the origin.
+- [x] The name and the picture of the account.
+  - [x] `POST /efbx/settings/profileimage` cuts the picture of the account to a
+        square of a hundred pixels and asks the backend of efbX to keep it.
+  - [x] `POST /efbx/settings/username` asks the backend of efbX to keep the new
+        name of the account, and it accepts only the names that the original
+        accepts.
+  - [x] The address of the backend is configurable, so the routes wait for the
+        replacement of the origin.
+- [x] The pictures of the pilot and of the aircraft.
+  - [x] `POST /efbx/image/upload` keeps the picture of the background of the
+        application in the file `img/bg.json` of the data of the application.
+  - [x] `GET /efbx/aircraft/image` publishes the picture of the aircraft of the
+        flight of the pilot, with the cache of twenty-four hours and the cache
+        of the refusals of fifteen minutes of the original.
+  - [x] The address of the service of the pictures is configurable, so the route
+        waits for the replacement of the origin.
+- [x] The game of the bird that flies.
+  - [x] `GET /efbx/flappybird/leaderboard` publishes the table of the scores of
+        the game.
+  - [x] `POST /efbx/flappybird/storescore` stores the score of the pilot in the
+        backend of efbX.
+  - [x] The addresses of the services of the game are configurable, so the
+        routes wait for the replacement of the origin.
+- [x] The trial navigation data of Lido.
+  - [x] `GET /efbx/lido/waypoints`, `GET /efbx/lido/waypoints/status`,
+        `GET /efbx/lido/navaids` and `GET /efbx/lido/navaids/status` answer
+        with the status `410`, because the original removed the trial data of
+        Lido.
+- [x] The scenery that is installed.
+  - [x] `GET /scenery/installed` publishes the snapshot of the packages of the
+        scenery of every simulator that the installation holds.
+  - [x] `GET /scenery/installed/rescan` scans the packages again before it
+        answers.
+  - [x] The scan reads the same files as the original, and it skips the same
+        folders and the same codes of the airports.
+- [x] The map of the wind of efbX.
+  - [x] `GET /efbx/windy/embed` lends the ticket of the map of the wind to a
+        frame of the frontend of efbX, and it answers a redirection to the map
+        of the wind.
+  - [x] The addresses of the service of the ticket and of the map of the wind
+        are configurable, so the route waits for the replacement of the origin.
+- [x] The connections of the flights of efbX.
+  - [x] `GET /efbx/flight/connections` relays the answer of the backend of
+        efbX, with the status and the kind of the document of the backend.
+  - [x] The address of the backend is configurable, so the route waits for the
+        replacement of the origin.
+- [x] The navigation of the flight.
+  - [x] `POST /efbx/navigation/magnetictrack` answers the magnetic track of
+        every leg of the flight with the model of the magnetic field of the
+        world of 2025.
+  - [x] The port follows the assembly of the original, `efbX.dll`, where the
+        decompiler misrenders the recurrence of the derivative of the
+        associated Legendre polynomials.
+  - [x] `POST /efbx/navigation/winds` asks the service of Open-Meteo for the
+        wind of every leg of the flight and interpolates the wind between the
+        two levels of pressure that surround the altitude of the leg.
+  - [x] The address of the service of the forecast is configurable, so the
+        route waits for the replacement of the origin.
+  - [x] `GET /efbx/routemanual/grid-mora` publishes the grid of the minimum
+        usable altitudes, as polygons and as labels, for the view of the map.
+- [x] The picker of the files of the computer of the pilot.
+  - [x] `POST /efbx/desktop/upload-picker` opens the window of the selection of
+        a file and answers the file that the pilot chose, with its name and its
+        kind.
+  - [x] The route only answers the requests of the window of efbX, which carry
+        the key of the picker and the address of the connector.
+  - [x] The window of the selection lives in the shell of the port, which opens
+        the dialogue of Win32 on a thread of its own.
+- [x] The live activity of the flight.
+  - [x] `POST /efbx/liveactivity/register` keeps the registration of the live
+        activity of the flight that the phone of the pilot shows, and it accepts
+        only the registration of the flight that the connector follows.
+- [x] The development taxi-in of the flight.
+  - [x] `POST /efbx/dev/flights/taxi-in` exercises the arrival and the
+        disembarkation of the flight without flying it, and it accepts only the
+        requests of the computer of the pilot.
+- [x] The diagnostics of the memory of the connector.
+  - [x] `GET /efbx/diagnostics/memory` publishes the memory of the process, the
+        memory of the garbage collector and the memory that the connector tracks
+        by itself.

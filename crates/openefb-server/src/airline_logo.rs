@@ -83,6 +83,23 @@ impl AirlineLogoCache {
         entries.retain(|(key, _)| key != icao);
         entries.push((icao.to_owned(), entry));
     }
+
+    /// The number of the answers and of the bytes that the cache holds.
+    ///
+    /// The original publishes the same numbers in the section of the answers
+    /// of the services of its diagnostics of the memory.
+    pub(crate) fn diagnostics(&self) -> (usize, u64) {
+        let Ok(entries) = self.entries.read() else {
+            return (0, 0);
+        };
+        (
+            entries.len(),
+            entries
+                .iter()
+                .map(|(_, entry)| entry.bytes.len() as u64)
+                .sum::<u64>(),
+        )
+    }
 }
 
 /// The service of the logos of the airlines.

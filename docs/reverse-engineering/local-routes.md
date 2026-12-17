@@ -443,6 +443,229 @@ moves to the moment of the restart. The original writes the flight that ended
 into the logbook of the account and marks it with the reason
 `SIMBRIEF_REIMPORT`.
 
+## `POST /efbx/desktop/upload-picker`
+
+The route opens the window of the selection of a file of the computer of the
+pilot and answers the file that the pilot chose.
+
+The request must come from the window of efbX on the computer of the pilot. It
+must therefore:
+
+- come from the loopback of the computer of the pilot;
+- carry the header `Host` whose value is the address of the connector;
+- carry the header `Origin` whose value is the address of the connector;
+- carry the header `X-EFBX-Picker-Key` whose value is the key of the picker.
+
+A request that does not meet these conditions is refused with `403` and
+without a body.
+
+The header `X-EFBX-Picker-Kind` names the kind of the file that the pilot
+chooses. The original knows a few kinds, and each of them holds its own title,
+its own filter and its own limit:
+
+| The kind | The limit |
+| --- | --- |
+| `navdata` | 256 MB |
+| `chart` | 256 MB |
+| `logbook` | 32 MB |
+| `aircraft` | 32 MB |
+| `photo` | 32 MB |
+
+A kind that the original does not know is refused with `400` and without a
+body.
+
+A picker that is already open is refused with `409` and
+
+```json
+{ "error": "A file picker is already open." }
+```
+
+A file that the pilot did not choose is answered with `204` and without a
+body.
+
+A file that is larger than the limit of the kind is refused with `413` and
+
+```json
+{ "error": "The selected file exceeds the 256 MB limit." }
+```
+
+A file that the connector cannot read, or a window of the pilot that is gone,
+is refused with `500` or `503` and with
+
+```json
+{ "error": "Unable to open or read the selected file." }
+```
+
+A file that the pilot chose is answered with `200`, with the bytes of the file
+and with two headers that describe it:
+
+```text
+Content-Type: image/png
+X-EFBX-File-Name: sky%20over%20the%20sea.png
+```
+
+The name of the file is written with the escapes of the uniform resource
+locator, and the kind of the file is read from the name of the file.
+
+### The seams of the port
+
+- The route uses `file_picker::FilePickerService`, which holds the key of the
+  picker and knows whether a picker is already open.
+- The window of the selection lives in the shell of the port, in
+  `openefb-shell/src/file_picker.rs`. The shell opens the window of .NET with
+  the API of Win32, on a thread of its own, because the window of GPUI must
+  not wait.
+
+## `POST /efbx/liveactivity/register`
+
+The route keeps the registration of the live activity of the flight that the
+phone of the pilot shows.
+
+The body is a document of JSON:
+
+```json
+{
+  "activityName": "EfbxFlightActivity",
+  "flightId": "a-flight-1",
+  "pushToken": "0123abcd…",
+  "environment": "production",
+  "airlineLogoPath": "file:///C:/…/logo.png",
+  "aircraftIconPath": "file:///C:/…/icon.png"
+}
+```
+
+The original only accepts the registration of the activity of efbX, so the field
+`activityName` must be `EfbxFlightActivity`. The field `flightId` must hold
+between one and a hundred and twenty-eight characters of the letters, of the
+numbers, of the points, of the dashes and of the underlines. The field
+`pushToken` must hold between sixty-four and five hundred and twelve
+characters of the hexadecimal digits. The field `environment` must be
+`development` or `production`. The paths of the logo and of the icon must be
+paths of the computer of the pilot, and they must not be longer than a
+thousand and twenty-four characters.
+
+A registration that the original refuses is answered with `400` and
+
+```json
+{ "success": false, "error": "invalid_live_activity_registration" }
+```
+
+A body that the original cannot read is answered with `400` and
+
+```json
+{ "success": false, "error": "invalid_json" }
+```
+
+A body that is larger than four kilobytes is answered with `413` and
+
+```json
+{ "success": false, "error": "payload_too_large" }
+```
+
+A registration of another flight than the flight that the connector follows now
+is answered with `409` and
+
+```json
+{ "success": false, "error": "flight_mismatch" }
+```
+
+A successful registration is answered with `202` and
+
+```json
+{ "success": true }
+```
+
+### The seams of the port
+
+- The route keeps the registration in `live_activity::LiveActivityService`, and
+  `ServerHandle::live_activity_registration` reads it, so that the shell may
+  show the live activity of the flight.
+
+## `POST /efbx/dev/flights/taxi-in`
+
+The route exercises the arrival and the disembarkation of the flight without
+flying it. It is the route that the developers of efbX use.
+
+The route only accepts the requests of the computer of the pilot. A request
+that comes from another computer is refused with `403` and
+
+```json
+{ "success": false, "error": "development_endpoint_local_only" }
+```
+
+A request that the tracker of the flight refuses is answered with `409` and
+with the message of the exception of the original.
+
+A successful request is answered with `200` and
+
+```json
+{
+  "success": true,
+  "development": true,
+  "message": "Stop and shut down all engines to exercise normal arrival and disembarkation."
+}
+```
+
+### The seams of the port
+
+- The route uses `development::taxi_in`, which asks the tracker of the flight
+  to begin the taxi-in of the flight.
+
+## `GET /efbx/diagnostics/memory`
+
+The route publishes a picture of the memory that the connector uses: the
+memory of the process, the memory of the garbage collector of .NET and the
+memory that the connector tracks by itself.
+
+The answer holds four sections:
+
+```json
+{
+  "capturedUtc": "2026-12-17T10:11:12.1234567Z",
+  "note": "Directly tracked bytes include retained strings and byte buffers only; object graphs and native allocations are measured by the GC/process totals.",
+  "process": {
+    "pid": 1234,
+    "ProcessName": "openefb",
+    "workingSetBytes": 12345678,
+    "privateMemoryBytes": 23456789,
+    "virtualMemoryBytes": 34567890,
+    "peakWorkingSetBytes": 45678901,
+    "HandleCount": 567,
+    "threadCount": 12,
+    "is64Bit": true
+  },
+  "managed": {
+    "liveHeapBytes": 1234567,
+    "totalAllocatedBytes": 2345678,
+    "generations": []
+  },
+  "tracked": {
+    "directlyTrackedBytes": 123456,
+    "appArchives": { "count": 1, "zipBytes": 1234, "decompressedEntryBytes": 5678 },
+    "chartPdfs": { "count": 2 },
+    "flightTracker": { "logbookCacheLoaded": true }
+  }
+}
+```
+
+The answer is never kept in the cache:
+
+```text
+Cache-Control: no-store, no-cache, must-revalidate, max-age=0
+Pragma: no-cache
+```
+
+### The seams of the port
+
+- The section of the garbage collector of .NET has no counterpart in Rust, so
+  the port reports the numbers of its own allocator there and leaves the
+  generations empty.
+- The section of the memory that is tracked reads the stores of the state of
+  the server: the archives of the applications, the cache of the charts, the
+  runways, the airports, the regions, the grid of the minimum usable
+  altitudes, the data of WF2024, the logos of the airlines, the pictures of the
+  aircraft and the tracker of the flight.
+
 ## The seams of the port
 
 - The route of the usage keeps its counters in `analytics::Usage` of the state

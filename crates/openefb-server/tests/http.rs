@@ -263,6 +263,53 @@ fn bootstrap_token(response: &HttpResponse) -> String {
     body[start..end].to_owned()
 }
 
+/// The key of the picker of the files that the frontend of the shell carries.
+///
+/// The original writes the key of the picker into the script that it adds to
+/// every page of the window of efbX, so the test reads it from the page.
+fn picker_key(response: &HttpResponse) -> String {
+    let body = String::from_utf8_lossy(&response.body);
+    let marker = "'X-EFBX-Picker-Key': '";
+    let start = body.find(marker).expect("the key of the picker") + marker.len();
+    let end = body[start..]
+        .find('\'')
+        .expect("the end of the key of the picker")
+        + start;
+    body[start..end].to_owned()
+}
+
+/// Writes a request that names another authority of the host.
+///
+/// The picker of the files only answers the request of the window of efbX,
+/// which reaches the connector under the fixed address of the connector, so
+/// the test names that address in the header of the host.
+fn http_post_to_authority(
+    address: SocketAddr,
+    authority: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> HttpResponse {
+    let mut stream = TcpStream::connect(address).expect("connect to OpenEFB server");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("set read timeout");
+    write!(stream, "POST {path} HTTP/1.1\r\nHost: {authority}\r\n").expect("write request");
+    write!(stream, "Connection: close\r\n").expect("write request headers");
+    for (name, value) in headers {
+        write!(stream, "{name}: {value}\r\n").expect("write request header");
+    }
+    write!(stream, "Content-Length: {}\r\n", body.len()).expect("write content length");
+    write!(stream, "\r\n").expect("finish request headers");
+    stream.write_all(body).expect("write request body");
+
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .expect("read HTTP response");
+    parse_response(response)
+}
+
 fn response_cookie(response: &HttpResponse, name: &str) -> String {
     let cookie = response.header("set-cookie").expect("response cookie");
     cookie
@@ -1289,19 +1336,17 @@ fn reports_an_unknown_post_endpoint_like_the_original() {
         Some("page_not_allowed")
     );
 
-    // A registered route whose handler is not ported yet is reported
-    // separately, so it never looks like an unknown endpoint.
+    // Every registered route of the original is ported, so the request of the
+    // picker of the files now reaches the handler of the port, which refuses
+    // the request that does not come from the window of efbX.
     let unported = http_post(
         server.local_addr,
         "/efbx/desktop/upload-picker",
         &[("X-EFBX-Access", &token)],
         b"{}",
     );
-    assert_eq!(unported.status, 501);
-    assert_eq!(
-        unported.body,
-        br#"{"success":false,"error":"not_implemented","path":"/efbx/desktop/upload-picker"}"#
-    );
+    assert_eq!(unported.status, 403);
+    assert!(unported.body.is_empty());
 
     server.shutdown();
 }
@@ -12985,6 +13030,22 @@ fn write_simbrief_settings(app_data: &Path, user_id: &str, simbrief_id: &str) {
 }
 
 #[test]
+fn refuses_a_headerless_refresh_of_simbrief_before_it_reaches_the_service() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+
+    let refresh = http_request(server.local_addr, "GET", "/efbx/simbrief/refresh", &[]);
+    assert_eq!(refresh.status, 403);
+    assert_eq!(refresh.header("x-efbx-access-error"), Some("missing_token"));
+    assert_eq!(
+        refresh.body,
+        br#"{"success":false,"error":"access_denied"}"#
+    );
+
+    server.shutdown();
+}
+
+#[test]
 fn refreshes_the_plan_of_simbrief_and_serves_it_again() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
@@ -13679,6 +13740,15 @@ impl openefb_server::PathPicker for FixedPathPicker {
         _current: Option<&'a Path>,
         _title: &'a str,
         _key: &'a str,
+    ) -> openefb_server::PathPickerAnswer<'a> {
+        let answer = self.answer.clone();
+        Box::pin(async move { Ok(answer) })
+    }
+
+    fn pick_file<'a>(
+        &'a self,
+        _title: &'a str,
+        _filter: &'a str,
     ) -> openefb_server::PathPickerAnswer<'a> {
         let answer = self.answer.clone();
         Box::pin(async move { Ok(answer) })
@@ -18189,6 +18259,1390 @@ fn refuses_the_query_of_the_airspaces_that_it_cannot_read() {
     let body: serde_json::Value =
         serde_json::from_slice(&response.body).expect("valid answer JSON");
     assert_eq!(body["error"], serde_json::json!("invalid_airspace_query"));
+
+    server.shutdown();
+}
+
+/// A picture of PNG that the tests may send to the connector.
+fn test_picture() -> Vec<u8> {
+    let picture = image::RgbaImage::new(8, 8);
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(picture)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("encode the test picture");
+    bytes
+}
+
+/// The settings of an account that holds an access code.
+fn account_settings(app_data: &Path) {
+    fs::write(
+        app_data.join("Settings.json"),
+        br#"{"root":{"accessCode":"stored-access-token","loggedInUserID":"12345"}}"#,
+    )
+    .expect("write the settings file");
+}
+
+#[test]
+fn keeps_the_access_code_of_the_sign_in_of_the_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/auth",
+        &[("X-EFBX-Access", &token)],
+        br#"{"token":"fresh-access-code","refresh_token":"fresh-refresh","remember":"true"}"#,
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("text/plain"));
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Access token saved. Restarting app..."
+    );
+
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(app_data.join("Settings.json")).expect("read"))
+            .expect("valid settings JSON");
+    assert_eq!(
+        settings["root"]["accessCode"],
+        serde_json::json!("fresh-access-code")
+    );
+    assert_eq!(
+        settings["root"]["refreshToken"],
+        serde_json::json!("fresh-refresh")
+    );
+    assert_eq!(settings["root"]["temp_refreshToken"], serde_json::json!(""));
+
+    // The original starts the application again, so that the session of the
+    // account uses the new access code.
+    assert!(server.has_gui_command());
+
+    // The original keeps the token of the renewal only while the pilot does
+    // not ask the connector to remember it.
+    let response = http_post(
+        server.local_addr,
+        "/auth",
+        &[("X-EFBX-Access", &token)],
+        br#"{"token":"another-access-code","refresh_token":"temporary-refresh"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(app_data.join("Settings.json")).expect("read"))
+            .expect("valid settings JSON");
+    assert_eq!(
+        settings["root"]["accessCode"],
+        serde_json::json!("another-access-code")
+    );
+    assert_eq!(
+        settings["root"]["temp_refreshToken"],
+        serde_json::json!("temporary-refresh")
+    );
+    assert_eq!(settings["root"]["refreshToken"], serde_json::json!(""));
+
+    // The original refuses the body without a token.
+    let response = http_post(
+        server.local_addr,
+        "/auth",
+        &[("X-EFBX-Access", &token)],
+        br#"{"refresh_token":"a-refresh"}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Missing 'token' in JSON."
+    );
+
+    // The original refuses the body that is not a document of JSON.
+    let response = http_post(
+        server.local_addr,
+        "/auth",
+        &[("X-EFBX-Access", &token)],
+        b"not json",
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Invalid JSON format."
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn validates_and_renews_the_token_of_vatsim() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![
+        MockAnswer::json(
+            "POST",
+            "/token",
+            200,
+            r#"{"access_token":"fresh-access","refresh_token":"fresh-refresh"}"#,
+        ),
+        MockAnswer::json("GET", "/user", 200, r#"{"id":4321,"name":"Test Pilot"}"#),
+    ]);
+    server.set_vatsim_endpoints(
+        Some(format!("http://{}/token", service.address)),
+        Some(format!("http://{}/user", service.address)),
+    );
+
+    // The original refuses the validation without a token.
+    let response = http_post(
+        server.local_addr,
+        "/oauth/vatsim/validate",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["valid"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("missing_access_token"));
+
+    // The original asks the service of VATSIM for the profile of the pilot.
+    let response = http_post(
+        server.local_addr,
+        "/oauth/vatsim/validate",
+        &[("X-EFBX-Access", &token)],
+        br#"{"accessToken":"pilot-token"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["valid"], serde_json::json!(true));
+    assert_eq!(body["user"]["id"], serde_json::json!(4321));
+    let requests = service.requests();
+    assert!(
+        requests.iter().any(|request| request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer pilot-token")),
+        "the requests: {requests:?}"
+    );
+
+    // The original refuses the renewal without a token of renewal.
+    let response = http_post(
+        server.local_addr,
+        "/oauth/vatsim/refresh",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("missing_refresh_token"));
+
+    // The original renews the token of VATSIM and asks again for the profile.
+    let response = http_post(
+        server.local_addr,
+        "/oauth/vatsim/refresh",
+        &[("X-EFBX-Access", &token)],
+        br#"{"refreshToken":"old-refresh"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["accessToken"], serde_json::json!("fresh-access"));
+    assert_eq!(body["refreshToken"], serde_json::json!("fresh-refresh"));
+    assert_eq!(body["user"]["id"], serde_json::json!(4321));
+    let requests = service.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("grant_type=refresh_token")),
+        "the requests: {requests:?}"
+    );
+
+    // The original forgets the connection of VATSIM.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/vatsim/disconnect",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["connected"], serde_json::json!(false));
+
+    server.shutdown();
+}
+
+#[test]
+fn forgets_the_connection_of_vatsim_when_the_renewal_fails() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![MockAnswer::bytes(
+        "POST",
+        "/token",
+        500,
+        "text/plain",
+        b"the token expired",
+    )]);
+    server.set_vatsim_endpoints(
+        Some(format!("http://{}/token", service.address)),
+        Some(format!("http://{}/user", service.address)),
+    );
+
+    // The original forgets the connection of VATSIM and answers that it did.
+    let response = http_post(
+        server.local_addr,
+        "/oauth/vatsim/refresh",
+        &[("X-EFBX-Access", &token)],
+        br#"{"refreshToken":"expired-refresh"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("refresh_failed"));
+    assert_eq!(body["cleared"], serde_json::json!(true));
+
+    server.shutdown();
+}
+
+#[test]
+fn changes_the_name_of_the_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    account_settings(&app_data);
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "POST",
+        "/updateUsername.php",
+        200,
+        r#"{"success":true,"username":"new_name"}"#,
+    )]);
+    server.set_user_profile_origin(Some(format!("http://{}/", service.address)));
+
+    // The original refuses a name that it may not use.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/settings/username",
+        &[("X-EFBX-Access", &token)],
+        br#"{"username":"a"}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(body["error"], serde_json::json!("invalid_username"));
+
+    // The original asks the backend of efbX for the new name of the account.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/settings/username",
+        &[("X-EFBX-Access", &token)],
+        br#"{"username":"new_name"}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["username"], serde_json::json!("new_name"));
+    let requests = service.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("username=new_name")),
+        "the requests: {requests:?}"
+    );
+    assert!(
+        requests.iter().any(|request| request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer stored-access-token")),
+        "the requests: {requests:?}"
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn keeps_the_picture_of_the_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    account_settings(&app_data);
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "POST",
+        "/updateProfileImage.php",
+        200,
+        r#"{"success":true}"#,
+    )]);
+    server.set_user_profile_origin(Some(format!("http://{}/", service.address)));
+
+    // The original refuses the body without a picture.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/settings/profileimage",
+        &[("X-EFBX-Access", &token)],
+        b"{}",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("missing_or_oversized_image")
+    );
+
+    // The original cuts the picture of the account to a square of a hundred
+    // pixels and asks the backend of efbX to keep it.
+    let data_url = format!("data:image/png;base64,{}", BASE64.encode(test_picture()));
+    let request = serde_json::json!({ "dataUrl": data_url }).to_string();
+    let response = http_post(
+        server.local_addr,
+        "/efbx/settings/profileimage",
+        &[("X-EFBX-Access", &token)],
+        request.as_bytes(),
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["width"], serde_json::json!(100));
+    assert_eq!(body["height"], serde_json::json!(100));
+    assert_eq!(body["mimeType"], serde_json::json!("image/png"));
+    assert!(
+        body["userImg"]
+            .as_str()
+            .is_some_and(|picture| picture.starts_with("iVBOR")),
+        "the picture of the account"
+    );
+    let requests = service.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("userImg=iVBOR")),
+        "the requests: {requests:?}"
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn uploads_the_background_of_the_pilot() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    // The original refuses the body that holds no picture.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/image/upload",
+        &[("X-EFBX-Access", &token), ("Content-Type", "image/png")],
+        b"",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("missing_image_data"));
+
+    // The original refuses the body of another kind.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/image/upload",
+        &[("X-EFBX-Access", &token), ("Content-Type", "text/plain")],
+        b"hello",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("unsupported_upload_content_type")
+    );
+
+    // The original refuses the bytes that are not a picture.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/image/upload",
+        &[("X-EFBX-Access", &token), ("Content-Type", "image/png")],
+        b"not a picture",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("unsupported_image_type"));
+
+    // The original keeps the picture of the background.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/image/upload",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Content-Type", "image/png"),
+            ("X-File-Name", "sky.png"),
+        ],
+        &test_picture(),
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["backgroundImg"], serde_json::json!("custom"));
+    assert_eq!(body["fileName"], serde_json::json!("sky.png"));
+    assert_eq!(body["mimeType"], serde_json::json!("image/png"));
+
+    // The original keeps the picture in the file of the background.
+    let stored: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(app_data.join("img").join("bg.json")).expect("read the background"),
+    )
+    .expect("valid background JSON");
+    assert_eq!(stored["fileName"], serde_json::json!("sky.png"));
+    assert_eq!(stored["mimeType"], serde_json::json!("image/png"));
+    assert!(stored["dataUrl"]
+        .as_str()
+        .is_some_and(|data| data.starts_with("data:image/png;base64,")));
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn shows_the_picture_of_the_aircraft() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "POST",
+        "/planespotters.php",
+        200,
+        r#"{"success":true,"image_src":"https://cdn.planespotters.net/photo.jpg","photographer":"A Photographer"}"#,
+    )]);
+    server.set_aircraft_image_origin(Some(format!(
+        "http://{}/planespotters.php",
+        service.address
+    )));
+
+    // The original writes the registration without its spaces and its dashes.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/aircraft/image?registration=g-abcd",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["source"], serde_json::json!("planespotters"));
+    assert_eq!(body["regNo"], serde_json::json!("GABCD"));
+    assert_eq!(
+        body["image_src"],
+        serde_json::json!("https://cdn.planespotters.net/photo.jpg")
+    );
+    assert_eq!(
+        body["thumbnail_large"]["src"],
+        serde_json::json!("https://cdn.planespotters.net/photo.jpg")
+    );
+    assert_eq!(body["photographer"], serde_json::json!("A Photographer"));
+    let requests = service.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("dataReg=GABCD")),
+        "the requests: {requests:?}"
+    );
+
+    // The original refuses a registration that it does not know.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/aircraft/image?registration=!!",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_registration"));
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_table_of_the_scores_of_the_game() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![
+        MockAnswer::json(
+            "GET",
+            "/flappybirdLeaderboard.php",
+            200,
+            r#"{"scores":[{"userID":12345,"score":42}]}"#,
+        ),
+        MockAnswer::json(
+            "POST",
+            "/flappybirdStoreScore.php",
+            200,
+            r#"{"stored":true}"#,
+        ),
+    ]);
+    server.set_flappybird_origins(
+        Some(format!("http://{}/", service.address)),
+        Some(format!("http://{}/", service.address)),
+    );
+
+    // The original publishes the table of the scores as the service gives it.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flappybird/leaderboard?userID=12345",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate, max-age=0")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["scores"][0]["score"], serde_json::json!(42));
+
+    // The original refuses an identifier of the account that it does not know.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flappybird/leaderboard?userID=abc",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_user_id"));
+
+    // The original stores the score of the pilot.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flappybird/storescore",
+        &[("X-EFBX-Access", &token)],
+        br#"{"userID":12345,"score":42}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["stored"], serde_json::json!(true));
+    let requests = service.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("score=42") && request.contains("userID=12345")),
+        "the requests: {requests:?}"
+    );
+
+    // The original refuses a score without an account.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flappybird/storescore",
+        &[("X-EFBX-Access", &token)],
+        br#"{"score":42}"#,
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        "Missing or invalid userID or score"
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_removed_navigation_data_of_the_trial() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    for path in [
+        "/efbx/lido/waypoints",
+        "/efbx/lido/waypoints/status",
+        "/efbx/lido/navaids",
+        "/efbx/lido/navaids/status",
+    ] {
+        let response = http_request(server.local_addr, "GET", path, &[("X-EFBX-Access", &token)]);
+        assert_eq!(response.status, 410, "{path}");
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("valid answer JSON");
+        assert_eq!(
+            body["error"],
+            serde_json::json!("Trial navigation data has been removed."),
+            "{path}"
+        );
+    }
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_scenery_that_is_installed() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original publishes the snapshot of the scenery that it knows.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/scenery/installed",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert!(body["Success"].is_boolean());
+    assert_eq!(body["Count"], serde_json::json!(0));
+    assert!(body["Items"].as_array().is_some());
+
+    // The original reads the folders of the simulators again.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/scenery/installed/rescan",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert!(body["Reason"].is_string());
+    assert!(body["ScannedAtUtc"].is_string());
+
+    server.shutdown();
+}
+
+#[test]
+fn lends_the_ticket_of_the_map_of_the_wind() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    account_settings(&app_data);
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "POST",
+        "/embed-ticket.php",
+        200,
+        r#"{"ticket":"ticket-of-the-pilot"}"#,
+    )]);
+    server.set_windy_origins(
+        Some(format!("http://{}/embed-ticket.php", service.address)),
+        Some("https://windy.example/".to_owned()),
+    );
+
+    // The original lends the ticket only to a frame of its own frontend.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/windy/embed",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 403);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("efbx_iframe_required"));
+
+    // The original sends the pilot to the map of the wind of efbX.
+    let referer = format!("http://{}/", server.local_addr);
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/windy/embed",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Referer", &referer),
+            ("Sec-Fetch-Site", "same-origin"),
+            ("Sec-Fetch-Dest", "iframe"),
+        ],
+    );
+    assert_eq!(response.status, 302);
+    assert_eq!(
+        response.header("location"),
+        Some("https://windy.example/?ticket=ticket-of-the-pilot&v=20261119.2")
+    );
+
+    // The original accepts another version of the map of the wind.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/windy/embed?v=20260101.7",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Referer", &referer),
+            ("Sec-Fetch-Site", "same-origin"),
+            ("Sec-Fetch-Dest", "iframe"),
+        ],
+    );
+    assert_eq!(response.status, 302);
+    assert_eq!(
+        response.header("location"),
+        Some("https://windy.example/?ticket=ticket-of-the-pilot&v=20260101.7")
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_ticket_of_the_map_of_the_wind_without_an_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let referer = format!("http://{}/", server.local_addr);
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/windy/embed",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Referer", &referer),
+            ("Sec-Fetch-Site", "same-origin"),
+            ("Sec-Fetch-Dest", "iframe"),
+        ],
+    );
+    assert_eq!(response.status, 401);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("Not signed in"));
+
+    server.shutdown();
+}
+
+#[test]
+fn relays_the_connections_of_the_flights() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    account_settings(&app_data);
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "GET",
+        "/connections.php",
+        200,
+        r#"{"connections":[{"flight":"BAW123"}]}"#,
+    )]);
+    server
+        .set_flight_connections_origin(Some(format!("http://{}/connections.php", service.address)));
+
+    // The original relays the answer of the backend of efbX unchanged.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flight/connections?airport=EGLL&arrivalUtc=2026-01-01T12:00:00Z",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("cache-control"),
+        Some("private, max-age=300")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["connections"][0]["flight"],
+        serde_json::json!("BAW123")
+    );
+    let requests = service.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("airport=EGLL")
+                && request.contains("minimumMinutes=60")
+                && request.contains("windowMinutes=300")),
+        "the requests: {requests:?}"
+    );
+
+    // The original refuses the airport that it does not know.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flight/connections?airport=EGLLL&arrivalUtc=2026-01-01T12:00:00Z",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+
+    // The original refuses the moment that it cannot read.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flight/connections?airport=EGLL&arrivalUtc=the-morning",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+
+    // The original accepts only the reading of the connections, so the access
+    // policy of the original refuses the request of another method.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/flight/connections",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(
+        response.header("x-efbx-access-error"),
+        Some("page_not_allowed")
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_connections_of_the_flights_without_an_account() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flight/connections?airport=EGLL&arrivalUtc=2026-01-01T12:00:00Z",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 401);
+
+    server.shutdown();
+}
+
+#[test]
+fn answers_the_magnetic_track_of_the_legs() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original answers the magnetic track of every leg of the flight.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigation/magnetictrack",
+        &[("X-EFBX-Access", &token)],
+        br#"{"legs":[{"latitude":51.4778,"longitude":-0.0015,"altitudeFeet":35000,"date":"2026-06-01","trueTrack":90}]}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["ok"], serde_json::json!(true));
+    assert_eq!(body["model"], serde_json::json!("WMM2025"));
+    let result = &body["results"][0];
+    assert_eq!(result["index"], serde_json::json!(0));
+    assert_eq!(result["trueTrack"], serde_json::json!(90.0));
+    // The original answers the magnetic track of the leg of Heathrow with the
+    // declination of the model of 2025, which is 1.1701 degrees to the east.
+    assert_eq!(result["declination"], serde_json::json!(1.1701));
+    assert_eq!(result["magneticTrack"], serde_json::json!(88.8299));
+    assert_eq!(
+        result["magneticTrackRounded"],
+        serde_json::json!(89),
+        "{result:?}"
+    );
+    assert!(result["declination"].as_f64().is_some());
+    assert!(
+        result["variation"]
+            .as_str()
+            .is_some_and(|variation| variation.ends_with('E') || variation.ends_with('W')),
+        "the variation: {result:?}"
+    );
+
+    // The original refuses the legs that it may not answer.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigation/magnetictrack",
+        &[("X-EFBX-Access", &token)],
+        br#"{"legs":[]}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Supply between 1 and 500 legs.")
+    );
+
+    // The original refuses the place that lies outside of the world.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigation/magnetictrack",
+        &[("X-EFBX-Access", &token)],
+        br#"{"legs":[{"latitude":200.0,"longitude":0.0,"altitudeFeet":1000,"date":"2026-06-01","trueTrack":90}]}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Invalid values for leg 1. Latitude must be -90..90, longitude -180..180, and altitude -2,000..100,000 ft.")
+    );
+
+    // The original refuses the moment that the model does not know.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigation/magnetictrack",
+        &[("X-EFBX-Access", &token)],
+        br#"{"legs":[{"latitude":51.0,"longitude":0.0,"altitudeFeet":1000,"date":"2024-06-01","trueTrack":90}]}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!(
+            "Invalid date for leg 1. WMM2025 accepts ISO dates from 2025-01-01 through 2029-12-31."
+        )
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn answers_the_forecast_of_the_wind_of_the_legs() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    let service = MockOrigin::start(vec![MockAnswer::json(
+        "GET",
+        "/forecast",
+        200,
+        r#"[{"current":{"time":"2026-06-01T12:00","wind_speed_850hPa":10.0,"wind_direction_850hPa":270.0,"wind_speed_800hPa":20.0,"wind_direction_800hPa":280.0,"geopotential_height_850hPa":1500.0,"geopotential_height_800hPa":1900.0,"temperature_850hPa":288.0,"temperature_800hPa":285.0}}]"#,
+    )]);
+    server.set_open_meteo_origin(Some(format!("http://{}/forecast", service.address)));
+
+    // The original asks Open-Meteo for the two levels of pressure that
+    // surround the altitude of the leg.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigation/winds",
+        &[("X-EFBX-Access", &token)],
+        br#"{"legs":[{"latitude":51.5,"longitude":-0.1,"altitudeFeet":5000}]}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["ok"], serde_json::json!(true));
+    assert_eq!(body["source"], serde_json::json!("Open-Meteo"));
+    assert_eq!(body["units"], serde_json::json!("knots"));
+    let result = &body["results"][0];
+    assert_eq!(result["ok"], serde_json::json!(true));
+    assert_eq!(result["index"], serde_json::json!(0));
+    assert_eq!(result["lowerPressureHpa"], serde_json::json!(850));
+    assert_eq!(result["upperPressureHpa"], serde_json::json!(800));
+    assert_eq!(
+        result["forecastTime"],
+        serde_json::json!("2026-06-01T12:00")
+    );
+    assert!(result["windSpeedKnots"].as_f64().is_some());
+    assert!(result["windDirectionRounded"].as_i64().is_some());
+    let requests = service.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("wind_speed_850hPa")
+                && request.contains("wind_speed_800hPa")
+                && request.contains("wind_speed_unit=kn")),
+        "the requests: {requests:?}"
+    );
+
+    // The original refuses the legs that it may not answer.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/navigation/winds",
+        &[("X-EFBX-Access", &token)],
+        br#"{"legs":[]}"#,
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Supply between 1 and 500 legs.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn answers_the_cells_of_the_minimum_usable_altitudes() {
+    let frontend = TestFrontend::create();
+    let folder = frontend.root.join("routemanual").join("json");
+    fs::create_dir_all(&folder).expect("create the folder of the grid");
+    fs::write(
+        folder.join("gridmora.json"),
+        br#"[{"type":"table","name":"gridmora","data":[{"Latitude":"N51-00-00","Longitude":"W001-00-00","IdNum":"1234","alt1":"2500","alt2":"3000"}]}]"#,
+    )
+    .expect("write the table of the grid");
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original refuses the viewport that it cannot read.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/routemanual/grid-mora?west=-2&south=50",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("west, south, east and north are required")
+    );
+
+    // The original answers the cells of the grid and their labels.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/routemanual/grid-mora?west=-2&south=50&east=0&north=52",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("cache-control"),
+        Some("private, max-age=300")
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["count"], serde_json::json!(2));
+    assert_eq!(
+        body["cells"]["type"],
+        serde_json::json!("FeatureCollection")
+    );
+    assert_eq!(
+        body["labels"]["type"],
+        serde_json::json!("FeatureCollection")
+    );
+    let cell = &body["cells"]["features"][0];
+    assert_eq!(cell["properties"]["id"], serde_json::json!("1234-alt1"));
+    assert_eq!(cell["properties"]["moraFeet"], serde_json::json!(2500));
+    assert_eq!(cell["properties"]["moraMain"], serde_json::json!("2"));
+    assert_eq!(cell["properties"]["moraSup"], serde_json::json!("5"));
+    assert_eq!(cell["geometry"]["type"], serde_json::json!("Polygon"));
+
+    server.shutdown();
+}
+
+#[test]
+fn reports_the_grid_of_the_minimum_usable_altitudes_that_is_missing() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original answers that the table of the grid is not there.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/routemanual/grid-mora?west=-2&south=50&east=0&north=52",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 404);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("Grid MORA data is unavailable")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn opens_the_picker_of_the_files_of_the_frontend() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original writes the key of the picker into the page of the window.
+    let index = http_request(server.local_addr, "GET", "/", &[("X-EFBX-Access", &token)]);
+    let key = picker_key(&index);
+
+    // The original refuses the request that does not carry the key.
+    let response = http_post_to_authority(
+        server.local_addr,
+        "localhost:35810",
+        "/efbx/desktop/upload-picker",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", "http://localhost:35810"),
+            ("X-EFBX-Picker-Key", "0000"),
+            ("X-EFBX-Picker-Kind", "profile"),
+        ],
+        b"",
+    );
+    assert_eq!(response.status, 403);
+
+    // The original refuses the kind of the file that it does not know.
+    let response = http_post_to_authority(
+        server.local_addr,
+        "localhost:35810",
+        "/efbx/desktop/upload-picker",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", "http://localhost:35810"),
+            ("X-EFBX-Picker-Key", &key),
+            ("X-EFBX-Picker-Kind", "nothing"),
+        ],
+        b"",
+    );
+    assert_eq!(response.status, 400);
+
+    // The original answers the cancellation of the pilot with the number 204.
+    server.set_path_picker(Arc::new(FixedPathPicker { answer: None }));
+    let response = http_post_to_authority(
+        server.local_addr,
+        "localhost:35810",
+        "/efbx/desktop/upload-picker",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", "http://localhost:35810"),
+            ("X-EFBX-Picker-Key", &key),
+            ("X-EFBX-Picker-Kind", "profile"),
+        ],
+        b"",
+    );
+    assert_eq!(response.status, 204);
+
+    // The original sends the file that the pilot chose.
+    let chosen = test_app_data().join("chosen picture.png");
+    fs::write(&chosen, test_picture()).expect("write the chosen file");
+    server.set_path_picker(Arc::new(FixedPathPicker {
+        answer: Some(chosen.clone()),
+    }));
+    let response = http_post_to_authority(
+        server.local_addr,
+        "localhost:35810",
+        "/efbx/desktop/upload-picker",
+        &[
+            ("X-EFBX-Access", &token),
+            ("Origin", "http://localhost:35810"),
+            ("X-EFBX-Picker-Key", &key),
+            ("X-EFBX-Picker-Kind", "profile"),
+        ],
+        b"",
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("image/png"));
+    assert_eq!(
+        response.header("x-efbx-file-name"),
+        Some("chosen%20picture.png")
+    );
+    assert_eq!(response.body, test_picture());
+
+    let _ = fs::remove_dir_all(chosen.parent().expect("the folder of the file"));
+    server.shutdown();
+}
+
+#[test]
+fn registers_the_live_activity_of_the_flight() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+    let push_token = "a".repeat(64);
+
+    // The original refuses the body that is not a document of JSON.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/liveactivity/register",
+        &[("X-EFBX-Access", &token)],
+        b"not json",
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("invalid_json"));
+
+    // The original refuses the registration that it does not know.
+    let request = serde_json::json!({
+        "activityName": "OtherActivity",
+        "flightId": "a-flight",
+        "pushToken": push_token,
+        "environment": "production",
+    })
+    .to_string();
+    let response = http_post(
+        server.local_addr,
+        "/efbx/liveactivity/register",
+        &[("X-EFBX-Access", &token)],
+        request.as_bytes(),
+    );
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(
+        body["error"],
+        serde_json::json!("invalid_live_activity_registration")
+    );
+
+    // The original accepts only the registration of the flight that it follows.
+    let request = serde_json::json!({
+        "activityName": "EfbxFlightActivity",
+        "flightId": "a-flight",
+        "pushToken": push_token,
+        "environment": "production",
+    })
+    .to_string();
+    let response = http_post(
+        server.local_addr,
+        "/efbx/liveactivity/register",
+        &[("X-EFBX-Access", &token)],
+        request.as_bytes(),
+    );
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["error"], serde_json::json!("flight_mismatch"));
+
+    // The original accepts the registration of the flight that it follows.
+    server.publish_sim_state(
+        FlightMoment {
+            utc: SystemTime::now(),
+            latitude: 51.47,
+            longitude: -0.4543,
+            altitude_ft: 0.0,
+            ground_speed_kt: 0.0,
+            on_ground: true,
+            vertical_speed_fps: 0.0,
+            engines_running: vec![true],
+        }
+        .state(),
+    );
+    let current = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/flights/current",
+        &[("X-EFBX-Access", &token)],
+    );
+    let current: serde_json::Value =
+        serde_json::from_slice(&current.body).expect("valid flight JSON");
+    let flight_id = current["Id"]
+        .as_str()
+        .expect("the identifier of the flight");
+    let request = serde_json::json!({
+        "activityName": "EfbxFlightActivity",
+        "flightId": flight_id,
+        "pushToken": push_token,
+        "environment": "production",
+        "airlineLogoPath": "file:///C:/efbX/logo.png",
+        "aircraftIconPath": "file:///C:/efbX/aircraft.png",
+    })
+    .to_string();
+    let response = http_post(
+        server.local_addr,
+        "/efbx/liveactivity/register",
+        &[("X-EFBX-Access", &token)],
+        request.as_bytes(),
+    );
+    assert_eq!(response.status, 202);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    let registration = server
+        .live_activity_registration()
+        .expect("the registration of the live activity");
+    assert_eq!(registration.flight_id, flight_id);
+    assert_eq!(registration.environment, "production");
+
+    server.shutdown();
+}
+
+#[test]
+fn refuses_the_development_taxi_in_without_a_flight() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original refuses the arrival that has no flight to arrive.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/dev/flights/taxi-in",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(response.status, 409);
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], serde_json::json!(false));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("No active flight is being tracked.")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn publishes_the_diagnostics_of_the_memory() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let token = shell_token(&server);
+
+    // The original publishes the memory of the connector.
+    let response = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/diagnostics/memory",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert!(body["capturedUtc"].is_string());
+    assert!(body["note"].is_string());
+    assert!(body["process"]["pid"].as_u64().is_some());
+    assert!(body["process"]["workingSetBytes"].as_u64().is_some());
+    assert!(body["process"]["privateMemoryBytes"].as_u64().is_some());
+    assert!(body["process"]["virtualMemoryBytes"].as_u64().is_some());
+    assert!(body["process"]["HandleCount"].as_u64().is_some());
+    assert!(body["process"]["threadCount"].as_u64().is_some());
+    assert_eq!(body["process"]["is64Bit"], serde_json::json!(true));
+    assert!(body["managed"]["liveHeapBytes"].as_u64().is_some());
+    assert!(body["managed"]["totalAllocatedBytes"].as_u64().is_some());
+    assert!(body["tracked"]["directlyTrackedBytes"].as_u64().is_some());
+    assert!(body["tracked"]["chartPdfs"]["count"].as_u64().is_some());
+    assert!(body["tracked"]["flightTracker"]["logbookCacheLoaded"].is_boolean());
+
+    // The original accepts only the reading and the heading, so the access
+    // policy of the original refuses the request of another method.
+    let response = http_post(
+        server.local_addr,
+        "/efbx/diagnostics/memory",
+        &[("X-EFBX-Access", &token)],
+        b"",
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(
+        response.header("x-efbx-access-error"),
+        Some("page_not_allowed")
+    );
 
     server.shutdown();
 }

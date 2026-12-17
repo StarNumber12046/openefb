@@ -121,6 +121,15 @@ pub trait PathPicker: Send + Sync {
         title: &'a str,
         key: &'a str,
     ) -> PathPickerAnswer<'a>;
+
+    /// Asks the pilot for a file and returns the file that was chosen.
+    ///
+    /// The original opens the dialog of the file system for the picture of
+    /// the account, for the background of the application and for the export
+    /// of Volanta. The port keeps the dialog behind the same seam.
+    fn pick_file<'a>(&'a self, _title: &'a str, _filter: &'a str) -> PathPickerAnswer<'a> {
+        Box::pin(async { Err("gui_not_available".to_owned()) })
+    }
 }
 
 /// The picker of a connector that has no window.

@@ -440,6 +440,46 @@ pub(crate) struct SimBriefRestartPlan {
     pub destination_lat_long: Option<[f64; 2]>,
 }
 
+/// The result of the development taxi-in of the flight of the pilot.
+///
+/// The original answers the development taxi-in with the identifier of the
+/// flight and with the phase of the flight.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DevelopmentTaxiIn {
+    /// The identifier of the flight that the connector follows.
+    pub flight_id: String,
+    /// The phase of the flight.
+    pub flight_phase: String,
+}
+
+/// The memory that the tracker of the flight uses.
+///
+/// The original publishes the same numbers in the section of the tracker of
+/// the flight of its diagnostics of the memory.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FlightTrackerMemorySnapshot {
+    /// Whether the logbook of the account is held in memory.
+    pub logbook_cache_loaded: bool,
+    /// The number of the bytes of the logbook in memory.
+    pub logbook_cached_json_bytes: u64,
+    /// The number of the bytes of the file of the logbook.
+    pub logbook_file_bytes: u64,
+    /// The number of the airports of the logbook in memory.
+    pub logbook_airport_code_count: usize,
+    /// The number of the places of the logbook in memory.
+    pub logbook_location_count: usize,
+    /// The number of the dates of the logbook in memory.
+    pub logbook_date_count: usize,
+    /// The number of the samples of the flight that the connector follows.
+    pub current_flight_sample_count: usize,
+    /// The number of the samples of the flight that the presence keeps.
+    pub retained_presence_sample_count: usize,
+    /// The number of the revisions of the live track.
+    pub live_track_revision_count: usize,
+    /// The number of the points of the live track.
+    pub live_track_point_count: usize,
+}
+
 /// The result of the restart of the tracked flight.
 ///
 /// The original keeps the result in `SimBriefFlightRestartResult`.
@@ -518,6 +558,86 @@ impl FlightTracker {
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         guard.connected = false;
         guard.break_because_disconnected(utc);
+    }
+
+    /// Turns the flight of the pilot into a development taxi-in.
+    ///
+    /// The original marks the flight of the pilot as a development taxi-in, so
+    /// that the pilot may exercise the arrival and the disembarkation without
+    /// flying. The flight needs fresh telemetry of the simulator, the aircraft
+    /// needs to be on the ground and at least one engine needs to run.
+    pub(crate) fn enter_development_taxi_in(&self) -> Result<DevelopmentTaxiIn, String> {
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let snapshot = guard.previous.clone();
+        let connected = guard.connected;
+        let Some(mut current) = guard.current.take() else {
+            return Err("No active flight is being tracked.".to_owned());
+        };
+
+        let mut failure: Option<&'static str> = None;
+        if current.completed_utc.is_some()
+            || current
+                .break_reason
+                .as_deref()
+                .is_some_and(|reason| !reason.trim().is_empty())
+        {
+            failure = Some("The active flight has already ended or been interrupted.");
+        } else if !connected || current.connection_dropped {
+            failure = Some("Fresh connected simulator telemetry is required.");
+        } else if let Some(snapshot) = snapshot.as_ref() {
+            let age = SystemTime::now()
+                .duration_since(snapshot.utc)
+                .map(|duration| duration.as_secs_f64())
+                .unwrap_or(f64::MAX);
+            if age > 15.0 {
+                failure = Some("Fresh connected simulator telemetry is required.");
+            } else if !snapshot.on_ground {
+                failure = Some("The aircraft must be on the ground.");
+            } else if !snapshot.engines_running.iter().any(|running| *running) {
+                failure = Some("Start at least one engine before entering development taxi-in.");
+            }
+        } else {
+            failure = Some("Fresh connected simulator telemetry is required.");
+        }
+
+        if let Some(message) = failure {
+            guard.current = Some(current);
+            return Err(message.to_owned());
+        }
+
+        let snapshot = snapshot.expect("the snapshot of the simulator");
+        if !current.development_taxi_in {
+            let now = format_utc(snapshot.utc);
+            if current.out_utc.is_none() {
+                current.out_utc = Some(now.clone());
+                current.out_lat_lon = Some(vec![snapshot.latitude, snapshot.longitude]);
+            }
+            if current.off_utc.is_none() {
+                current.off_utc = Some(now.clone());
+            }
+            if current.on_utc.is_none() {
+                current.on_utc = Some(now);
+            }
+            current.development_taxi_in = true;
+            guard.below_out_speed_since = None;
+            guard.below_in_speed_since = None;
+            guard.off_candidate_since = None;
+            guard.on_candidate_since = None;
+            guard.stationary_since = None;
+        }
+        current.status = if current.in_utc.is_none() {
+            "landed".to_owned()
+        } else {
+            "parked".to_owned()
+        };
+
+        guard.current = Some(current);
+        guard.update_flight_phase(&snapshot);
+        let current = guard.current.as_ref().expect("the flight of the pilot");
+        Ok(DevelopmentTaxiIn {
+            flight_id: current.id.clone(),
+            flight_phase: current.flight_phase.clone(),
+        })
     }
 
     /// The flight that ended and that nobody wrote into the logbook yet.
@@ -719,6 +839,39 @@ impl FlightTracker {
     fn track(&self) -> TrackResponse {
         let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
         guard.track()
+    }
+
+    /// The memory that the tracker of the flight uses.
+    ///
+    /// The original names this method `GetMemoryDiagnosticsSnapshot` and
+    /// publishes the same numbers in the section of the tracker of the flight
+    /// of its diagnostics of the memory.
+    pub(crate) fn memory_diagnostics(&self) -> FlightTrackerMemorySnapshot {
+        let guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        FlightTrackerMemorySnapshot {
+            logbook_cache_loaded: false,
+            logbook_cached_json_bytes: 0,
+            logbook_file_bytes: 0,
+            logbook_airport_code_count: 0,
+            logbook_location_count: 0,
+            logbook_date_count: 0,
+            current_flight_sample_count: guard
+                .current
+                .as_ref()
+                .map(|flight| flight.samples.len())
+                .unwrap_or_default(),
+            retained_presence_sample_count: guard
+                .retained_presence
+                .as_ref()
+                .map(|flight| flight.samples.len())
+                .unwrap_or_default(),
+            live_track_revision_count: guard.live_track_revisions.len(),
+            live_track_point_count: guard
+                .live_track_revisions
+                .iter()
+                .map(|revision| revision.points.len())
+                .sum(),
+        }
     }
 
     /// Restarts the tracked flight from a plan of SimBrief.

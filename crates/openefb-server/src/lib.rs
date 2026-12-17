@@ -23,6 +23,7 @@ mod airline_logo;
 mod airports;
 mod airports_api;
 mod airspaces;
+mod allocator;
 mod analytics;
 mod app_archive;
 mod app_catalogue;
@@ -39,7 +40,9 @@ mod cloud_api;
 mod connector_api;
 mod connector_http;
 mod developer;
+mod development;
 mod device_identity;
+mod diagnostics;
 mod discord;
 mod disembarkation;
 mod door_api;
@@ -49,25 +52,34 @@ mod endpoint_policy;
 mod fenix;
 pub mod fenix_efb;
 mod fenix_simbrief;
+mod file_picker;
 mod fir_lookup;
+mod flappybird;
+mod flight_connections;
 mod flight_recovery;
 mod flight_tracker;
 mod frontend_api;
 mod fslabs;
 mod fuel_api;
 mod fuel_core;
+mod grid_mora;
 mod gsx;
 mod gui_control;
+mod identity;
+mod images;
 mod installed_aircraft;
 mod installed_version;
 mod installer;
 mod jetway;
 mod launcher;
+mod lido;
+mod live_activity;
 mod local_ipv4;
 mod local_preferences;
 mod local_time;
 mod logbook;
 mod logbook_repair;
+mod magnetic_track;
 mod manuals;
 mod mobile_app;
 mod nav_api;
@@ -82,6 +94,7 @@ mod raven;
 mod runway_intersections;
 mod runways;
 mod runways_api;
+mod scenery;
 mod screenshot_capture;
 mod screenshots;
 mod session_api;
@@ -100,6 +113,7 @@ mod static_files;
 mod tracked_logbook;
 mod updater;
 mod utc;
+mod vatsim;
 mod vatsim_history;
 mod vendor;
 mod verified_session;
@@ -110,6 +124,8 @@ mod vpilot;
 mod vpilot_capture;
 mod weather;
 mod wf2024;
+mod winds;
+mod windy;
 
 pub use account_session::{
     default_app_data_root, AccountSessionConfig, AccountSessionService, AuthenticatedSession,
@@ -127,6 +143,7 @@ pub use fenix_efb::{FenixEfbError, FenixEfbImporter, FenixEfbSlot};
 pub use gui_control::{GuiCommand, GuiControl};
 pub use installed_version::installed_efbx_version;
 pub use jetway::{JetwayContext, NativeJetway, NativeParking};
+pub use live_activity::LiveActivityRegistration;
 pub use local_preferences::{PathPicker, PathPickerAnswer, WindowsStartup};
 pub use oauth::OAuthConfig;
 pub use pmdg_cdu::{PmdgCduKey, PmdgCduScreen};
@@ -244,6 +261,24 @@ pub struct ServerHandle {
     discord: Arc<discord::DiscordService>,
     /// The service of the link of Raven.
     raven: Arc<raven::RavenService>,
+    /// The service of the pictures of the aircraft.
+    aircraft_images: Arc<images::AircraftImageService>,
+    /// The service of the account of the pilot.
+    user_profile: Arc<identity::UserProfileService>,
+    /// The service of the game of the bird that flies.
+    flappybird: Arc<flappybird::FlappybirdService>,
+    /// The cache of the scenery that is installed.
+    installed_scenery: Arc<scenery::InstalledSceneryStore>,
+    /// The cache of the cells of the minimum usable altitudes.
+    grid_mora: Arc<grid_mora::GridMoraStore>,
+    /// The service of the forecast of the wind.
+    winds: Arc<winds::WindForecastService>,
+    /// The registration of the live activity of the flight.
+    live_activity: Arc<live_activity::LiveActivityService>,
+    /// The service of the map of the wind of efbX.
+    windy: Arc<windy::WindyService>,
+    /// The service of the connections of the flights of efbX.
+    flight_connections: Arc<flight_connections::FlightConnectionsService>,
 }
 
 impl ServerHandle {
@@ -602,6 +637,41 @@ impl ServerHandle {
     /// the same file. The seam exists for the tests.
     pub fn set_installed_aircraft_settings_path(&self, settings_path: std::path::PathBuf) {
         self.installed_aircraft.set_settings_path(settings_path);
+    }
+
+    /// Selects the settings file that holds the simulator directories of the
+    /// scenery.
+    ///
+    /// The original reads `%APPDATA%\efbX\Settings.json` for the scan of the
+    /// scenery too, so the port uses the same file. The seam exists for the
+    /// tests.
+    pub fn set_installed_scenery_settings_path(&self, settings_path: std::path::PathBuf) {
+        self.installed_scenery.set_settings_path(settings_path);
+    }
+
+    /// Scans the packages of the scenery again.
+    ///
+    /// The original refreshes the cache of the scenery when the pilot asks
+    /// for it and when it scans the simulator content at startup.
+    pub fn rescan_installed_scenery(&self) -> scenery::InstalledScenerySnapshot {
+        self.installed_scenery.rescan()
+    }
+
+    /// Forgets the cells of the minimum usable altitudes.
+    ///
+    /// The original forgets the cells when the route manual is installed or
+    /// when it is removed, because the cells come from the archive of the
+    /// route manual.
+    pub fn forget_grid_mora(&self) {
+        self.grid_mora.invalidate();
+    }
+
+    /// The registration of the live activity of the flight.
+    ///
+    /// The original keeps the registration of the live activity of the phone
+    /// of the pilot in the program, and the shell of the port reads it here.
+    pub fn live_activity_registration(&self) -> Option<live_activity::LiveActivityRegistration> {
+        self.live_activity.registration()
     }
 
     /// Publishes the catalogue of the aircraft profiles.
@@ -1003,6 +1073,15 @@ impl ServerHandle {
         self.raven.set_origin(origin);
     }
 
+    /// Selects the addresses of the service of VATSIM.
+    ///
+    /// The original asks the service of VATSIM for the token and for the
+    /// profile of the pilot. The addresses are configurable, so that a test
+    /// may answer them without the network.
+    pub fn set_vatsim_endpoints(&self, token_url: Option<String>, user_url: Option<String>) {
+        self.oauth.set_endpoints(token_url, user_url);
+    }
+
     /// Selects the addresses of the services of the developers of efbX.
     ///
     /// The original asks the backend of efbX for the key of the developer and
@@ -1012,6 +1091,63 @@ impl ServerHandle {
     pub fn set_developer_origins(&self, developer: Option<String>, dev_data: Option<String>) {
         self.cloud.set_developer_url(developer);
         self.cloud.set_dev_data_url(dev_data);
+    }
+
+    /// Selects the address of the service of the account of the pilot.
+    ///
+    /// The original asks the backend of efbX to keep the name and the picture
+    /// of the account. The address is configurable, because the services of
+    /// efbX are to be replaced.
+    pub fn set_user_profile_origin(&self, origin: Option<String>) {
+        self.user_profile.set_origin(origin);
+    }
+
+    /// Selects the address of the service of the pictures of the aircraft.
+    ///
+    /// The original asks the backend of efbX for the picture of the aircraft
+    /// of the flight of the pilot. The address is configurable, because the
+    /// services of efbX are to be replaced.
+    pub fn set_aircraft_image_origin(&self, origin: Option<String>) {
+        self.aircraft_images.set_url(origin);
+    }
+
+    /// Selects the addresses of the services of the game of the bird that
+    /// flies.
+    ///
+    /// The original asks the backend of efbX for the table of the scores and
+    /// for the storage of the score. The addresses are configurable, because
+    /// the services of efbX are to be replaced.
+    pub fn set_flappybird_origins(&self, leaderboard: Option<String>, score: Option<String>) {
+        self.flappybird.set_leaderboard_origin(leaderboard);
+        self.flappybird.set_score_origin(score);
+    }
+
+    /// Selects the address of the service of the forecast of the wind.
+    ///
+    /// The original asks Open-Meteo for the forecast of the wind of the legs of
+    /// the flight. The address is configurable, because the services of efbX
+    /// are to be replaced.
+    pub fn set_open_meteo_origin(&self, origin: Option<String>) {
+        self.winds.set_origin(origin);
+    }
+
+    /// Selects the addresses of the service of the map of the wind of efbX.
+    ///
+    /// The original asks the backend of efbX for a ticket of the map of the
+    /// wind and it sends the pilot to the map of the wind of efbX. The
+    /// addresses are configurable, because the services of efbX are to be
+    /// replaced.
+    pub fn set_windy_origins(&self, ticket: Option<String>, application: Option<String>) {
+        self.windy.set_origins(ticket, application);
+    }
+
+    /// Selects the address of the service of the connections of the flights.
+    ///
+    /// The original asks the backend of efbX for the flights that connect with
+    /// the flight of the pilot. The address is configurable, because the
+    /// services of efbX are to be replaced.
+    pub fn set_flight_connections_origin(&self, origin: Option<String>) {
+        self.flight_connections.set_origin(origin);
     }
 
     /// Selects the endpoints of the services of the weather.
@@ -1411,6 +1547,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let installed_aircraft = Arc::new(installed_aircraft::InstalledAircraftStore::new(
         settings_file_path(),
     ));
+    // The original scans the packages of scenery with the same scan that
+    // finds the aircraft, so the port keeps a cache of its own.
+    let installed_scenery = Arc::new(scenery::InstalledSceneryStore::new(settings_file_path()));
     let verified_session = Arc::new(verified_session::VerifiedSessionStore::default());
     // The original writes the flight of the pilot into the logbook of the
     // account, so the connector and the routes share the same logbook.
@@ -1499,10 +1638,40 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // The original asks the backend of efbX for the link of the account of
     // Raven, so the port keeps a client of its own.
     let raven = Arc::new(raven::RavenService::new());
+    // The original keeps the pictures of the aircraft in a cache of its own.
+    let aircraft_images = Arc::new(
+        images::AircraftImageService::new()
+            .map_err(|error| std::io::Error::other(error.to_string()))?,
+    );
+    // The original asks the backend of efbX for the name and the picture of
+    // the account, and it asks the backend for the table of the scores of the
+    // game of the bird that flies.
+    let user_profile = Arc::new(identity::UserProfileService::new());
+    let flappybird = Arc::new(flappybird::FlappybirdService::new());
+    // The original reads the table of the minimum usable altitudes from the
+    // archive of the route manual, and it keeps the cells in memory.
+    let grid_mora = Arc::new(grid_mora::GridMoraStore::new());
+    // The original asks Open-Meteo for the forecast of the wind of the legs.
+    let winds = Arc::new(winds::WindForecastService::new());
+    // The original draws the key of the picker of the files when the
+    // connector starts and it writes the key into the script of the
+    // frontend.
+    let file_picker = Arc::new(
+        file_picker::FilePickerService::new()
+            .map_err(|error| std::io::Error::other(error.to_string()))?,
+    );
+    // The original keeps the registration of the live activity of the flight
+    // in the program.
+    let live_activity = Arc::new(live_activity::LiveActivityService::new());
+    // The original asks the backend of efbX for a ticket of the map of the
+    // wind and it asks the backend for the connections of the flights.
+    let windy = Arc::new(windy::WindyService::new());
+    let flight_connections = Arc::new(flight_connections::FlightConnectionsService::new());
     // The original asks for an immediate update of the presence when the
     // flight starts, when the plan changes and when the identity of the
     // pilot changes.
     flight_tracker.set_presence_signal(presence_signal.clone());
+    api_access.set_picker_key(file_picker.key().to_owned());
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,
@@ -1580,6 +1749,16 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         presence_signal: presence_signal.clone(),
         discord: Arc::clone(&discord),
         raven: Arc::clone(&raven),
+        aircraft_images: Arc::clone(&aircraft_images),
+        user_profile: Arc::clone(&user_profile),
+        flappybird: Arc::clone(&flappybird),
+        installed_scenery: Arc::clone(&installed_scenery),
+        grid_mora: Arc::clone(&grid_mora),
+        winds: Arc::clone(&winds),
+        file_picker: Arc::clone(&file_picker),
+        live_activity: Arc::clone(&live_activity),
+        windy: Arc::clone(&windy),
+        flight_connections: Arc::clone(&flight_connections),
     };
     // The original publishes the state of the pilot every minute, so the port
     // builds the snapshot of the presence from the state of the connector.
@@ -1676,6 +1855,15 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         presence: Arc::clone(&presence),
         discord: Arc::clone(&discord),
         raven: Arc::clone(&raven),
+        aircraft_images: Arc::clone(&aircraft_images),
+        user_profile: Arc::clone(&user_profile),
+        flappybird: Arc::clone(&flappybird),
+        installed_scenery: Arc::clone(&installed_scenery),
+        grid_mora: Arc::clone(&grid_mora),
+        winds: Arc::clone(&winds),
+        live_activity: Arc::clone(&live_activity),
+        windy: Arc::clone(&windy),
+        flight_connections: Arc::clone(&flight_connections),
     })
 }
 
@@ -1820,6 +2008,10 @@ async fn dispatch(
         "/oauth/login" => oauth::login(State(state)).await,
         "/oauth/callback" => oauth::callback(State(state), request.uri().clone()).await,
         "/oauth/close" => oauth::close().await,
+        "/auth" => vatsim::sign_in(State(state), method, request).await,
+        "/oauth/vatsim/validate" => vatsim::validate(State(state), method, request).await,
+        "/oauth/vatsim/refresh" => vatsim::refresh(State(state), method, request).await,
+        "/efbx/vatsim/disconnect" => vatsim::disconnect(State(state), method).await,
         "/efbx/auth/session" => session_api::verified_session(State(state), method).await,
         "/efbx/airports" | "/efbx/airports/" => {
             airports_api::airport_list(State(state), method).await
@@ -1866,6 +2058,42 @@ async fn dispatch(
         "/efbx/auth/retry" => admin_api::auth_retry(State(state), method).await,
         "/efbx/settings/createuser" => admin_api::create_user(State(state), method, request).await,
         "/efbx/image/get" => admin_api::image_get(State(state), method).await,
+        "/efbx/settings/profileimage" => {
+            identity::profile_image(State(state), method, request).await
+        }
+        "/efbx/settings/username" => identity::username(State(state), method, request).await,
+        "/efbx/image/upload" => images::upload(State(state), method, request).await,
+        "/efbx/aircraft/image" => images::aircraft_image(State(state), method, request).await,
+        "/efbx/flappybird/leaderboard" => {
+            flappybird::leaderboard(State(state), method, request).await
+        }
+        "/efbx/flappybird/storescore" => {
+            flappybird::store_score(State(state), method, request).await
+        }
+        "/efbx/lido/waypoints" => lido::waypoints(State(state), method).await,
+        "/efbx/lido/waypoints/status" => lido::waypoints_status(State(state), method).await,
+        "/efbx/lido/navaids" => lido::navaids(State(state), method).await,
+        "/efbx/lido/navaids/status" => lido::navaids_status(State(state), method).await,
+        "/efbx/windy/embed" => windy::embed(State(state), method, headers, request).await,
+        "/efbx/flight/connections" => {
+            flight_connections::connections(State(state), method, request).await
+        }
+        "/efbx/navigation/magnetictrack" => {
+            magnetic_track::magnetic_track(State(state), method, request).await
+        }
+        "/efbx/navigation/winds" => winds::forecast(State(state), method, request).await,
+        "/efbx/routemanual/grid-mora" => grid_mora::viewport(State(state), method, request).await,
+        "/efbx/desktop/upload-picker" => {
+            file_picker::upload_picker(State(state), method, connect_info, headers).await
+        }
+        "/efbx/liveactivity/register" => {
+            live_activity::register(State(state), method, request).await
+        }
+        "/efbx/dev/flights/taxi-in" => {
+            let remote = connect_info.as_ref().map(|extension| extension.0.ip());
+            development::taxi_in(State(state), method, remote).await
+        }
+        "/efbx/diagnostics/memory" => diagnostics::memory(State(state), method).await,
         "/efbx/analytics/app-active" => {
             analytics::app_active(State(state), method, headers, request).await
         }
@@ -2186,6 +2414,8 @@ async fn dispatch(
         "/aircraft/installed/rescan" => {
             installed_aircraft::installed(State(state), method, request.uri().query(), true).await
         }
+        "/scenery/installed" => scenery::installed(State(state), method, false).await,
+        "/scenery/installed/rescan" => scenery::installed(State(state), method, true).await,
         _ if method == Method::POST => {
             if endpoint_policy::is_registered("POST", &path) {
                 frontend_api::not_implemented_post_endpoint(&path)
@@ -2357,12 +2587,44 @@ struct AppState {
     discord: Arc<discord::DiscordService>,
     /// The service of the link of Raven.
     raven: Arc<raven::RavenService>,
+    /// The service of the pictures of the aircraft.
+    aircraft_images: Arc<images::AircraftImageService>,
+    /// The service of the account of the pilot.
+    user_profile: Arc<identity::UserProfileService>,
+    /// The service of the game of the bird that flies.
+    flappybird: Arc<flappybird::FlappybirdService>,
+    /// The cache of the scenery that is installed.
+    installed_scenery: Arc<scenery::InstalledSceneryStore>,
+    /// The cache of the cells of the minimum usable altitudes.
+    grid_mora: Arc<grid_mora::GridMoraStore>,
+    /// The service of the forecast of the wind.
+    winds: Arc<winds::WindForecastService>,
+    /// The service of the picker of the files that the frontend uploads.
+    file_picker: Arc<file_picker::FilePickerService>,
+    /// The registration of the live activity of the flight.
+    live_activity: Arc<live_activity::LiveActivityService>,
+    /// The service of the map of the wind of efbX.
+    windy: Arc<windy::WindyService>,
+    /// The service of the connections of the flights of efbX.
+    flight_connections: Arc<flight_connections::FlightConnectionsService>,
 }
 
 impl AppState {
     /// The identifier of the session of the connector.
     fn session_id(&self) -> &str {
         &self.session_id
+    }
+
+    /// Forgets the caches that hold the files of an application.
+    ///
+    /// The original forgets the cells of the minimum usable altitudes when
+    /// the route manual is installed or when it is removed, because the cells
+    /// come from the archive of the route manual.
+    pub(crate) fn forget_app_caches(&self, folder_name: &str) {
+        self.archives.invalidate(folder_name);
+        if folder_name.eq_ignore_ascii_case("routemanual") {
+            self.grid_mora.invalidate();
+        }
     }
 
     /// The path of the logbook of the account.

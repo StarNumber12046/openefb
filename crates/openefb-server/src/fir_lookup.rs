@@ -189,6 +189,49 @@ impl FirLookup {
         }
         Ok(best.map(|item| (item.icao.clone(), item.name.clone())))
     }
+
+    /// The memory that the regions use.
+    ///
+    /// The original publishes the same numbers in the section of the regions
+    /// of its diagnostics of the memory.
+    pub(crate) fn diagnostics(&self) -> FirDiagnostics {
+        let guard = self.items.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(items) = guard.as_ref() else {
+            return FirDiagnostics::default();
+        };
+        let mut polygon_count = 0_usize;
+        let mut coordinate_count = 0_u64;
+        for item in items {
+            polygon_count += item.polygons.len();
+            for polygon in &item.polygons {
+                for ring in polygon {
+                    coordinate_count += ring.len() as u64;
+                }
+            }
+        }
+        FirDiagnostics {
+            loaded: true,
+            fir_count: items.len(),
+            fir_polygon_count: polygon_count,
+            coordinate_count,
+        }
+    }
+}
+
+/// The memory that the regions of the flight information use.
+///
+/// The original publishes the same numbers in the section of the regions of
+/// its diagnostics of the memory.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FirDiagnostics {
+    /// Whether the regions were loaded.
+    pub loaded: bool,
+    /// The number of the regions.
+    pub fir_count: usize,
+    /// The number of the polygons of the regions.
+    pub fir_polygon_count: usize,
+    /// The number of the points of the polygons.
+    pub coordinate_count: u64,
 }
 
 /// Loads the regions of the boundaries and of the names.

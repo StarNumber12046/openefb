@@ -819,24 +819,24 @@ fn strip_trailing_parenthetical(name: &str) -> String {
 
 /// The simulator directories of the connector.
 #[derive(Debug, Clone, Default)]
-struct SimDirectories {
-    user_cfg_paths: Vec<String>,
-    installed_packages_paths: Vec<String>,
-    community_paths: Vec<String>,
-    official_paths: Vec<String>,
+pub(crate) struct SimDirectories {
+    pub(crate) user_cfg_paths: Vec<String>,
+    pub(crate) installed_packages_paths: Vec<String>,
+    pub(crate) community_paths: Vec<String>,
+    pub(crate) official_paths: Vec<String>,
 }
 
 /// A package folder of a simulator.
 #[derive(Debug, Clone)]
-struct PackageRoot {
-    sim: String,
-    full_path: String,
-    source_type: String,
-    source_bucket: String,
+pub(crate) struct PackageRoot {
+    pub(crate) sim: String,
+    pub(crate) full_path: String,
+    pub(crate) source_type: String,
+    pub(crate) source_bucket: String,
 }
 
 /// Reads the simulator directories of the settings of the connector.
-fn load_msfs_directories_from_settings(
+pub(crate) fn load_msfs_directories_from_settings(
     settings_path: &Path,
 ) -> Option<Vec<(String, String, SimDirectories)>> {
     let bytes = std::fs::read(settings_path).ok()?;
@@ -910,7 +910,7 @@ fn load_msfs_directories_from_settings(
 }
 
 /// The directories of the simulators that were found on the machine.
-fn build_sim_directories_from_installs(
+pub(crate) fn build_sim_directories_from_installs(
     settings_path: &Path,
 ) -> Vec<(String, String, SimDirectories)> {
     let installs = find_msfs_installs(settings_path);
@@ -1093,7 +1093,7 @@ fn package_roots_from_installs(installs: &[MsfsInstall]) -> Vec<PackageRoot> {
 }
 
 /// The package folders of the configured simulator directories.
-fn package_roots_from_sim_directories(
+pub(crate) fn package_roots_from_sim_directories(
     directories: &[(String, String, SimDirectories)],
 ) -> Vec<PackageRoot> {
     let mut roots = Vec::new();
@@ -1314,7 +1314,7 @@ fn is_fully_qualified(path: &Path) -> bool {
 }
 
 /// The last component of a path.
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -1324,7 +1324,7 @@ fn file_name(path: &Path) -> String {
 ///
 /// The original uses `Path.GetFullPath`, which resolves the path against the
 /// current directory and removes the relative parts of it.
-fn full_path(path: &Path) -> String {
+pub(crate) fn full_path(path: &Path) -> String {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let text = absolute.to_string_lossy().into_owned();
     text.trim_end_matches(['\\', '/']).to_owned()
@@ -1342,7 +1342,7 @@ fn add_distinct_path(list: &mut Vec<String>, path: &str) {
 }
 
 /// Removes the duplicates of a list, ignoring the case.
-fn distinct_ignore_case(values: impl Iterator<Item = String>) -> Vec<String> {
+pub(crate) fn distinct_ignore_case(values: impl Iterator<Item = String>) -> Vec<String> {
     let mut result: Vec<String> = Vec::new();
     for value in values {
         if result
@@ -1357,7 +1357,7 @@ fn distinct_ignore_case(values: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 /// Compares two strings like `StringComparer.OrdinalIgnoreCase`.
-fn ordinal_ignore_case_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+pub(crate) fn ordinal_ignore_case_cmp(left: &str, right: &str) -> std::cmp::Ordering {
     let mut left_chars = left.chars().flat_map(char::to_uppercase);
     let mut right_chars = right.chars().flat_map(char::to_uppercase);
     loop {
@@ -1443,7 +1443,7 @@ fn extract_settings_path(token: &Value) -> Option<String> {
 }
 
 /// A string property of a JSON document.
-fn json_string(root: &Value, property_name: &str) -> Option<String> {
+pub(crate) fn json_string(root: &Value, property_name: &str) -> Option<String> {
     root.get(property_name)
         .and_then(Value::as_str)
         .map(str::to_owned)

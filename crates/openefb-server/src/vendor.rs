@@ -96,6 +96,31 @@ pub(crate) const ACCOUNT_PORTAL: &str = "https://account.efbx.io";
 /// The address of the service of the logos of the airlines.
 pub(crate) const AIRLINE_LOGO: &str = "https://api2.efbx.io/get/airlineLogo.php";
 
+/// The address of the service of the table of the scores of the game of the
+/// bird.
+pub(crate) const FLAPPYBIRD: &str = "https://api2.efbx.io/get/";
+
+/// The address of the service that keeps the scores of the game of the bird.
+pub(crate) const FLAPPYBIRD_SCORE: &str = "https://efbx.io/php/";
+
+/// The address of the service that holds the pictures of the aircraft.
+pub(crate) const AIRCRAFT_IMAGE: &str = "https://api2.efbx.io/get/planespottersImage.php";
+
+/// The address of the service of the account of the pilot.
+pub(crate) const USER_PROFILE: &str = "https://api2.efbx.io/user/";
+
+/// The address of the service that gives the ticket of the map of the wind.
+pub(crate) const WINDY_TICKET: &str = "https://api2.efbx.io/windy/embed-ticket.php";
+
+/// The address of the map of the wind of efbX.
+pub(crate) const WINDY_APPLICATION: &str = "https://windy.efbx.io/";
+
+/// The address of the service that holds the connections of the flights.
+pub(crate) const FLIGHT_CONNECTIONS: &str = "https://api2.efbx.io/flight/connections.php";
+
+/// The address of the service of the forecast of the wind.
+pub(crate) const OPEN_METEO: &str = "https://api.open-meteo.com/v1/forecast";
+
 /// The name of the environment variable of the repository of the packages.
 pub(crate) const REPOSITORY_VARIABLE: &str = "OPENEFB_ORIGIN_REPOSITORY";
 
@@ -185,6 +210,37 @@ pub(crate) const ACCOUNT_PORTAL_VARIABLE: &str = "OPENEFB_ORIGIN_ACCOUNT_PORTAL"
 /// airlines.
 pub(crate) const AIRLINE_LOGO_VARIABLE: &str = "OPENEFB_ORIGIN_AIRLINE_LOGO";
 
+/// The name of the environment variable of the table of the scores of the
+/// game of the bird.
+pub(crate) const FLAPPYBIRD_VARIABLE: &str = "OPENEFB_ORIGIN_FLAPPYBIRD";
+
+/// The name of the environment variable of the service that keeps the scores
+/// of the game of the bird.
+pub(crate) const FLAPPYBIRD_SCORE_VARIABLE: &str = "OPENEFB_ORIGIN_FLAPPYBIRD_SCORE";
+
+/// The name of the environment variable of the service of the pictures of the
+/// aircraft.
+pub(crate) const AIRCRAFT_IMAGE_VARIABLE: &str = "OPENEFB_ORIGIN_AIRCRAFT_IMAGE";
+
+/// The name of the environment variable of the service of the account of the
+/// pilot.
+pub(crate) const USER_PROFILE_VARIABLE: &str = "OPENEFB_ORIGIN_USER_PROFILE";
+
+/// The name of the environment variable of the service that gives the ticket
+/// of the map of the wind.
+pub(crate) const WINDY_TICKET_VARIABLE: &str = "OPENEFB_ORIGIN_WINDY_TICKET";
+
+/// The name of the environment variable of the map of the wind of efbX.
+pub(crate) const WINDY_APPLICATION_VARIABLE: &str = "OPENEFB_ORIGIN_WINDY_APPLICATION";
+
+/// The name of the environment variable of the service that holds the
+/// connections of the flights.
+pub(crate) const FLIGHT_CONNECTIONS_VARIABLE: &str = "OPENEFB_ORIGIN_FLIGHT_CONNECTIONS";
+
+/// The name of the environment variable of the service of the forecast of the
+/// wind.
+pub(crate) const OPEN_METEO_VARIABLE: &str = "OPENEFB_ORIGIN_OPEN_METEO";
+
 /// Reads the address of a service from the environment.
 ///
 /// The original connector names the addresses of the services of efbX in its
@@ -205,13 +261,19 @@ pub(crate) fn address(variable: &str, default: &str) -> Option<String> {
 /// The address of a folder ends with a slash, so that the port may append the
 /// name of a file to it.
 pub(crate) fn folder(variable: &str, default: &str) -> Option<String> {
-    address(variable, default).map(|value| {
-        if value.ends_with('/') {
-            value
-        } else {
-            format!("{value}/")
-        }
-    })
+    address(variable, default).map(|value| folder_or(&value))
+}
+
+/// Turns the address of a folder into an address that ends with a slash.
+///
+/// The original appends the name of a file to the address of the folder of
+/// the service, so the address of a folder ends with a slash.
+pub(crate) fn folder_or(address: &str) -> String {
+    if address.ends_with('/') {
+        address.to_owned()
+    } else {
+        format!("{address}/")
+    }
 }
 
 #[cfg(test)]

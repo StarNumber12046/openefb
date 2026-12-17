@@ -166,6 +166,42 @@ impl RunwayStore {
             *current = Some(Arc::new(dataset));
         }
     }
+
+    /// The memory that the runways use.
+    ///
+    /// The original publishes the same numbers in the section of the runways
+    /// of its diagnostics of the memory.
+    pub(crate) fn diagnostics(&self) -> RunwayDiagnostics {
+        let Some(dataset) = self.snapshot() else {
+            return RunwayDiagnostics::default();
+        };
+        let mut airports: Vec<&str> = dataset
+            .rows
+            .iter()
+            .map(|runway| runway.airport_ident.as_str())
+            .collect();
+        airports.sort_unstable();
+        airports.dedup();
+        RunwayDiagnostics {
+            json_string_bytes: dataset.json.len() as u64 * 2,
+            landing_airport_count: airports.len(),
+            landing_runway_count: dataset.rows.len(),
+        }
+    }
+}
+
+/// The memory that the runways use.
+///
+/// The original publishes the same numbers in the section of the runways of
+/// its diagnostics of the memory.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RunwayDiagnostics {
+    /// The number of the bytes of the JSON of the runways.
+    pub json_string_bytes: u64,
+    /// The number of the airports that have runways.
+    pub landing_airport_count: usize,
+    /// The number of the runways.
+    pub landing_runway_count: usize,
 }
 
 /// The cache of the runway dataset.

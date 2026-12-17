@@ -71,13 +71,34 @@ impl std::error::Error for ArchiveError {}
 
 struct DecodedArchive {
     archive: Mutex<ZipArchive<Cursor<Vec<u8>>>>,
+    /// The number of the bytes of the archive.
+    bytes: usize,
     entry_indexes: HashMap<String, usize>,
     entry_bytes: Mutex<HashMap<String, Arc<Vec<u8>>>>,
     last_access: Mutex<Instant>,
 }
 
+/// The memory that the archive of an application uses.
+///
+/// The original publishes the same numbers in the section of the archives of
+/// the applications of its diagnostics of the memory.
+#[derive(Debug, Clone)]
+pub(crate) struct AppArchiveDiagnostics {
+    /// The name of the application.
+    pub app: String,
+    /// The number of the bytes of the archive.
+    pub zip_bytes: u64,
+    /// The number of the entries of the archive.
+    pub archive_entries: usize,
+    /// The number of the entries that were read.
+    pub decompressed_entries: usize,
+    /// The number of the bytes of the entries that were read.
+    pub decompressed_bytes: u64,
+}
+
 impl DecodedArchive {
     fn new(decrypted: Vec<u8>) -> Result<Self, ArchiveError> {
+        let bytes = decrypted.len();
         let mut archive = ZipArchive::new(Cursor::new(decrypted))
             .map_err(|error| ArchiveError::InvalidZip(error.to_string()))?;
         let mut entry_indexes = HashMap::new();
@@ -95,6 +116,7 @@ impl DecodedArchive {
 
         Ok(Self {
             archive: Mutex::new(archive),
+            bytes,
             entry_indexes,
             entry_bytes: Mutex::new(HashMap::new()),
             last_access: Mutex::new(Instant::now()),
@@ -212,6 +234,52 @@ impl AppArchiveStore {
         if let Ok(mut caches) = self.caches.lock() {
             caches.remove(&cache_key);
         }
+    }
+
+    /// The memory that the archives of the applications use.
+    ///
+    /// The original names this method `GetMemoryDiagnosticsSnapshot` and
+    /// publishes the number of the bytes of every archive and of the entries
+    /// that it read.
+    pub(crate) fn diagnostics(&self) -> Vec<AppArchiveDiagnostics> {
+        let Ok(caches) = self.caches.lock() else {
+            return Vec::new();
+        };
+        let mut rows: Vec<AppArchiveDiagnostics> = caches
+            .iter()
+            .map(|(app, archive)| {
+                let zip_bytes = archive.bytes as u64;
+                let archive_entries = archive
+                    .archive
+                    .lock()
+                    .ok()
+                    .map(|archive| archive.len())
+                    .unwrap_or_default();
+                let (decompressed_entries, decompressed_bytes) = archive
+                    .entry_bytes
+                    .lock()
+                    .ok()
+                    .map(|entries| {
+                        (
+                            entries.len(),
+                            entries
+                                .values()
+                                .map(|bytes| bytes.len() as u64)
+                                .sum::<u64>(),
+                        )
+                    })
+                    .unwrap_or_default();
+                AppArchiveDiagnostics {
+                    app: app.clone(),
+                    zip_bytes,
+                    archive_entries,
+                    decompressed_entries,
+                    decompressed_bytes,
+                }
+            })
+            .collect();
+        rows.sort_by(|left, right| left.app.cmp(&right.app));
+        rows
     }
 
     pub(crate) async fn lookup(

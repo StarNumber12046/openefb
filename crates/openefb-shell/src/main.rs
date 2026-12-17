@@ -14,10 +14,14 @@ use openefb_server::{
 };
 
 #[cfg(windows)]
+mod file_picker;
+#[cfg(windows)]
 mod webview;
 
 mod update;
 
+#[cfg(windows)]
+use file_picker::ShellPathPicker;
 #[cfg(windows)]
 use webview::{HostState, WebViewHostHandle};
 
@@ -36,7 +40,19 @@ impl ShellView {
         cx: &mut Context<Self>,
         server_addr: String,
         update: Option<UpdateReport>,
+        picker: Arc<ShellPathPicker>,
     ) -> Self {
+        // The original opens the dialogs of the file system in the window of
+        // efbX. The port opens them in the window of the shell, because the
+        // connector has no window of its own.
+        match webview::window_hwnd(window) {
+            Ok(owner) => picker.set_owner(owner),
+            Err(error) => warn!(
+                %error,
+                "The window of the dialogs of the file system could not be named"
+            ),
+        }
+
         let weak_view = cx.weak_entity();
         let async_app = cx.to_async();
         let on_status: Rc<dyn Fn(webview::HostStatus)> = Rc::new(move |status| {
@@ -528,6 +544,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     // of the port polls.
     let gui = server.gui_control();
 
+    // The original connector opens the dialogs of the file system in the
+    // window of efbX. The port opens them in the window of the shell, because
+    // the connector has no window of its own.
+    #[cfg(windows)]
+    let picker = {
+        let picker = ShellPathPicker::new();
+        server.set_path_picker(Arc::clone(&picker) as Arc<dyn openefb_server::PathPicker>);
+        picker
+    };
+
     application().run(move |cx| {
         poll_gui_commands(cx, gui.clone());
 
@@ -550,6 +576,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             move |window, cx| {
                 let server_addr = server_addr.clone();
                 let update_report = Rc::clone(&update_report);
+                #[cfg(windows)]
+                let picker = Arc::clone(&picker);
                 cx.new(move |cx| {
                     #[cfg(windows)]
                     {
@@ -558,6 +586,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                             cx,
                             (*server_addr).clone(),
                             update_report.as_ref().clone(),
+                            picker,
                         )
                     }
 

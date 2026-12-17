@@ -371,7 +371,7 @@ async fn run_install(
     // The original refreshes the cache of the application and refuses an
     // installation that does not carry the `app.bin` of the application.
     set_install_progress(&install_state, 80, "Refreshing cache");
-    state.archives.invalidate(&folder_name);
+    state.forget_app_caches(&folder_name);
     if !root.join(&folder_name).join("app.bin").is_file() {
         finish_install_failed(
             &install_state,
@@ -393,7 +393,7 @@ async fn run_install(
         state.refresh_app_catalogue().await.ok();
     }
 
-    state.archives.invalidate(&folder_name);
+    state.forget_app_caches(&folder_name);
     set_install_progress(&install_state, 97, "Preparing app cache");
 
     if onboarding {
@@ -495,7 +495,7 @@ pub(crate) async fn uninstall_app(
             Err(error) => return uninstall_failed(&error.to_string()),
         }
     }
-    state.archives.invalidate(&payload.folder_name);
+    state.forget_app_caches(&payload.folder_name);
     state.refresh_local_app_catalogue().await;
 
     // The original writes the record of the uninstall to the backend of efbX

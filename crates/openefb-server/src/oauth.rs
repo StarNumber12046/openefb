@@ -52,7 +52,7 @@ struct PendingAuthorization {
 
 pub(crate) struct OAuthService {
     client: Client,
-    config: OAuthConfig,
+    config: RwLock<OAuthConfig>,
     user_data_root: RwLock<Option<PathBuf>>,
     pending: Mutex<Option<PendingAuthorization>>,
 }
@@ -65,9 +65,34 @@ impl OAuthService {
         Ok(Self {
             client,
             user_data_root: RwLock::new(config.user_data_root.clone()),
-            config,
+            config: RwLock::new(config),
             pending: Mutex::new(None),
         })
+    }
+
+    /// Selects the addresses of the service of VATSIM.
+    ///
+    /// The original asks the service of VATSIM for the token and for the
+    /// profile of the pilot. The addresses are configurable, so that a test
+    /// may answer them without the network.
+    pub(crate) fn set_endpoints(&self, token_url: Option<String>, user_url: Option<String>) {
+        let Ok(mut config) = self.config.write() else {
+            return;
+        };
+        if let Some(token_url) = token_url {
+            config.token_url = token_url;
+        }
+        if let Some(user_url) = user_url {
+            config.user_url = user_url;
+        }
+    }
+
+    /// The configuration of the connection.
+    fn config(&self) -> OAuthConfig {
+        self.config
+            .read()
+            .map(|config| config.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn set_user_data_root(&self, root: Option<PathBuf>) {
@@ -126,12 +151,13 @@ impl OAuthService {
                 code_verifier: code_verifier.clone(),
             });
 
+        let config = self.config();
         Ok(format!(
             "{}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
-            self.config.authorize_url,
-            escape_data_string(&self.config.client_id),
-            escape_data_string(&self.config.redirect_uri),
-            escape_data_string(&self.config.scope),
+            config.authorize_url,
+            escape_data_string(&config.client_id),
+            escape_data_string(&config.redirect_uri),
+            escape_data_string(&config.scope),
             escape_data_string(&state),
             escape_data_string(&code_challenge),
         ))
@@ -223,13 +249,14 @@ impl OAuthService {
         code: &str,
         code_verifier: &str,
     ) -> Result<Map<String, Value>, String> {
+        let config = self.config();
         let response = self
             .client
-            .post(&self.config.token_url)
+            .post(&config.token_url)
             .form(&[
                 ("grant_type", "authorization_code"),
-                ("client_id", self.config.client_id.as_str()),
-                ("redirect_uri", self.config.redirect_uri.as_str()),
+                ("client_id", config.client_id.as_str()),
+                ("redirect_uri", config.redirect_uri.as_str()),
                 ("code", code),
                 ("code_verifier", code_verifier),
             ])
@@ -253,7 +280,7 @@ impl OAuthService {
     async fn fetch_user(&self, access_token: &str) -> Result<String, String> {
         let response = self
             .client
-            .get(&self.config.user_url)
+            .get(&self.config().user_url)
             .bearer_auth(access_token)
             .send()
             .await
@@ -267,6 +294,76 @@ impl OAuthService {
             ));
         }
         Ok(body)
+    }
+
+    /// Renews the access token of VATSIM with the refresh token.
+    ///
+    /// The original asks the service of VATSIM for a new access token with
+    /// the grant `refresh_token` and the client of efbX.
+    pub(crate) async fn refresh(&self, refresh_token: &str) -> Result<(String, String), String> {
+        let config = self.config();
+        let response = self
+            .client
+            .post(&config.token_url)
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("client_id", config.client_id.as_str()),
+                ("refresh_token", refresh_token),
+            ])
+            .send()
+            .await
+            .map_err(|error| error.to_string())?;
+        let status = response.status();
+        let body = response.text().await.map_err(|error| error.to_string())?;
+        if !status.is_success() {
+            return Err(body);
+        }
+        let token = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+            .ok_or_else(|| "the OAuth token response was not a JSON object".to_owned())?;
+        let access_token = token
+            .get("access_token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "Token refresh response missing access_token".to_owned())?
+            .to_owned();
+        let new_refresh_token = token
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(refresh_token)
+            .to_owned();
+        Ok((access_token, new_refresh_token))
+    }
+
+    /// Reads the profile of the pilot from the service of VATSIM.
+    ///
+    /// The original publishes the answer of the service of VATSIM unchanged,
+    /// so that the frontend of efbX sees the same profile.
+    pub(crate) async fn user(&self, access_token: &str) -> Result<Value, String> {
+        let body = self.fetch_user(access_token).await?;
+        serde_json::from_str::<Value>(&body)
+            .map_err(|error| format!("the OAuth user response was not valid JSON: {error}"))
+    }
+
+    /// Keeps the connection of VATSIM of an account.
+    ///
+    /// The original keeps the connection in the file `Vatsim.json` of the
+    /// account, so that the connection of a pilot never leaks into the
+    /// account of another pilot.
+    pub(crate) fn store(
+        &self,
+        account: Option<&str>,
+        access_token: Option<&str>,
+        refresh_token: Option<&str>,
+        user: Option<&Value>,
+    ) {
+        if let Err(error) = self.save_connection(account, access_token, refresh_token, user) {
+            tracing::warn!(%error, "the VATSIM connection could not be saved");
+        }
     }
 
     /// Clears the VATSIM connection of an account.

@@ -67,6 +67,45 @@ impl AirportStore {
             *lookup = Some(items);
         }
     }
+
+    /// The memory that the airports use.
+    ///
+    /// The original publishes the same numbers in the section of the airports
+    /// of its diagnostics of the memory.
+    pub(crate) fn diagnostics(&self) -> AirportDiagnostics {
+        let Some(items) = self.snapshot() else {
+            return AirportDiagnostics::default();
+        };
+        let mut countries: Vec<&str> = items
+            .iter()
+            .map(|item| item.iso_country.as_deref().unwrap_or_default())
+            .filter(|country| !country.is_empty())
+            .collect();
+        countries.sort_unstable();
+        countries.dedup();
+        let mut idents: Vec<&str> = items.iter().map(|item| item.ident.as_str()).collect();
+        idents.sort_unstable();
+        idents.dedup();
+        AirportDiagnostics {
+            airport_count: items.len(),
+            airport_country_count: countries.len(),
+            airport_ident_count: idents.len(),
+        }
+    }
+}
+
+/// The memory that the airports use.
+///
+/// The original publishes the same numbers in the section of the airports of
+/// its diagnostics of the memory.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct AirportDiagnostics {
+    /// The number of the airports.
+    pub airport_count: usize,
+    /// The number of the countries of the airports.
+    pub airport_country_count: usize,
+    /// The number of the identifiers of the airports.
+    pub airport_ident_count: usize,
 }
 
 /// Names the airport that is closest to a position.

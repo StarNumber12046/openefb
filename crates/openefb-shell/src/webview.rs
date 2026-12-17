@@ -437,7 +437,7 @@ fn post_message(hwnd: HWND, message: u32) -> Result<()> {
     })
 }
 
-fn window_hwnd(window: &Window) -> Result<HWND> {
+pub(crate) fn window_hwnd(window: &Window) -> Result<HWND> {
     let raw = HasWindowHandle::window_handle(window).map_err(|error| {
         WebViewHostError::new(format!("failed to read the GPUI window handle: {error}"))
     })?;

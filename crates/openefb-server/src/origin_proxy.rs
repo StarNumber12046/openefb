@@ -93,6 +93,20 @@ struct ChartCache {
 }
 
 impl ChartCache {
+    /// The number of the files and of the bytes that the cache holds.
+    ///
+    /// The original names this method `GetSnapshotAsync` and publishes the
+    /// same numbers in the section of the files of the charts of its
+    /// diagnostics of the memory.
+    fn snapshot(&self) -> ChartCacheSnapshot {
+        ChartCacheSnapshot {
+            count: self.entries.len(),
+            bytes: self.bytes,
+            maximum_count: CHART_CACHE_ITEMS,
+            maximum_bytes: CHART_CACHE_BYTES,
+        }
+    }
+
     /// Reads a file of the cache.
     fn get(&mut self, key: &str) -> Option<ChartEntry> {
         let entry = self.entries.get(key)?;
@@ -128,6 +142,23 @@ impl ChartCache {
             }
         }
     }
+}
+
+/// The number of the files and of the bytes that the cache of the charts
+/// holds.
+///
+/// The original publishes the same numbers in the section of the files of the
+/// charts of its diagnostics of the memory.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChartCacheSnapshot {
+    /// The number of the files.
+    pub count: usize,
+    /// The number of the bytes of the files.
+    pub bytes: u64,
+    /// The number of the files that the cache keeps.
+    pub maximum_count: usize,
+    /// The number of the bytes that the cache keeps.
+    pub maximum_bytes: u64,
 }
 
 /// The relays of the services of efbX and of its partners.
@@ -294,6 +325,24 @@ impl OriginProxy {
     /// The client of the services.
     pub(crate) fn client(&self) -> &Client {
         &self.client
+    }
+
+    /// The number of the files and of the bytes that the cache of the charts
+    /// holds.
+    ///
+    /// The original names this method `GetSnapshotAsync` and publishes the
+    /// same numbers in the section of the files of the charts of its
+    /// diagnostics of the memory.
+    pub(crate) fn chart_cache_snapshot(&self) -> ChartCacheSnapshot {
+        self.chart_cache
+            .lock()
+            .map(|cache| cache.snapshot())
+            .unwrap_or(ChartCacheSnapshot {
+                count: 0,
+                bytes: 0,
+                maximum_count: CHART_CACHE_ITEMS,
+                maximum_bytes: CHART_CACHE_BYTES,
+            })
     }
 }
 

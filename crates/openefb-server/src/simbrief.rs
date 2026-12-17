@@ -113,16 +113,25 @@ impl SimBriefFailure {
 ///
 /// The original keeps one HTTP client for the service and asks it for the
 /// plan in both formats at the same time.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct SimBriefClient {
     http: Arc<OnceCell<reqwest::Client>>,
     url: Arc<RwLock<String>>,
 }
 
+impl Default for SimBriefClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SimBriefClient {
     /// Builds a client.
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self {
+            http: Arc::new(OnceCell::new()),
+            url: Arc::new(RwLock::new(SIMBRIEF_FETCHER_URL.to_owned())),
+        }
     }
 
     /// Selects the address of the service.
@@ -667,7 +676,14 @@ fn no_store(mut response: Response) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_component, find_element, xml_request_id};
+    use super::{
+        encode_component, find_element, xml_request_id, SimBriefClient, SIMBRIEF_FETCHER_URL,
+    };
+
+    #[test]
+    fn starts_with_the_public_service_address() {
+        assert_eq!(SimBriefClient::new().url(), SIMBRIEF_FETCHER_URL);
+    }
 
     #[test]
     fn reads_the_identifier_of_the_plan_from_the_document() {

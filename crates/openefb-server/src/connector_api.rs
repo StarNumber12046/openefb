@@ -91,6 +91,11 @@ pub(crate) struct ConnectorApiAccess {
     boot_secret: [u8; 32],
     bound_account: RwLock<String>,
     enforce: bool,
+    /// The key that the frontend carries when it asks for a file.
+    ///
+    /// The original writes the key of the picker into the script that it adds
+    /// to every page of the window of efbX.
+    picker_key: RwLock<String>,
 }
 
 impl ConnectorApiAccess {
@@ -107,7 +112,23 @@ impl ConnectorApiAccess {
             enforce: std::env::var(ACCESS_MODE_ENV)
                 .map(|mode| !mode.eq_ignore_ascii_case("audit"))
                 .unwrap_or(true),
+            picker_key: RwLock::new(String::new()),
         })
+    }
+
+    /// Selects the key that the frontend carries when it asks for a file.
+    pub(crate) fn set_picker_key(&self, key: String) {
+        if let Ok(mut configured) = self.picker_key.write() {
+            *configured = key;
+        }
+    }
+
+    /// The key that the frontend carries when it asks for a file.
+    fn picker_key(&self) -> String {
+        self.picker_key
+            .read()
+            .map(|key| key.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn bind_account(&self, account: &str) -> Result<(), ApiAccountError> {
@@ -184,14 +205,24 @@ impl ConnectorApiAccess {
         let token = self.create_token(caller)?;
         let token_json = serde_json::to_string(&token).expect("an API token is valid JSON");
         let script = BOOTSTRAP_SCRIPT.replace(TOKEN_PLACEHOLDER, &token_json);
+        // The original adds the script of the picker of the files to every
+        // page of the window of efbX, so the frontend may ask for a file
+        // without knowing the key of the picker.
+        let picker = super::file_picker::picker_script(
+            &self.picker_key(),
+            &format!("http://localhost:{}", super::CONNECTOR_PORT),
+        );
         // The original uses Encoding.UTF8.GetString, which replaces malformed
         // byte sequences instead of rejecting the entire document.
         let html = String::from_utf8_lossy(original);
         let insertion = html_insertion_point(&html);
-        let mut injected = String::with_capacity(html.len() + script.len() + 64);
+        let mut injected = String::with_capacity(html.len() + script.len() + picker.len() + 128);
         injected.push_str(&html[..insertion]);
         injected.push_str("<script data-efbx-api-bootstrap>");
         injected.push_str(&script);
+        injected.push_str("</script>");
+        injected.push_str("<script data-efbx-upload-picker>");
+        injected.push_str(&picker);
         injected.push_str("</script>");
         injected.push_str(&html[insertion..]);
         Ok(injected.into_bytes())

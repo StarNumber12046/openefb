@@ -111,6 +111,18 @@ impl Aircraft {
     }
 }
 
+/// The memory that the local data of WF2024 use.
+///
+/// The original publishes the same numbers in the section of the database of
+/// WF2024 of its diagnostics of the memory.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Wf2024Diagnostics {
+    /// Whether the decrypted database is open.
+    pub loaded_in_memory: bool,
+    /// The number of the bytes of the encrypted database.
+    pub encrypted_file_bytes: u64,
+}
+
 /// The failure of a read of the local data.
 #[derive(Debug)]
 pub(crate) enum Wf2024Error {
@@ -202,6 +214,30 @@ impl Wf2024Store {
     pub(crate) fn set_jetlog_url(&self, url: Option<String>) {
         if let Ok(mut configured) = self.jetlog_url.write() {
             *configured = url.unwrap_or_else(|| JETLOG_URL.to_owned());
+        }
+    }
+
+    /// The memory that the local data use.
+    ///
+    /// The original publishes the same numbers in the section of the database
+    /// of WF2024 of its diagnostics of the memory.
+    pub(crate) fn diagnostics(&self) -> Wf2024Diagnostics {
+        let loaded_in_memory = self
+            .database
+            .lock()
+            .ok()
+            .is_some_and(|database| database.is_some());
+        let encrypted_file_bytes = self
+            .asset_path
+            .read()
+            .ok()
+            .and_then(|path| path.clone())
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|metadata| metadata.len())
+            .unwrap_or_default();
+        Wf2024Diagnostics {
+            loaded_in_memory,
+            encrypted_file_bytes,
         }
     }
 

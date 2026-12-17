@@ -54,12 +54,28 @@ the original sends them.
 | `OPENEFB_ORIGIN_DEVELOPER` | `https://api2.efbx.io/developer/` | the key of the developer and the approval of a developer |
 | `OPENEFB_ORIGIN_DEV_DATA` | `https://efbx.io/data/` | the pages of the data of the developers |
 | `OPENEFB_ORIGIN_ACCOUNT_PORTAL` | `https://account.efbx.io` | the portal of the account, which may read the identity of the device |
+| `OPENEFB_ORIGIN_AIRLINE_LOGO` | `https://api2.efbx.io/get/airlineLogo.php` | the logos of the airlines |
+| `OPENEFB_ORIGIN_FLAPPYBIRD` | `https://api2.efbx.io/get/` | the table of the scores of the game of the bird that flies |
+| `OPENEFB_ORIGIN_FLAPPYBIRD_SCORE` | `https://efbx.io/php/` | the storage of the score of the game of the bird that flies |
+| `OPENEFB_ORIGIN_AIRCRAFT_IMAGE` | `https://api2.efbx.io/get/planespottersImage.php` | the picture of the aircraft of the flight |
+| `OPENEFB_ORIGIN_USER_PROFILE` | `https://api2.efbx.io/user/` | the name and the picture of the account |
+| `OPENEFB_ORIGIN_WINDY_TICKET` | `https://api2.efbx.io/windy/embed-ticket.php` | the ticket of the map of the wind |
+| `OPENEFB_ORIGIN_WINDY_APPLICATION` | `https://windy.efbx.io/` | the map of the wind of efbX |
+| `OPENEFB_ORIGIN_FLIGHT_CONNECTIONS` | `https://api2.efbx.io/flight/connections.php` | the flights that connect with the flight of the pilot |
+| `OPENEFB_ORIGIN_OPEN_METEO` | `https://api.open-meteo.com/v1/forecast` | the forecast of the wind of the legs of the flight |
 
 The address of the repository, of the records and of the order is a folder, so
 that the port may append the name of a file to it. The address of the
 validation, of the renewal, of the stream, of the catalogue, of the store and
-of the billing is the whole address of the service. The address of the presence
-is the whole address of the WebSocket of the service, and it accepts `wss://`
+of the billing is the whole address of the service. The address of the logos of
+the airlines, of the picture of the aircraft, of the name and of the picture of
+the account, of the ticket of the map of the wind and of the connections of the
+flights is the whole address of the service too. The address of the table of
+the scores of the game of the bird that flies and of the storage of the score
+is a folder, and the address of the map of the wind is a folder as well. The
+address of the forecast of the wind of the legs of the flight is the whole
+address of the service, without the parameters of the query. The address of the
+presence is the whole address of the WebSocket of the service, and it accepts `wss://`
 and `ws://` for a loopback address. The address of the social network, of the
 link of Discord, of the screenshots of Discord, of the link of Raven, of the
 service of the payments, of the service of the developers and of the service of
@@ -128,4 +144,12 @@ The test suite uses these setters to point a route at a mock service:
 - `ServerHandle::set_presence_url`,
 - `ServerHandle::set_discord_origins`,
 - `ServerHandle::set_raven_origin`,
-- `ServerHandle::set_developer_origins`.
+- `ServerHandle::set_developer_origins`,
+- `ServerHandle::set_airline_logo_url`,
+- `ServerHandle::set_flappybird_origins`,
+- `ServerHandle::set_aircraft_image_origin`,
+- `ServerHandle::set_user_profile_origin`,
+- `ServerHandle::set_windy_origins`,
+- `ServerHandle::set_flight_connections_origin`,
+- `ServerHandle::set_open_meteo_origin`,
+- `ServerHandle::set_vatsim_endpoints`.
