@@ -3521,7 +3521,23 @@ fn reports_the_state_of_the_refuelling() {
     assert_eq!(body["FuelVerificationComplete"], serde_json::json!(false));
     assert_eq!(body["FuelAlreadyAtTarget"], serde_json::json!(false));
     assert_eq!(body["PayloadProgressAvailable"], serde_json::json!(false));
-    assert!(body["PmdgSdkData"].is_array());
+    // The original publishes the state of the broadcast of the two PMDG
+    // aircraft, even before it reads the unit of the weight of either.
+    let pmdg = body["PmdgSdkData"]
+        .as_array()
+        .expect("the state of the two aircraft");
+    assert_eq!(pmdg.len(), 2);
+    assert_eq!(pmdg[0]["Aircraft"], serde_json::json!("pmdg_737"));
+    assert_eq!(pmdg[0]["DisplayName"], serde_json::json!("PMDG 737"));
+    assert_eq!(pmdg[0]["OptionsFile"], serde_json::json!("737_Options.ini"));
+    assert_eq!(pmdg[0]["Checked"], serde_json::json!(false));
+    assert_eq!(pmdg[0]["BroadcastAvailable"], serde_json::json!(false));
+    assert_eq!(pmdg[0]["BroadcastMissing"], serde_json::json!(false));
+    assert_eq!(pmdg[0]["Unit"], serde_json::json!("unknown"));
+    assert_eq!(pmdg[1]["Aircraft"], serde_json::json!("pmdg_777"));
+    assert_eq!(pmdg[1]["OptionsFile"], serde_json::json!("777_Options.ini"));
+    assert_eq!(body["WarningCode"], serde_json::json!(""));
+    assert_eq!(body["Warning"], serde_json::json!(""));
 
     // The original remembers the fuel that the aircraft had and the fuel
     // that the operator ordered.

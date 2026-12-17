@@ -88,6 +88,7 @@ mod navigraph;
 mod oauth;
 mod origin_proxy;
 mod payload_api;
+mod pmdg_broadcast;
 pub mod pmdg_cdu;
 mod premium_required;
 mod presence;
@@ -1735,6 +1736,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         busy_doors: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         pending_equipment: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         pmdg_cdu_busy: Arc::new(std::sync::Mutex::new(false)),
+        pmdg_broadcast: Arc::new(pmdg_broadcast::PmdgBroadcastStore::default()),
         manual_door_commands: Arc::new(AtomicI64::new(0)),
         wf2024: Arc::clone(&wf2024),
         vatsim_history: Arc::clone(&vatsim_history),
@@ -2565,6 +2567,8 @@ struct AppState {
     pending_equipment: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Whether the CDU of the PMDG 737 is busy.
     pmdg_cdu_busy: Arc<std::sync::Mutex<bool>>,
+    /// The state of the broadcast of the data of the PMDG aircraft.
+    pmdg_broadcast: Arc<pmdg_broadcast::PmdgBroadcastStore>,
     /// The sequence of the commands of the doors.
     manual_door_commands: Arc<AtomicI64>,
     /// The local data of the WF2024 application.
@@ -2975,6 +2979,15 @@ impl AppState {
     /// loadsheet in static fields of the connector.
     fn fueling_status(&self) -> Arc<simdata::FuelingStatusStore> {
         Arc::clone(&self.fueling_status)
+    }
+
+    /// The state of the broadcast of the data of the PMDG aircraft.
+    ///
+    /// The original keeps the state of the broadcast of the two aircraft in
+    /// static fields of the program, and it publishes the state in the answer
+    /// of the order of the fuel and in the answer of the state of the fuel.
+    fn pmdg_broadcast(&self) -> Arc<pmdg_broadcast::PmdgBroadcastStore> {
+        Arc::clone(&self.pmdg_broadcast)
     }
 
     /// The catalogue of the aircraft profiles.

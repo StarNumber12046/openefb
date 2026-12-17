@@ -108,10 +108,49 @@ background task samples the tanks of the simulator until the aircraft carries
 the ordered fuel. The readback is accepted when the aircraft is within one
 percent of the ordered amount, like `FuelAlreadyAtTarget` of the original.
 
-Two fields of the original are not ported yet and keep their neutral value:
-`TfdiMd11EfbReadback` is `null` and `PmdgSdkData` is an empty array. The port
-has no broadcast of the SDK of PMDG and no verified readback of the TFDi
-MD-11.
+### The broadcast of the SDK of PMDG
+
+`PmdgSdkData` holds the state of the broadcast of the data of the two PMDG
+aircraft, in the order of the original: the PMDG 737 first and the PMDG 777
+second. The original keeps the state in the static fields of the program and
+publishes it in `Program.GetPmdgSdkBroadcastStatuses()` (`Program.cs:19747`).
+
+Every entry of the array carries these fields:
+
+| Field | Meaning |
+|---|---|
+| `Aircraft`, `DisplayName`, `OptionsFile` | the aircraft, its title and the file of its options |
+| `PackageName`, `OptionsPath`, `OptionsPathFound`, `OptionsPathSource`, `OptionsFolder`, `OptionsFileRead` | where the file of the options was found |
+| `EnableDataBroadcastFound`, `EnableDataBroadcastEnabled`, `EnableDataBroadcastValue`, `EnableCduBroadcast0Enabled`, `EnableCduBroadcast1Enabled`, `OptionsDiagnostics`, `CandidateOptionsPaths` | what the file of the options says |
+| `Checked`, `SubscriptionAttempted`, `Subscribed` | whether the connector asked the simulator for the data |
+| `BroadcastAvailable`, `BroadcastMissing`, `WeightInKg`, `Unit` | what the simulator answered |
+| `AircraftModel`, `AircraftVariant` | the model of the aircraft |
+| `WarningCode`, `Warning` | why the broadcast is missing |
+| `LastCheckedUtc`, `LastUpdatedUtc` | the moments of the last reading and of the last value |
+
+The port reads the unit of the weight of the aircraft before it writes the
+fuel, exactly as the original does, and it keeps the answer in
+`crates/openefb-server/src/pmdg_broadcast.rs`. The state of the broadcast
+carries the unit that the simulator reported and not the unit that the pilot
+chose by hand, because the manual unit only names the unit of the command of
+the CDU.
+
+The original reads the file of the options of the aircraft to write the
+diagnosis of the broadcast, so the fields that name the file of the options
+stay empty in the port. The warning of a missing broadcast keeps the text of
+the original for the aircraft whose file of the options the port cannot find:
+
+```text
+PMDG 737 SDK data broadcast was not detected and efbX could not find 737_Options.ini for the active package. Add [SDK] EnableDataBroadcast=1 to 737_Options.ini, then reload/restart the aircraft or simulator. efbX will continue fuelling using KG as a fallback, but LBS/KG auto-detection is unavailable.
+```
+
+`WarningCode` and `Warning` of the answer of the state of the fuel come from
+the first aircraft that was checked and whose broadcast is missing, like the
+original.
+
+One field of the original is not ported yet and keeps its neutral value:
+`TfdiMd11EfbReadback` is `null`, because the port has no verified readback of
+the TFDi MD-11.
 
 ## `POST /efbx/simdata/fuelingplan`
 

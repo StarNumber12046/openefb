@@ -34,10 +34,7 @@ use serde_json::{json, Value};
 
 use crate::aircraft_ops::{AircraftOps, FuelTankStatus};
 use crate::fuel_core::FuelDeliverySelection;
-use crate::pmdg_cdu::{
-    self, PMDG_737_DISPLAY_NAME, PMDG_737_OPTIONS_FILE, PMDG_737_ROUTE, PMDG_777_DISPLAY_NAME,
-    PMDG_777_OPTIONS_FILE, PMDG_777_ROUTE,
-};
+use crate::pmdg_cdu::{self, PMDG_737_DISPLAY_NAME, PMDG_777_DISPLAY_NAME, PMDG_777_ROUTE};
 use crate::sim_state::round_to_even;
 
 use super::fuel_api::{failure_value, FuelFailure};
@@ -595,6 +592,7 @@ pub(crate) async fn apply_fuel_adapter(
         }
         PMDG_737_FUEL_ROUTE | PMDG_777_FUEL_ROUTE => {
             apply_pmdg_fuel(
+                state,
                 ops,
                 route,
                 requested_total_kg,
@@ -679,6 +677,7 @@ pub(crate) fn manual_pmdg_cdu_fuel_unit_is_kg(payload: &Value) -> Option<bool> {
 /// the PMDG 777. It writes the amount at once for an order without a
 /// duration and ramps it up in the background for an order with a duration.
 async fn apply_pmdg_fuel(
+    state: &AppState,
     ops: &Arc<dyn AircraftOps>,
     route: &str,
     requested_total_kg: f64,
@@ -705,10 +704,12 @@ async fn apply_pmdg_fuel(
     };
 
     // The original refreshes the state of the broadcast of the data of the
-    // aircraft before it writes the fuel.
+    // aircraft before it writes the fuel, and it remembers the answer for the
+    // routes that follow. The state of the broadcast carries the unit that
+    // the simulator reported, and not the unit that the pilot chose by hand.
     let detected_unit = ops.read_pmdg_weight_unit(route).await.ok().flatten();
-    let unit = manual_unit_is_kg.or(detected_unit);
-    let sdk_data = pmdg_sdk_data(route, unit);
+    state.pmdg_broadcast().record_check(route, detected_unit);
+    let sdk_data = state.pmdg_broadcast().statuses();
 
     let progressive = delivery.duration_seconds > 0;
     if progressive {
@@ -802,84 +803,6 @@ async fn apply_pmdg_fuel(
             "Fuel command sent through the {display_name} {cdu_display_name} FUEL page. Instant PMDG mode now uses the same command-only confirmation style as progressive fueling, so it does not wait for the slower generic MSFS tank readback before returning."
         ),
     }))
-}
-
-/// The state of the broadcast of the data of the PMDG aircraft.
-///
-/// The original publishes the state of the broadcast of both aircraft in the
-/// answer of the order of the fuel. The port reports the unit that it read
-/// and leaves the rest of the diagnosis empty, because it does not read the
-/// file of the options of the aircraft.
-fn pmdg_sdk_data(route: &str, unit: Option<bool>) -> Value {
-    let detected = unit.is_some();
-    json!([
-        pmdg_sdk_status(
-            PMDG_737_ROUTE,
-            PMDG_737_DISPLAY_NAME,
-            PMDG_737_OPTIONS_FILE,
-            if route == PMDG_737_ROUTE { unit } else { None },
-            detected && route == PMDG_737_ROUTE,
-        ),
-        pmdg_sdk_status(
-            PMDG_777_ROUTE,
-            PMDG_777_DISPLAY_NAME,
-            PMDG_777_OPTIONS_FILE,
-            if route == PMDG_777_ROUTE { unit } else { None },
-            detected && route == PMDG_777_ROUTE,
-        ),
-    ])
-}
-
-/// The state of the broadcast of the data of one PMDG aircraft.
-fn pmdg_sdk_status(
-    route: &str,
-    display_name: &str,
-    options_file: &str,
-    unit: Option<bool>,
-    checked: bool,
-) -> Value {
-    let unit_label = match unit {
-        Some(true) => "KG",
-        Some(false) => "LBS",
-        None => "unknown",
-    };
-    json!({
-        "Aircraft": route,
-        "DisplayName": display_name,
-        "PackageName": "",
-        "OptionsFile": options_file,
-        "OptionsPath": "",
-        "OptionsPathFound": false,
-        "OptionsPathSource": "",
-        "OptionsFolder": "",
-        "OptionsFileRead": false,
-        "EnableDataBroadcastFound": false,
-        "EnableDataBroadcastEnabled": false,
-        "EnableDataBroadcastValue": "",
-        "EnableCduBroadcast0Enabled": false,
-        "EnableCduBroadcast1Enabled": false,
-        "OptionsDiagnostics": "",
-        "CandidateOptionsPaths": Vec::<String>::new(),
-        "Checked": checked,
-        "SubscriptionAttempted": checked,
-        "Subscribed": checked,
-        "BroadcastAvailable": unit.is_some(),
-        "BroadcastMissing": checked && unit.is_none(),
-        "WeightInKg": unit,
-        "AircraftModel": Value::Null,
-        "AircraftVariant": "",
-        "Unit": unit_label,
-        "WarningCode": "",
-        "Warning": if checked && unit.is_none() {
-            format!(
-                "The SDK data broadcast of the {display_name} did not report the unit of its weight. Check that [SDK] EnableDataBroadcast=1 is set in {options_file}."
-            )
-        } else {
-            String::new()
-        },
-        "LastCheckedUtc": "",
-        "LastUpdatedUtc": "",
-    })
 }
 
 /// The title of the loaded aircraft.

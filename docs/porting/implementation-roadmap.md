@@ -79,6 +79,10 @@ are defined in the [backend specification](backend-spec.md).
         aircraft itself. The port reads the screen of the CDU through the
         client data of the simulator and presses the keys of the CDU with the
         events of the aircraft.
+  - [x] The state of the broadcast of the SDK of PMDG is kept by the
+        connector and published in the answer of the order of the fuel and in
+        the answer of the state of the fuel, with the warning of the aircraft
+        whose broadcast is missing.
   - [x] The fuel of the TFDi MD-11 writes the register of the fuel of the
         electronic flight bag of the aircraft, reads it back and writes the
         direct tanks of the aircraft.

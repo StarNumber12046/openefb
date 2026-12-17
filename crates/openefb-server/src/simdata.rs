@@ -452,6 +452,12 @@ pub(crate) async fn fueling_status(State(state): State<AppState>, method: Method
         (payload.cargo_loaded_kg * 100.0 / payload.cargo_target_kg).clamp(0.0, 100.0)
     };
 
+    // The original publishes the state of the broadcast of the two PMDG
+    // aircraft, and it takes the warning of the state of the fuel from the
+    // first aircraft that it checked and whose broadcast is missing.
+    let pmdg_sdk_data = state.pmdg_broadcast().statuses();
+    let (warning_code, warning) = state.pmdg_broadcast().warning();
+
     json_response(json!({
         "FuelVerificationComplete": fuel_verification_complete,
         "Active": active,
@@ -466,9 +472,9 @@ pub(crate) async fn fueling_status(State(state): State<AppState>, method: Method
         "totalOrderedKG": round_to_even(meter_ordered_kg, 1),
         "request_id": request_id,
         "RequestId": request_id,
-        "PmdgSdkData": Vec::<Value>::new(),
-        "WarningCode": "",
-        "Warning": "",
+        "PmdgSdkData": pmdg_sdk_data,
+        "WarningCode": warning_code,
+        "Warning": warning,
         "PayloadProgressAvailable": payload.available,
         "PayloadProgressActive": payload.active,
         "PayloadPassengersLoaded": payload.passengers_loaded,
