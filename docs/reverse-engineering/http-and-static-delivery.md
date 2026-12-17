@@ -45,6 +45,15 @@ The original behavior is:
 - Premium-blocked application requests can fall back to `notPrem/app.bin` and return `X-efbX-Premium-Fallback: notPrem` plus `X-efbX-Blocked-App`.
 - The encrypted navigation PMTiles files under `/efbx/navdata/` use a separate encryption/streaming path and are not `app.bin` members.
 
+A request that names no file at all answers the status `404` with an empty
+body. The original answers the same status when neither the archive nor the
+disk holds the file, so a page of the frontend that asks for a file that the
+vendor did not ship fails in the original in the same way. The frame of the
+background of eBrief, `eBrief/bg.html`, is such a file: the installed
+`efbFiles/eBrief` holds only the encrypted `app.bin`, and the archive of the
+application does not hold the frame either, so both the original and the port
+answer the status `404` for it.
+
 ## Cache and response headers
 
 Static responses reproduce the original cache policy:

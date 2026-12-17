@@ -380,6 +380,11 @@ fn serves_frontend_files_with_the_original_cache_policies() {
     assert!(index_body.contains("shell</html>"));
     assert!(index_body.contains("<script data-efbx-api-bootstrap>"));
     assert!(index_body.contains("const token = \"shell."));
+    // The original writes the address of the connector into the script of the
+    // picker as a JSON text, so the script of the frontend stays valid.
+    assert!(index_body.contains("<script data-efbx-upload-picker>"));
+    assert!(index_body.contains("if (location.origin !== \"http://localhost:35810\") return;"));
+    assert!(!index_body.contains("__EFBX_LOCAL_ORIGIN__"));
     assert_eq!(
         index.header("content-type"),
         Some("text/html; charset=utf-8")

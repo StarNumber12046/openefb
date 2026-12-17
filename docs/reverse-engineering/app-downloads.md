@@ -89,6 +89,28 @@ times with a pause of 1500 milliseconds between the attempts. It gives up
 immediately when the package itself is wrong. The message of the last failure
 is `IOException("Unable to download {itemName} after 3 attempts.")`.
 
+### The folder of the work
+
+The original does not extract the package into the temporary folder of the
+operating system. It creates a folder beside the folder of the frontend:
+
+```text
+<parent of the frontend root>\.efbx-package-<32 hexadecimal characters>
+```
+
+The folder of the backup of the replaced application lives inside it, and every
+attempt extracts into `<work>\extract-<attempt>`. The port keeps the same
+layout, so the process needs the right to write next to the frontend root.
+
+The original `efbX.exe` asks for the rights of an administrator in its
+manifest, so the folder of the work and the folder of the application are
+writable under `C:\Program Files`. A port that runs without those rights
+fails the installation with the message of the operating system, for example
+`Access is denied. (os error 5)`, and the route of the state of the
+installation reports the failure in its `Error` field. The environment
+variable `OPENEFB_FRONTEND_ROOT` chooses another folder of the frontend for a
+run without the rights of an administrator.
+
 ### The hash of a folder
 
 `Hash.CalculateFolderHash` (`Hash.cs:29`) hashes every file of the folder in

@@ -151,11 +151,13 @@ impl FilePickerService {
 /// The script of the frontend with the key of the picker.
 ///
 /// The original writes the key of the picker into the script that it adds to
-/// every page of the window of efbX.
+/// every page of the window of efbX. It writes the address of the connector
+/// as a JSON text, so the script of the frontend stays valid JavaScript.
 pub(crate) fn picker_script(key: &str, local_origin: &str) -> String {
+    let origin = serde_json::to_string(local_origin).unwrap_or_else(|_| "\"\"".to_owned());
     PICKER_SCRIPT
         .replace(KEY_PLACEHOLDER, key)
-        .replace(ORIGIN_PLACEHOLDER, local_origin)
+        .replace(ORIGIN_PLACEHOLDER, &origin)
 }
 
 /// Answers `POST /efbx/desktop/upload-picker`.
@@ -381,7 +383,9 @@ fn json_response(status: StatusCode, value: Value) -> Response {
 /// The answer of the picker for a file that the frontend asks for.
 #[cfg(test)]
 mod tests {
-    use super::{content_type_of, escape_file_name, FilePickerService, PICKER_SCRIPT};
+    use super::{
+        content_type_of, escape_file_name, picker_script, FilePickerService, PICKER_SCRIPT,
+    };
 
     #[test]
     fn names_the_type_of_a_file() {
@@ -421,5 +425,26 @@ mod tests {
     fn writes_the_key_into_the_script_of_the_frontend() {
         assert!(PICKER_SCRIPT.contains("__EFBX_PICKER_KEY__"));
         assert!(PICKER_SCRIPT.contains("__EFBX_LOCAL_ORIGIN__"));
+    }
+
+    #[test]
+    fn writes_the_address_into_the_script_as_a_text() {
+        // The original writes the address of the connector as a JSON text,
+        // so the script of the frontend stays valid JavaScript.
+        let script = picker_script("ABCD", "http://localhost:35810");
+        assert!(!script.contains("__EFBX_PICKER_KEY__"));
+        assert!(!script.contains("__EFBX_LOCAL_ORIGIN__"));
+        assert!(script.contains("if (location.origin !== \"http://localhost:35810\") return;"));
+        assert!(script.contains("'X-EFBX-Picker-Key': 'ABCD'"));
+    }
+
+    #[test]
+    fn escapes_the_address_of_the_connector() {
+        let script = picker_script("ABCD", "http://localhost:35810\"; alert(1); //");
+        // The quote of the address is escaped, so the text of the script stays
+        // inside its string.
+        assert!(script.contains(
+            r#"if (location.origin !== "http://localhost:35810\"; alert(1); //") return;"#
+        ));
     }
 }

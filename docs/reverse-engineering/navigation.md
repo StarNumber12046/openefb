@@ -186,8 +186,8 @@ A successful request is answered with `200` and
   "results": [
     {
       "index": 0,
-      "latitude": 51.4706,
-      "longitude": -0.4619,
+      "latitude": 51.4778,
+      "longitude": -0.0015,
       "altitudeFeet": 35000,
       "date": "2026-06-01",
       "trueTrack": 90.0,
@@ -199,6 +199,9 @@ A successful request is answered with `200` and
   ]
 }
 ```
+
+The example asks for the leg of Heathrow, the airport of London, and it
+carries the declination that the model of 2025 answers for that point.
 
 ### The model of the magnetic field
 
