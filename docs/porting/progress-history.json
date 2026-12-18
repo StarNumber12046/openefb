@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-18T22:36:09+01:00",
+  "generated_at": "2026-12-18T22:37:59+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -3022,10 +3022,10 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-18T22:36:09+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "0c0f701e2754c31731969e91f3b056ce787e0871",
+      "short": "0c0f701",
+      "date": "2026-12-18T22:36:10+01:00",
+      "subject": "feat(efbx-backend): serve the archives of the installed efbX",
       "done": 258,
       "total": 259,
       "percent": 99.6,
