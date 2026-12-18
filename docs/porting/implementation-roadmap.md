@@ -555,6 +555,11 @@ of the workspace.
   - [x] Every variable `OPENEFB_ORIGIN_*` of a single service keeps working
         and wins over the address of the backend.
 - [x] The program `openefb-efbx-backend` runs the backend on its own.
+- [x] The key of the encrypted archives of the installed efbX.
+  - [x] The backend hands the key to the accounts (`OPENEFB_EFBX_AES_CODE`),
+        so the client app reads the archives that are already installed.
+  - [x] The connector reads the key of the environment (`EFBX_AES_KEY`), so it
+        reads the archives before the account is signed in.
 - [x] The state of the backend lives in one data root of JSON documents and an
       `assets` folder, and every document is written atomically.
 - [x] The connector reads the session, the catalogue and the relays of efbX

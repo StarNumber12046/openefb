@@ -75,6 +75,34 @@ when the portal of the account binds an account, so the connector has to run
 on `http://localhost:35810`; the backend reads that address from
 `OPENEFB_EFBX_CONNECTOR_ORIGIN` or from `--connector`.
 
+### The key of the encrypted archives
+
+The installed efbX keeps its assets (`js`, `css`, `img`) in encrypted
+archives (`app.bin`). The app reads them with the AES key that the validation
+of the session returns, so every asset of the installed efbX answers `404`
+until the backend hands out the key of those archives. Read the key of the
+account of efbX once, with the refresh token of the installed session:
+
+```powershell
+$root = (Get-Content "$env:APPDATA\efbX\Settings.json" -Raw | ConvertFrom-Json).root
+$token = (Invoke-RestMethod "https://api2.efbx.io/auth/refreshTokens.php" -Method Post -Body @{ refresh_token = $root.refreshToken }).token
+$key = (Invoke-RestMethod ("https://api2.efbx.io/auth/validate.php?code=" + [uri]::EscapeDataString($token) + "&timeZone=UTC")).aesCode
+```
+
+Then name the key in both terminals, so the backend hands it to the accounts
+and the connector reads the installed archives with it:
+
+```powershell
+$env:OPENEFB_EFBX_AES_CODE = $key   # the backend
+$env:EFBX_AES_KEY = $key            # the connector, before the sign-in
+```
+
+The backend also reads the key from the file `aes-code.txt` of its data root
+(`%LOCALAPPDATA%\openefb\efbx-backend\aes-code.txt`), so the key does not have
+to live in the environment of every terminal. The key of the accounts of a
+backend without a configured key is a fresh Base64 key, and the app then reads
+only the archives that it installs itself.
+
 ## Documentation
 
 - [Reverse-engineering architecture](docs/reverse-engineering/architecture.md)

@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-18T21:01:40+01:00",
+  "generated_at": "2026-12-18T22:36:09+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -2978,6 +2978,90 @@
       "changed": false,
       "delta_done": 0,
       "delta_total": 0
+    },
+    {
+      "commit": "1ec1ac08f69acef730ce00155250a572f9217cf2",
+      "short": "1ec1ac0",
+      "date": "2026-12-18T21:01:44+01:00",
+      "subject": "Refresh the chart of the progress of the port",
+      "done": 255,
+      "total": 256,
+      "percent": 99.6,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        },
+        "Phase 7 — local efbx.io backend": {
+          "done": 25,
+          "total": 26
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "working-tree",
+      "short": "working tree",
+      "date": "2026-12-18T22:36:09+01:00",
+      "subject": "Uncommitted roadmap changes",
+      "done": 258,
+      "total": 259,
+      "percent": 99.6,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        },
+        "Phase 7 — local efbx.io backend": {
+          "done": 28,
+          "total": 29
+        }
+      },
+      "changed": true,
+      "delta_done": 3,
+      "delta_total": 3
     }
   ]
 }

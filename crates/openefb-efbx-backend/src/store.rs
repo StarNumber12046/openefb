@@ -358,6 +358,28 @@ impl Store {
         Some(account)
     }
 
+    /// Gives an account the key of the encrypted archives.
+    ///
+    /// The key that the operator configured wins over the key that the
+    /// account received when it was created, so that the operator can change
+    /// the key of the archives without recreating the accounts.
+    ///
+    /// The answer is the account with its key, or `None` when the access code
+    /// names no account.
+    pub fn set_aes_code(&self, code: &str, aes_code: &str) -> Option<Account> {
+        let aes_code = aes_code.trim();
+        if aes_code.is_empty() {
+            return self.account(code);
+        }
+        let mut account = self.account(code)?;
+        if account.aes_code == aes_code {
+            return Some(account);
+        }
+        account.aes_code = aes_code.to_owned();
+        self.insert_account(code.trim().to_owned(), account.clone());
+        Some(account)
+    }
+
     /// Writes the accounts of the backend.
     fn save_accounts(&self) {
         let Ok(accounts) = self.accounts.read() else {

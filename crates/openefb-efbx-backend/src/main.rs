@@ -46,6 +46,18 @@ fn main() -> ExitCode {
     if let Some(connector) = arguments.connector_origin {
         config.connector_origin = connector;
     }
+    if let Some(aes_code) = arguments.aes_code {
+        config.aes_code = Some(aes_code);
+    }
+    if config.aes_code.is_none() {
+        let file = config.data_root.join(openefb_efbx_backend::ARCHIVE_KEY_FILE_NAME);
+        if file.is_file() {
+            println!(
+                "the key of the encrypted archives comes from {}",
+                file.display()
+            );
+        }
+    }
 
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
@@ -96,6 +108,10 @@ options:
   --connector <url>      the address of the connector that the portal of the
                          account asks for the identity of the installation
                          (default http://localhost:35810)
+  --aes-code <base64>   the key of the encrypted application archives that
+                         the accounts receive (default the key of the
+                         environment variable OPENEFB_EFBX_AES_CODE, or the
+                         file aes-code.txt of the data root)
   -h, --help             writes this text";
 
 /// The arguments of the program.
@@ -108,6 +124,8 @@ struct Arguments {
     public_base: Option<String>,
     /// The address of the connector that the portal of the account asks.
     connector_origin: Option<String>,
+    /// The key of the encrypted application archives.
+    aes_code: Option<String>,
     /// Whether the program writes the usage.
     help: bool,
 }
@@ -120,6 +138,7 @@ impl Arguments {
             data: None,
             public_base: None,
             connector_origin: None,
+            aes_code: None,
             help: false,
         };
         let mut arguments = arguments.peekable();
@@ -154,6 +173,12 @@ impl Arguments {
                         .next()
                         .ok_or_else(|| "--connector needs an address".to_owned())?;
                     parsed.connector_origin = Some(value);
+                }
+                "--aes-code" => {
+                    let value = arguments
+                        .next()
+                        .ok_or_else(|| "--aes-code needs a key".to_owned())?;
+                    parsed.aes_code = Some(value);
                 }
                 other => return Err(format!("{other} is not an option")),
             }
