@@ -74,12 +74,18 @@ struct Backend {
 impl Backend {
     /// Starts the backend on a port of its own.
     async fn start() -> Self {
+        Self::start_with_connector("http://localhost:35810").await
+    }
+
+    /// Starts the backend on a port of its own, with the address of the
+    /// connector that the portal asks for the identity of the installation.
+    async fn start_with_connector(connector_origin: &str) -> Self {
         let directory = TestDirectory::create();
         let config = BackendConfig {
             bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
             data_root: directory.path.clone(),
             public_base: String::new(),
-            connector_origin: "http://localhost:35810".to_owned(),
+            connector_origin: connector_origin.to_owned(),
         };
         let server = BackendHandle::start(config)
             .await
@@ -115,14 +121,23 @@ impl Backend {
     /// Registers an account and answers the access code and the refresh
     /// token of the account.
     async fn register(&self) -> (String, String) {
+        self.register_with_identity(Some(INSTALLATION)).await
+    }
+
+    /// Registers an account, with the identity of the installation when the
+    /// caller names it.
+    async fn register_with_identity(&self, identity: Option<&str>) -> (String, String) {
+        let mut body = json!({
+            "username": "Pilot",
+            "email": "pilot@example.com",
+        });
+        if let Some(identity) = identity {
+            body["deviceIdentity"] = json!(identity);
+        }
         let response = self
             .client
             .post(self.url("/account/register"))
-            .json(&json!({
-                "username": "Pilot",
-                "email": "pilot@example.com",
-                "deviceIdentity": INSTALLATION,
-            }))
+            .json(&body)
             .send()
             .await
             .expect("the request of the registration");
@@ -372,6 +387,48 @@ fn renews_the_session_of_the_account_with_the_local_backend() {
         .block_on(service.restore())
         .expect("restore the session");
     assert_ne!(session.access_token, "expired-access-code");
+}
+
+#[test]
+fn binds_the_account_to_the_installation_that_the_connector_publishes() {
+    let runtime = runtime();
+    let frontend = TestFrontend::create();
+    let mut server = start_connector(&frontend);
+    let directory = TestDirectory::create();
+
+    // The service of the session owns the identity of the installation, and
+    // the connector publishes it to the portal of the account.
+    let service = AccountSessionService::new(session_config(&directory, server.local_addr))
+        .expect("the service of the session");
+    server.set_session_service(std::sync::Arc::new(service));
+
+    let backend = runtime.block_on(Backend::start_with_connector(&format!(
+        "http://{}",
+        server.local_addr
+    )));
+
+    // The browser may not deliver the identity of the installation, so the
+    // backend asks the connector for it.
+    let (access, _refresh) = runtime.block_on(backend.register_with_identity(None));
+
+    let response = runtime
+        .block_on(
+            backend
+                .client
+                .get(backend.url(&format!("/auth/validate.php?code={access}")))
+                .send(),
+        )
+        .expect("the request of the test");
+    assert_eq!(response.status(), 200);
+
+    let answer: Value = runtime
+        .block_on(response.json())
+        .expect("the answer of the validation");
+    assert_eq!(answer["status"], json!("valid"));
+    assert_eq!(answer["macRet"], json!(INSTALLATION));
+    assert_eq!(answer["useremail"], json!("pilot@example.com"));
+
+    server.shutdown();
 }
 
 #[test]

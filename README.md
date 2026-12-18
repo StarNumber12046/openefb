@@ -52,17 +52,28 @@ the in-progress GSX routes.
 
 The services of `efbx.io` are replaced by the crate
 `openefb-efbx-backend`, which serves every route of every subdomain of
-`efbx.io` on one address. Point the connector at it with one variable:
+`efbx.io` on one address. Start the backend in one terminal:
 
 ```powershell
-$env:OPENEFB_ORIGIN_EFBX = "http://127.0.0.1:35811/"
 cargo run -p openefb-efbx-backend
 ```
 
-The path of every address stays the same, so the connector reaches the same
-routes of the backend as it reaches of the services of `efbx.io`. The services
-of the other providers, like SimBrief, VATSIM and Open-Meteo, keep their own
-addresses.
+It listens on `http://127.0.0.1:35811/` and keeps its state in
+`%LOCALAPPDATA%\openefb\efbx-backend`. Point the app at it in a second
+terminal and start the app:
+
+```powershell
+$env:OPENEFB_ORIGIN_EFBX = "http://127.0.0.1:35811/"
+cargo run -p openefb-shell
+```
+
+The path of every address stays the same, so the app reaches the same routes of
+the backend as it reaches of the services of `efbx.io`. The services of the
+other providers, like SimBrief, VATSIM and Open-Meteo, keep their own
+addresses. The backend asks the connector for the identity of the installation
+when the portal of the account binds an account, so the connector has to run
+on `http://localhost:35810`; the backend reads that address from
+`OPENEFB_EFBX_CONNECTOR_ORIGIN` or from `--connector`.
 
 ## Documentation
 

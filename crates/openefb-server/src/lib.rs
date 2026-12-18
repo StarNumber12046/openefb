@@ -389,6 +389,12 @@ impl ServerHandle {
     /// The original refreshes the application catalogue from the backend
     /// when the frontend asks for it.
     pub fn set_session_service(&self, service: Arc<AccountSessionService>) {
+        // The original publishes the identity of the installation to the
+        // portal of the account, so that the portal binds the account to the
+        // installation before the account is signed in.
+        if let Some(identity) = service.device_identity() {
+            self.set_device_identity(&identity);
+        }
         if let Ok(mut configured) = self.session_service.write() {
             *configured = Some(service);
         }
@@ -1846,6 +1852,18 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // pilot changes.
     flight_tracker.set_presence_signal(presence_signal.clone());
     api_access.set_picker_key(file_picker.key().to_owned());
+    // The original publishes the identity of the installation to the portal
+    // of the account as soon as it starts, so that the portal binds the
+    // account to the installation before the account is signed in.
+    if let Ok(identity) = device_identity::DeviceIdentityStore::new(
+        account_session::default_device_identity_path(),
+    )
+    .resolve(None)
+    {
+        if let Ok(mut configured) = device_identity.write() {
+            *configured = Some(identity.identity().to_owned());
+        }
+    }
     let state = AppState {
         app_name: config.app_name,
         app_version: config.app_version,

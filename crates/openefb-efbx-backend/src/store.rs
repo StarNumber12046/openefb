@@ -348,9 +348,7 @@ impl Store {
         if identity.is_empty() {
             return self.account(code);
         }
-        let Some(account) = self.account(code) else {
-            return None;
-        };
+        let account = self.account(code)?;
         if !account.device_identity.is_empty() {
             return Some(account);
         }

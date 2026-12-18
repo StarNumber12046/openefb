@@ -99,6 +99,17 @@ pub(crate) async fn register(
         .trim()
         .to_owned();
 
+    // The portal of the account asks the connector for the identity of the
+    // installation, and the browser may refuse the request when the origin
+    // of the page is not the origin that the connector allows. The backend
+    // asks the connector itself in that case, so that the account is always
+    // bound to the installation that reads it.
+    let device_identity = if device_identity.is_empty() {
+        read_installation_identity(&state).await
+    } else {
+        device_identity
+    };
+
     let user_id = next_user_id(&state);
     let access_code = super::auth::random_token();
     let refresh_token = super::auth::random_token();
@@ -135,4 +146,43 @@ pub(crate) async fn register(
 /// The number of the next account of the backend.
 fn next_user_id(state: &AppState) -> String {
     (state.store().account_count() + 1).to_string()
+}
+
+/// Reads the identity of the installation from the connector.
+///
+/// The connector answers the route `/efbx/admin/macent` with the identity of
+/// the installation of the machine of the pilot. The answer is empty when the
+/// connector cannot be reached or when it does not know the identity yet.
+async fn read_installation_identity(state: &AppState) -> String {
+    let origin = state.connector_origin.trim().trim_end_matches('/');
+    if origin.is_empty() {
+        return String::new();
+    }
+
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return String::new(),
+    };
+    let Ok(response) = client
+        .get(format!("{origin}/efbx/admin/macent"))
+        .send()
+        .await
+    else {
+        return String::new();
+    };
+    if !response.status().is_success() {
+        return String::new();
+    }
+    let Ok(document) = response.json::<serde_json::Value>().await else {
+        return String::new();
+    };
+    document
+        .get("macEnt")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
 }

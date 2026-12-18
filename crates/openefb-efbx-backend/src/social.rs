@@ -317,7 +317,7 @@ pub(crate) async fn revoke_screenshot(
     let identifier = super::positive_number(
         body.get("id")
             .or_else(|| body.get("shareID"))
-            .map(|value| super::integer_text(value))
+            .map(super::integer_text)
             .as_deref(),
     );
     if identifier.is_none() {

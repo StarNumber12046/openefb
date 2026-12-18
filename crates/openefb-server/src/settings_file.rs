@@ -6,6 +6,7 @@
 //! module reproduces that behavior so the unchanged frontend can store its
 //! preferences without losing the account session.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -104,8 +105,12 @@ impl BackupTimestamps {
     }
 }
 
-/// The timestamps of the backups of this process.
-static BACKUP_TIMESTAMPS: Mutex<BackupTimestamps> = Mutex::new(BackupTimestamps::new());
+/// The timestamps of the backups of every settings file of this process.
+///
+/// The original keeps them in static fields, so the throttle is shared by
+/// every writer of the process. The port may serve more than one settings
+/// file, so every file keeps the timestamps of its own backups.
+static BACKUP_TIMESTAMPS: Mutex<Option<HashMap<PathBuf, BackupTimestamps>>> = Mutex::new(None);
 
 /// The settings file of the running connector.
 pub(crate) struct SettingsFile;
@@ -265,9 +270,13 @@ fn backup_existing_document(path: &Path, mode: BackupMode) {
     }
 
     let now = SystemTime::now();
-    let Ok(mut timestamps) = BACKUP_TIMESTAMPS.lock() else {
+    let Ok(mut guard) = BACKUP_TIMESTAMPS.lock() else {
         return;
     };
+    let timestamps = guard
+        .get_or_insert_with(HashMap::new)
+        .entry(path.to_path_buf())
+        .or_insert_with(BackupTimestamps::new);
     if mode == BackupMode::Forced {
         *timestamps = BackupTimestamps::new();
     }
@@ -303,9 +312,13 @@ fn initialise_backup_timestamps(path: &Path) {
     let Some(parent) = path.parent() else {
         return;
     };
-    let Ok(mut timestamps) = BACKUP_TIMESTAMPS.lock() else {
+    let Ok(mut guard) = BACKUP_TIMESTAMPS.lock() else {
         return;
     };
+    let timestamps = guard
+        .get_or_insert_with(HashMap::new)
+        .entry(path.to_path_buf())
+        .or_insert_with(BackupTimestamps::new);
 
     let backup_path = parent.join(BACKUP_FILE_NAME);
     timestamps.backup = std::fs::metadata(&backup_path)
