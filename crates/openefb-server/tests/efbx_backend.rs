@@ -20,6 +20,9 @@ static NEXT_TEST_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 /// The identity of the installation that the tests use.
 const INSTALLATION: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
+/// The key of the encrypted application archives that the backend hands out.
+const ARCHIVE_KEY: &str = "dGVzdC1hcmNoaXZlLWtleS1vZi10aGUtYmFja2VuZA==";
+
 /// The folder that holds the documents of a test.
 struct TestDirectory {
     path: PathBuf,
@@ -80,13 +83,23 @@ impl Backend {
     /// Starts the backend on a port of its own, with the address of the
     /// connector that the portal asks for the identity of the installation.
     async fn start_with_connector(connector_origin: &str) -> Self {
-        let directory = TestDirectory::create();
-        let config = BackendConfig {
+        Self::start_with_config(BackendConfig {
             bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
-            data_root: directory.path.clone(),
+            data_root: std::path::PathBuf::new(),
             public_base: String::new(),
             connector_origin: connector_origin.to_owned(),
-            aes_code: None,
+            aes_code: Some(ARCHIVE_KEY.to_owned()),
+            adopt_sessions: true,
+        })
+        .await
+    }
+
+    /// Starts the backend with the configuration that the caller names.
+    async fn start_with_config(config: BackendConfig) -> Self {
+        let directory = TestDirectory::create();
+        let config = BackendConfig {
+            data_root: directory.path.clone(),
+            ..config
         };
         let server = BackendHandle::start(config)
             .await
@@ -428,6 +441,61 @@ fn binds_the_account_to_the_installation_that_the_connector_publishes() {
     assert_eq!(answer["status"], json!("valid"));
     assert_eq!(answer["macRet"], json!(INSTALLATION));
     assert_eq!(answer["useremail"], json!("pilot@example.com"));
+
+    server.shutdown();
+}
+
+#[test]
+fn restores_the_session_that_the_installation_kept_of_the_original_backend() {
+    let runtime = runtime();
+    let frontend = TestFrontend::create();
+    let mut server = start_connector(&frontend);
+    let directory = TestDirectory::create();
+
+    // The service of the session owns the identity of the installation.
+    let service = AccountSessionService::new(session_config(&directory, server.local_addr))
+        .expect("the service of the session");
+    server.set_session_service(std::sync::Arc::new(service));
+
+    let backend = runtime.block_on(Backend::start_with_connector(&format!(
+        "http://{}",
+        server.local_addr
+    )));
+
+    // The installation keeps the session of the original backend, and the
+    // local backend has never seen it.
+    directory.write_settings(&json!({
+        "root": {
+            "accessCode": "the-access-code-of-the-original-backend",
+            "refreshToken": "the-refresh-token-of-the-original-backend",
+        }
+    }));
+
+    let service = AccountSessionService::new(session_config(&directory, backend.address))
+        .expect("the service of the session");
+    let session = runtime
+        .block_on(service.restore())
+        .expect("the local backend adopts the session of the installation");
+    assert_eq!(session.username, "Pilot");
+    assert!(!session.access_token.is_empty());
+    assert_ne!(
+        session.access_token,
+        "the-access-code-of-the-original-backend"
+    );
+    assert_eq!(session.device_identity, INSTALLATION);
+
+    // The adopted session carries the key of the archives, so the client app
+    // reads the archives that are already installed.
+    assert_eq!(session.aes_key_base64.as_deref(), Some(ARCHIVE_KEY));
+
+    // The session survives a restart of the connector, because the backend
+    // keeps the account.
+    let service = AccountSessionService::new(session_config(&directory, backend.address))
+        .expect("the service of the session");
+    let session = runtime
+        .block_on(service.restore())
+        .expect("the adopted session is kept");
+    assert_eq!(session.device_identity, INSTALLATION);
 
     server.shutdown();
 }

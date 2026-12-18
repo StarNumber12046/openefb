@@ -98,6 +98,14 @@ pub struct ServerConfig {
     /// generates one for every account, and the client app can only read the
     /// archives that it installs itself.
     pub aes_code: Option<String>,
+    /// Whether the backend adopts the session of an installation that it does
+    /// not know yet.
+    ///
+    /// The original refuses a session that it does not know. The backend
+    /// adopts one, so that the session that the installed efbX keeps keeps
+    /// working when the client app switches to the backend. The opt-out keeps
+    /// the refusal of the original.
+    pub adopt_sessions: bool,
 }
 
 impl Default for ServerConfig {
@@ -108,8 +116,23 @@ impl Default for ServerConfig {
             public_base: default_public_base(),
             connector_origin: default_connector_origin(),
             aes_code: default_aes_code(),
+            adopt_sessions: default_adopt_sessions(),
         }
     }
+}
+
+/// Whether the backend adopts the sessions that it does not know.
+///
+/// The environment may turn the adoption off, because the refusal of the
+/// unknown sessions is the behavior of the original backend.
+pub fn default_adopt_sessions() -> bool {
+    !matches!(
+        std::env::var("OPENEFB_EFBX_ADOPT_SESSIONS")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "0" | "false" | "no" | "off"
+    )
 }
 
 /// The default key of the archives that the accounts receive.
@@ -189,6 +212,9 @@ pub struct AppState {
     pub connector_origin: String,
     /// The Base64 AES key that the backend hands to the accounts.
     pub aes_code: Option<String>,
+    /// Whether the backend adopts the session of an installation that it does
+    /// not know yet.
+    pub adopt_sessions: bool,
 }
 
 impl std::fmt::Debug for AppState {
@@ -199,6 +225,7 @@ impl std::fmt::Debug for AppState {
             .field("public_base", &self.public_base)
             .field("connector_origin", &self.connector_origin)
             .field("aes_code", &self.aes_code.as_ref().map(|_| "[configured]"))
+            .field("adopt_sessions", &self.adopt_sessions)
             .finish()
     }
 }
@@ -247,6 +274,7 @@ impl ServerHandle {
             public_base: config.public_base.clone(),
             connector_origin: config.connector_origin.clone(),
             aes_code,
+            adopt_sessions: config.adopt_sessions,
         }));
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();

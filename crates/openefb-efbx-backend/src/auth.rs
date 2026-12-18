@@ -18,9 +18,11 @@ use axum::{
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
+use tracing::info;
 
 use super::{
-    bearer_token, form_value, json_response, query_value, store::Account, AppState,
+    account_portal::read_installation_identity, bearer_token, form_value, json_response,
+    query_value, store::Account, AppState,
 };
 
 /// The answer of `GET /auth/validate.php`.
@@ -178,7 +180,20 @@ pub(crate) async fn refresh_tokens(
     }
 
     let Some(account) = state.store().account_by_refresh_token(&refresh_token) else {
-        return invalid_refresh();
+        // The original refuses a session that it does not know. The backend
+        // adopts one, so that the session that the installed efbX keeps keeps
+        // working when the client app switches to the backend.
+        if !state.adopt_sessions {
+            return invalid_refresh();
+        }
+        let adopted = adopt_session(&state, &refresh_token).await;
+        return json_response(
+            StatusCode::OK,
+            json!({
+                "token": adopted.access_code,
+                "refresh_token": refresh_token,
+            }),
+        );
     };
 
     let access_code = random_token();
@@ -195,6 +210,47 @@ pub(crate) async fn refresh_tokens(
             "refresh_token": refresh_token,
         }),
     )
+}
+
+/// Adopts the session that an installation presents.
+///
+/// The backend binds the identity of the installation that the connector
+/// serves, the key of the archives that the operator configured and the
+/// refresh token of the session, and it answers the access code of the
+/// account. The client app then validates the session as if the backend had
+/// issued it.
+async fn adopt_session(state: &AppState, refresh_token: &str) -> AdoptedSession {
+    let user_id = (state.store().account_count() + 1).to_string();
+    let aes_code = state
+        .aes_code
+        .clone()
+        .filter(|key| !key.trim().is_empty())
+        .unwrap_or_else(random_aes_code);
+
+    // The request of the renewal does not name the identity of the
+    // installation, so the backend asks the connector for it.
+    let device_identity = read_installation_identity(state).await;
+
+    let account = Account {
+        user_id: user_id.clone(),
+        username: "Pilot".to_owned(),
+        refresh_token: refresh_token.to_owned(),
+        aes_code,
+        device_identity,
+        ..Account::default()
+    };
+    let access_code = random_token();
+    state
+        .store()
+        .insert_account(access_code.clone(), account);
+    info!(user = %user_id, "the backend adopted the session of an installation");
+
+    AdoptedSession { access_code }
+}
+
+/// The session that the backend adopted.
+struct AdoptedSession {
+    access_code: String,
 }
 
 /// The answer of a refresh that the backend refuses.

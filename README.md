@@ -75,6 +75,11 @@ when the portal of the account binds an account, so the connector has to run
 on `http://localhost:35810`; the backend reads that address from
 `OPENEFB_EFBX_CONNECTOR_ORIGIN` or from `--connector`.
 
+The backend also adopts the session that the installation kept of the original
+backend, so the app stays signed in when it switches to the backend. Run it
+with `--no-adopt` (or set `OPENEFB_EFBX_ADOPT_SESSIONS=0`) to refuse the
+sessions that the backend does not know, the way the original backend does.
+
 ### The key of the encrypted archives
 
 The installed efbX keeps its assets (`js`, `css`, `img`) in encrypted

@@ -560,6 +560,10 @@ of the workspace.
         so the client app reads the archives that are already installed.
   - [x] The connector reads the key of the environment (`EFBX_AES_KEY`), so it
         reads the archives before the account is signed in.
+- [x] The session that the installation kept of the original backend.
+  - [x] The backend adopts the session that it does not know and binds the
+        identity of the installation to it, so the app stays signed in when it
+        switches to the backend (`--no-adopt` refuses it).
 - [x] The state of the backend lives in one data root of JSON documents and an
       `assets` folder, and every document is written atomically.
 - [x] The connector reads the session, the catalogue and the relays of efbX
