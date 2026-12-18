@@ -1,0 +1,123 @@
+//! The portal of the account.
+//!
+//! Replicates the portal of efbX, which the client app opens to sign the
+//! pilot in:
+//!
+//! - `GET /account/`
+//! - `POST /account/register`
+//!
+//! The backend replaces the portal, so it issues the access code and the
+//! refresh token of the account itself. The client app receives them in the
+//! same fields that the original uses.
+
+use axum::{
+    body::Body,
+    extract::{RawQuery, Request, State},
+    http::{header, HeaderValue, StatusCode},
+    response::Response,
+};
+use serde_json::json;
+use std::sync::Arc;
+
+use super::{json_response, query_value, store::Account, AppState};
+
+/// Handles `GET /account/`.
+///
+/// The answer is a document of HTML that carries the address of the portal.
+/// The original reads the action of the query, for example the action
+/// `mobile-scan`.
+pub(crate) async fn portal(
+    State(_state): State<Arc<AppState>>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let action = query_value(query.as_deref(), "action").unwrap_or_default();
+    let html = format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <title>efbX account</title>\n</head>\n<body>\n\
+         <main id=\"efbx-account\" data-action=\"{action}\">\n\
+         <h1>efbX account</h1>\n\
+         <p>The account portal of the local efbx.io backend.</p>\n\
+         </main>\n</body>\n</html>\n"
+    );
+
+    let mut response = Response::new(Body::from(html));
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    response
+}
+
+/// Handles `POST /account/register`.
+///
+/// The request carries the name and the email address of the pilot. The
+/// answer carries the access code and the refresh token of the new account.
+pub(crate) async fn register(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+) -> Response {
+    let body = match super::read_json_body(request).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+
+    let username = body
+        .get("username")
+        .or_else(|| body.get("userName"))
+        .map(super::integer_text)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let email = body
+        .get("email")
+        .or_else(|| body.get("useremail"))
+        .map(super::integer_text)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+
+    if username.is_empty() || email.is_empty() {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "success": false, "error": "invalid_account" }),
+        );
+    }
+
+    let user_id = next_user_id(&state);
+    let access_code = super::auth::random_token();
+    let refresh_token = super::auth::random_token();
+
+    let account = Account {
+        user_id: user_id.clone(),
+        username: username.clone(),
+        email: email.clone(),
+        refresh_token: refresh_token.clone(),
+        aes_code: super::auth::random_token(),
+        ..Account::default()
+    };
+    state
+        .store()
+        .insert_account(access_code.clone(), account);
+
+    json_response(
+        StatusCode::OK,
+        json!({
+            "success": true,
+            "userId": user_id,
+            "userID": user_id,
+            "username": username,
+            "email": email,
+            "accessCode": access_code,
+            "access_token": access_code,
+            "refreshToken": refresh_token,
+            "refresh_token": refresh_token,
+        }),
+    )
+}
+
+/// The number of the next account of the backend.
+fn next_user_id(state: &AppState) -> String {
+    (state.store().account_count() + 1).to_string()
+}
