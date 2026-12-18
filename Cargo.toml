@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/openefb-appbin",
     "crates/openefb-core",
+    "crates/openefb-efbx-backend",
     "crates/openefb-server",
     "crates/openefb-shell",
     "crates/openefb-simconnect",
