@@ -33,14 +33,17 @@ const QR_ACTION: &str = "connector-mobile-qr";
 /// The map of the wind names the ticket in the query and the portal names the
 /// action of the scan.
 pub(crate) async fn page(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     _headers: axum::http::HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Response {
     if query_value(query.as_deref(), "ticket").is_some() {
         return windy_page();
     }
-    account_page(query_value(query.as_deref(), "action").unwrap_or_default())
+    account_page(
+        query_value(query.as_deref(), "action").unwrap_or_default(),
+        &state.connector_origin,
+    )
 }
 
 /// Handles `POST /`.
@@ -111,17 +114,82 @@ pub(crate) async fn mobile_qr(
 }
 
 /// The page of the portal of the account.
-fn account_page(action: String) -> Response {
+///
+/// The page signs the pilot in against the local backend. It reads the
+/// identity of the installation from the connector that runs on the machine
+/// of the pilot, because the backend binds the account to it, and it shows
+/// the access code that the client app needs.
+fn account_page(action: String, connector_origin: &str) -> Response {
+    let connector = escape_html(connector_origin.trim().trim_end_matches('/'));
+    let action = escape_html(&action);
     let html = format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <title>efbX account</title>\n</head>\n<body>\n\
-         <main id=\"efbx-account\" data-action=\"{action}\">\n\
+         <main id=\"efbx-account\" data-action=\"{action}\" data-connector=\"{connector}\">\n\
          <h1>efbX account</h1>\n\
          <p>The account portal of the local efbx.io backend.</p>\n\
-         </main>\n</body>\n</html>\n"
+         <form id=\"efbx-sign-in\">\n\
+         <label>Name <input id=\"efbx-username\" name=\"username\" required></label>\n\
+         <label>Email <input id=\"efbx-email\" name=\"email\" type=\"email\" required></label>\n\
+         <button type=\"submit\">Create the account</button>\n\
+         </form>\n\
+         <pre id=\"efbx-result\" hidden></pre>\n\
+         </main>\n\
+         <script>\n\
+         const main = document.getElementById('efbx-account');\n\
+         const form = document.getElementById('efbx-sign-in');\n\
+         const result = document.getElementById('efbx-result');\n\
+         async function identity() {{\n\
+         try {{\n\
+         const answer = await fetch(main.dataset.connector + '/efbx/admin/macent');\n\
+         if (!answer.ok) return '';\n\
+         const document = await answer.json();\n\
+         return document.macEnt || '';\n\
+         }} catch (error) {{\n\
+         return '';\n\
+         }}\n\
+         }}\n\
+         form.addEventListener('submit', async (event) => {{\n\
+         event.preventDefault();\n\
+         result.hidden = false;\n\
+         result.textContent = 'Creating the account...';\n\
+         const answer = await fetch('/account/register', {{\n\
+         method: 'POST',\n\
+         headers: {{ 'Content-Type': 'application/json' }},\n\
+         body: JSON.stringify({{\n\
+         username: document.getElementById('efbx-username').value,\n\
+         email: document.getElementById('efbx-email').value,\n\
+         deviceIdentity: await identity(),\n\
+         }})\n\
+         }});\n\
+         const account = await answer.json();\n\
+         if (!answer.ok || !account.accessCode) {{\n\
+         result.textContent = 'The account could not be created: ' + (account.error || answer.status);\n\
+         return;\n\
+         }}\n\
+         result.textContent = 'Paste this access code into the client app:\\n\\n' + account.accessCode;\n\
+         }});\n\
+         </script>\n</body>\n</html>\n"
     );
     html_response(html)
+}
+
+/// Escapes the characters of a value that may be written into a document of
+/// HTML.
+fn escape_html(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("\u{26}amp;"),
+            '<' => escaped.push_str("\u{3c}lt;"),
+            '>' => escaped.push_str("\u{3e}gt;"),
+            '"' => escaped.push_str("\u{22}quot;"),
+            '\'' => escaped.push_str("\u{27}#39;"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 /// The page of the map of the wind.

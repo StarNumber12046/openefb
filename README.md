@@ -48,9 +48,21 @@ and navigation, simulator status, installed aircraft, fuel, payload, doors,
 ground equipment, the boot-adjacent store/billing/background/settings-stream
 routes, the vPilot bridge, the logbook of the account and its repair, the
 manuals of the account, the local chart routes, the public weather relays, and
-the in-progress GSX routes. The compatibility baseline
-and backend target are documented in the
-[backend specification](docs/porting/backend-spec.md).
+the in-progress GSX routes.
+
+The services of `efbx.io` are replaced by the crate
+`openefb-efbx-backend`, which serves every route of every subdomain of
+`efbx.io` on one address. Point the connector at it with one variable:
+
+```powershell
+$env:OPENEFB_ORIGIN_EFBX = "http://127.0.0.1:35811/"
+cargo run -p openefb-efbx-backend
+```
+
+The path of every address stays the same, so the connector reaches the same
+routes of the backend as it reaches of the services of `efbx.io`. The services
+of the other providers, like SimBrief, VATSIM and Open-Meteo, keep their own
+addresses.
 
 ## Documentation
 
@@ -94,7 +106,6 @@ and backend target are documented in the
 - [The scenery that is installed](docs/reverse-engineering/scenery.md)
 - [The navigation of the flight](docs/reverse-engineering/navigation.md)
 - [The addresses of the services of efbX](docs/reverse-engineering/origins.md)
-- [Backend specification](docs/porting/backend-spec.md)
 - [Rust monorepo architecture](docs/porting/monorepo-architecture.md)
 - [Implementation roadmap](docs/porting/implementation-roadmap.md)
 - [Porting progress chart](docs/porting/progress-chart.html) — checklist completion

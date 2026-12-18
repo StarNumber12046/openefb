@@ -266,13 +266,28 @@ pub(crate) async fn stream_update(
 pub(crate) async fn version_check(
     state: Arc<AppState>,
     headers: axum::http::HeaderMap,
-    _query: Option<String>,
+    query: Option<String>,
 ) -> Response {
     let Some(token) = bearer_token(&headers) else {
         return unauthorized();
     };
     let Some(account) = state.store().account(&token) else {
         return unauthorized();
+    };
+
+    // The original binds an account to the identity of the installation that
+    // reads it. The backend binds the identity that the request names when
+    // the account has none.
+    let account = if account.device_identity.is_empty() {
+        let identity = super::query_value(query.as_deref(), "macEnt")
+            .or_else(|| super::query_value(query.as_deref(), "macent"))
+            .unwrap_or_default();
+        state
+            .store()
+            .bind_device_identity(&token, &identity)
+            .unwrap_or(account)
+    } else {
+        account
     };
 
     // The original answers the version check with the state of the device and

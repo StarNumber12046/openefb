@@ -14,9 +14,10 @@ the same local network.
 
 ```text
 crates/
-  openefb-core/     shared identity, constants, persistence/process guards
-  openefb-server/   local HTTP service, API, static delivery, event streams
-  openefb-shell/    GPUI application shell and Windows WebView2 adapter
+  openefb-core/             shared identity, constants, persistence/process guards
+  openefb-server/           local HTTP service, API, static delivery, event streams
+  openefb-shell/            GPUI application shell and Windows WebView2 adapter
+  openefb-efbx-backend/     local replacement of the efbx.io backend API
 ```
 
 ## Current seams
@@ -65,8 +66,8 @@ app catalogue are accepted through mutable server session boundaries so
 authentication can rotate them without restarting the listener.
 
 The backend's target interfaces, state ownership, security rules, and
-implementation order are specified in
-[`backend-spec.md`](backend-spec.md).
+implementation order live with the crate that serves them, in
+[`openefb-efbx-backend`](../../crates/openefb-efbx-backend).
 
 ### `openefb-shell`
 
@@ -85,6 +86,24 @@ The WebView adapter is deliberately isolated from the connector and simulator
 code. If GPUI later proves unsuitable on Windows, an egui, Slint, or native
 Win32 host can replace this adapter without changing the HTTP/API contract.
 
+### `openefb-efbx-backend`
+
+Owns the local replacement of the efbX cloud. It serves every route of every
+subdomain of `efbx.io` on one address, so the connector switches to it by
+replacing the addresses of the services and nothing else:
+
+- the path, the method, the status codes and the shape of the answer of every
+  route stay the ones of the service that it replaces,
+- the state of the backend lives in one data root of JSON documents and an
+  `assets` folder, and every document is written atomically,
+- the program of the crate runs the backend on its own, and the connector
+  reaches it through `OPENEFB_ORIGIN_EFBX` or through
+  `ServerHandle::set_efbx_origin`.
+
+The services of the other providers, like SimBrief, VATSIM, Open-Meteo,
+OpenFreeMap, Fenix and GSX, keep their own addresses and stay outside this
+crate.
+
 ## Porting constraints
 
 - The original web UI remains the primary interface; there is no replacement
@@ -97,6 +116,7 @@ Win32 host can replace this adapter without changing the HTTP/API contract.
 - Elevation and installer work stay in a separate update coordinator so that
   the request-handling backend does not execute privileged installers.
 
-The detailed backend target is maintained in
-[`backend-spec.md`](backend-spec.md), and delivery order is maintained in
+The detailed backend target is maintained in the crate
+[`openefb-efbx-backend`](../../crates/openefb-efbx-backend), and delivery
+order is maintained in
 [`implementation-roadmap.md`](implementation-roadmap.md).
