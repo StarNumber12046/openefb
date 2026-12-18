@@ -334,6 +334,32 @@ impl Store {
         self.save_accounts();
     }
 
+    /// Binds the identity of an installation to an account.
+    ///
+    /// The original binds an account to the identity of the installation that
+    /// reads it. The backend binds the identity that the portal of the
+    /// account sends with the registration, and it binds the identity that a
+    /// request names when the account has none.
+    ///
+    /// The answer is the account with its identity, or `None` when the access
+    /// code names no account.
+    pub fn bind_device_identity(&self, code: &str, identity: &str) -> Option<Account> {
+        let identity = identity.trim();
+        if identity.is_empty() {
+            return self.account(code);
+        }
+        let Some(account) = self.account(code) else {
+            return None;
+        };
+        if !account.device_identity.is_empty() {
+            return Some(account);
+        }
+        let mut account = account;
+        account.device_identity = identity.to_owned();
+        self.insert_account(code.trim().to_owned(), account.clone());
+        Some(account)
+    }
+
     /// Writes the accounts of the backend.
     fn save_accounts(&self) {
         let Ok(accounts) = self.accounts.read() else {

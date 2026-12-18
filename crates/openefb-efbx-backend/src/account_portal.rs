@@ -85,6 +85,20 @@ pub(crate) async fn register(
         );
     }
 
+    // The original binds the account to the identity of the installation that
+    // reads it. The portal of the local backend reads the identity from the
+    // connector and sends it with the registration, so that the client app
+    // accepts the session that the backend answers.
+    let device_identity = body
+        .get("deviceIdentity")
+        .or_else(|| body.get("device_identity"))
+        .or_else(|| body.get("macEnt"))
+        .or_else(|| body.get("macent"))
+        .map(super::integer_text)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+
     let user_id = next_user_id(&state);
     let access_code = super::auth::random_token();
     let refresh_token = super::auth::random_token();
@@ -95,6 +109,7 @@ pub(crate) async fn register(
         email: email.clone(),
         refresh_token: refresh_token.clone(),
         aes_code: super::auth::random_token(),
+        device_identity,
         ..Account::default()
     };
     state

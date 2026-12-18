@@ -1,7 +1,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use reqwest::Client;
@@ -283,11 +283,26 @@ pub struct AuthenticatedSession {
 pub struct AccountSessionService {
     client: Client,
     config: AccountSessionConfig,
+    /// The addresses that the caller selected while the service runs.
+    ///
+    /// The original names the addresses of the services of efbX in its own
+    /// code, and the port lets the caller replace them while it runs, so that
+    /// the client app may switch to another backend.
+    addresses: RwLock<SessionAddresses>,
     /// The user group that the version check reported.
     ///
     /// The original keeps the group in a static field that starts at `-1`
     /// and that the simulator status reports.
     user_group: Arc<AtomicI64>,
+}
+
+/// The addresses of the services of the session.
+#[derive(Debug, Clone, Default)]
+struct SessionAddresses {
+    validate: Option<String>,
+    refresh: Option<String>,
+    app_stream: Option<String>,
+    app_catalogue: Option<String>,
 }
 
 impl AccountSessionService {
@@ -299,8 +314,45 @@ impl AccountSessionService {
         Ok(Self {
             client,
             config,
+            addresses: RwLock::new(SessionAddresses::default()),
             user_group: Arc::new(AtomicI64::new(UNKNOWN_USER_GROUP)),
         })
+    }
+
+    /// The address of the validation of the session.
+    fn validate_url(&self) -> String {
+        self.addresses
+            .read()
+            .ok()
+            .and_then(|addresses| addresses.validate.clone())
+            .unwrap_or_else(|| self.config.validate_url.clone())
+    }
+
+    /// The address of the renewal of the session.
+    fn refresh_url(&self) -> String {
+        self.addresses
+            .read()
+            .ok()
+            .and_then(|addresses| addresses.refresh.clone())
+            .unwrap_or_else(|| self.config.refresh_url.clone())
+    }
+
+    /// The address of the check of the version.
+    fn app_stream_url(&self) -> String {
+        self.addresses
+            .read()
+            .ok()
+            .and_then(|addresses| addresses.app_stream.clone())
+            .unwrap_or_else(|| self.config.app_stream_url.clone())
+    }
+
+    /// The address of the catalogue of the applications of the account.
+    fn app_catalogue_url(&self) -> String {
+        self.addresses
+            .read()
+            .ok()
+            .and_then(|addresses| addresses.app_catalogue.clone())
+            .unwrap_or_else(|| self.config.app_catalogue_url.clone())
     }
 
     /// The user group of the account.
@@ -308,6 +360,30 @@ impl AccountSessionService {
     /// The original reports `-1` until the version check has named a group.
     pub fn user_group(&self) -> i64 {
         self.user_group.load(Ordering::Acquire)
+    }
+
+    /// Selects the addresses of the services of the session.
+    ///
+    /// The original reads the session of the account from the backend of efbX
+    /// and it writes it back to it. The addresses are configurable, because
+    /// the services of efbX are to be replaced. A missing address disables
+    /// the service that the address serves.
+    pub fn set_addresses(
+        &self,
+        validate: Option<String>,
+        refresh: Option<String>,
+        app_stream: Option<String>,
+        app_catalogue: Option<String>,
+    ) {
+        let Ok(mut addresses) = self.addresses.write() else {
+            return;
+        };
+        // A missing address disables the service that the address serves, the
+        // same way that an empty value in the environment disables it.
+        addresses.validate = Some(validate.unwrap_or_default());
+        addresses.refresh = Some(refresh.unwrap_or_default());
+        addresses.app_stream = Some(app_stream.unwrap_or_default());
+        addresses.app_catalogue = Some(app_catalogue.unwrap_or_default());
     }
 
     /// The application stream of the account.
@@ -395,7 +471,7 @@ impl AccountSessionService {
         let stream = self.resolve_app_stream(session).await?;
         let response = self
             .client
-            .get(&self.config.app_catalogue_url)
+            .get(&self.app_catalogue_url())
             .query(&[
                 ("dataUserID", session.user_id.as_str()),
                 ("stream", stream.as_str()),
@@ -495,7 +571,7 @@ impl AccountSessionService {
 
         let response = self
             .client
-            .post(&self.config.app_stream_url)
+            .post(&self.app_stream_url())
             .query(&[("macEnt", session.device_identity.as_str())])
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body)
@@ -527,7 +603,7 @@ impl AccountSessionService {
     ) -> Result<AuthenticatedSession, SessionError> {
         let response = self
             .client
-            .get(&self.config.validate_url)
+            .get(&self.validate_url())
             .query(&[("code", code), ("timeZone", self.config.time_zone.as_str())])
             .send()
             .await
@@ -616,7 +692,7 @@ impl AccountSessionService {
 
         let response = self
             .client
-            .post(&self.config.refresh_url)
+            .post(&self.refresh_url())
             .form(&form)
             .send()
             .await

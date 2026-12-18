@@ -4,8 +4,9 @@ Ordered by risk and dependency, not by feature polish. The unchanged efbX
 frontend remains the primary UI; feature work ports the connector behavior
 behind it.
 
-The target interfaces, invariants, and acceptance gates for the connector
-are defined in the [backend specification](backend-spec.md).
+The target interfaces and the invariants of the connector are defined by the
+reverse-engineering notes under `docs/reverse-engineering/` and by the crates
+of the workspace.
 
 ## Phase 1 — shell and server foundation
 
@@ -508,3 +509,47 @@ are defined in the [backend specification](backend-spec.md).
         identity of the device.
   - [x] The native application of a phone reads the normal answer of the
         connector.
+
+## Phase 7 — local efbx.io backend
+
+- [x] The crate `openefb-efbx-backend` serves every service of efbX on one
+      address, and every route keeps the path, the method, the status codes
+      and the shape of the answer of the service that it replaces.
+  - [x] The session of the account (`/auth/validate.php`,
+        `/auth/refreshTokens.php`), with the binding of the account to the
+        identity of the installation.
+  - [x] The catalogue and the store of the applications (`/php/*`, `/apps/*`,
+        `/stream/*`, `/version/*`).
+  - [x] The billing of the account (`/billing/*`).
+  - [x] The tools of the developers (`/developer/*`, `/data/*`).
+  - [x] The link of Discord and the service of the screenshots
+        (`/discord/*`, `/reserve`, `/upload`).
+  - [x] The link of Raven (`/raven/*`).
+  - [x] The social network (`/social/*`).
+  - [x] The name and the picture of the account (`/user/*`).
+  - [x] The pictures of the pilot and of the aircraft (`/get/*`).
+  - [x] The game of the bird that flies (`/php/flappybirdStoreScore.php`,
+        `/get/flappybirdLeaderboard.php`).
+  - [x] The connections of the flights (`/flight/connections.php`).
+  - [x] The map of the wind (`/windy/embed-ticket.php`).
+  - [x] The tiles and the airspaces (`/pmtiles3/*`, `/airspaces/*`).
+  - [x] The weather of the airports (`/v1/aviation`).
+  - [x] The repository of the packages (`/download.php`).
+  - [x] The history of VATSIM (`/history/v1/*`).
+  - [x] The portal of the account (`/`, `/account/*`).
+  - [ ] The charts. The service exists and reports that the charts are not
+        available yet, because the charts are the last family of work.
+- [x] One address switches the client app to the backend.
+  - [x] The variable `OPENEFB_ORIGIN_EFBX` replaces the address of every
+        service of efbX and keeps the path of every service.
+  - [x] `ServerHandle::set_efbx_origin` replaces the backend while the
+        connector runs, and it restores the addresses of efbX when the address
+        is removed.
+  - [x] Every variable `OPENEFB_ORIGIN_*` of a single service keeps working
+        and wins over the address of the backend.
+- [x] The program `openefb-efbx-backend` runs the backend on its own.
+- [x] The state of the backend lives in one data root of JSON documents and an
+      `assets` folder, and every document is written atomically.
+- [x] The connector reads the session, the catalogue and the relays of efbX
+      from the local backend, and the tests of the connector drive it against
+      the backend.

@@ -241,6 +241,14 @@ pub(crate) const FLIGHT_CONNECTIONS_VARIABLE: &str = "OPENEFB_ORIGIN_FLIGHT_CONN
 /// wind.
 pub(crate) const OPEN_METEO_VARIABLE: &str = "OPENEFB_ORIGIN_OPEN_METEO";
 
+/// The name of the environment variable of the backend of efbX.
+///
+/// The variable names one address that replaces every address of efbX at
+/// once. The path of every address stays the same, so that the client app
+/// reaches the same routes of the backend as it reaches of the services of
+/// efbX.
+pub(crate) const EFBX_VARIABLE: &str = "OPENEFB_ORIGIN_EFBX";
+
 /// Reads the address of a service from the environment.
 ///
 /// The original connector names the addresses of the services of efbX in its
@@ -248,12 +256,74 @@ pub(crate) const OPEN_METEO_VARIABLE: &str = "OPENEFB_ORIGIN_OPEN_METEO";
 /// services of efbX. The environment may replace every address, so that the
 /// port may work against another backend later. An empty value disables the
 /// service that the address serves.
+///
+/// The address of the backend of efbX replaces every address of efbX that the
+/// environment does not name. The path of the address stays the same, so that
+/// the routes of the backend answer the same paths as the services of efbX.
 pub(crate) fn address(variable: &str, default: &str) -> Option<String> {
     match std::env::var(variable) {
         Ok(value) if value.trim().is_empty() => None,
         Ok(value) => Some(value),
-        Err(_) => Some(default.to_owned()),
+        Err(_) => Some(rewritten(default)),
     }
+}
+
+/// Reads the address of the backend of efbX from the environment.
+///
+/// The address replaces every address of efbX at once. The environment may
+/// name it, so that the client app may switch to a local backend without
+/// naming every service of efbX on its own.
+pub(crate) fn efbx_backend() -> Option<String> {
+    match std::env::var(EFBX_VARIABLE) {
+        Ok(value) if value.trim().is_empty() => None,
+        Ok(value) => Some(value.trim().to_owned()),
+        Err(_) => None,
+    }
+}
+
+/// Replaces the address of the backend of efbX with the address of the
+/// service that it names.
+///
+/// The path of the address of the service stays the same, so that the routes
+/// of the backend answer the same paths as the service that it replaces. An
+/// address that does not belong to efbX stays the same.
+pub(crate) fn rewritten(address: &str) -> String {
+    let Some(backend) = efbx_backend() else {
+        return address.to_owned();
+    };
+    rewrite(address, &backend).unwrap_or_else(|| address.to_owned())
+}
+
+/// Replaces the address of a service of efbX with the address of the backend
+/// of efbX.
+///
+/// The path of the address of the service stays the same and the path of the
+/// backend becomes the folder that holds the service. The answer is `None`
+/// when the address does not belong to efbX or when the backend is not an
+/// address.
+pub(crate) fn rewrite(address: &str, backend: &str) -> Option<String> {
+    let target = url::Url::parse(address).ok()?;
+    if !is_efbx_host(target.host_str().unwrap_or_default()) {
+        return None;
+    }
+    let base = url::Url::parse(backend).ok()?;
+    if base.cannot_be_a_base() {
+        return None;
+    }
+
+    let mut rewritten = base.clone();
+    let prefix = base.path().trim_end_matches('/');
+    let path = format!("{prefix}{}", target.path());
+    rewritten.set_path(&path);
+    rewritten.set_query(target.query());
+    rewritten.set_fragment(target.fragment());
+    Some(rewritten.to_string())
+}
+
+/// Whether the host of an address belongs to efbX.
+fn is_efbx_host(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    host == "efbx.io" || host.ends_with(".efbx.io")
 }
 
 /// Reads the address of the folder of a service from the environment.
@@ -278,7 +348,7 @@ pub(crate) fn folder_or(address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::folder;
+    use super::{folder, rewrite};
 
     #[test]
     fn reads_the_address_of_a_service_that_the_environment_names() {
@@ -298,5 +368,53 @@ mod tests {
         std::env::set_var(variable, "");
         assert_eq!(folder(variable, "https://example.test/service"), None);
         std::env::remove_var(variable);
+    }
+
+    #[test]
+    fn replaces_the_host_of_every_service_of_efbx() {
+        let backend = "http://127.0.0.1:35811/";
+        assert_eq!(
+            rewrite("https://api2.efbx.io/auth/validate.php", backend).as_deref(),
+            Some("http://127.0.0.1:35811/auth/validate.php")
+        );
+        assert_eq!(
+            rewrite("https://tiles.efbx.io/pmtiles3/airport.pmtiles", backend).as_deref(),
+            Some("http://127.0.0.1:35811/pmtiles3/airport.pmtiles")
+        );
+        assert_eq!(
+            rewrite("https://weather.efbx.io/v1/", backend).as_deref(),
+            Some("http://127.0.0.1:35811/v1/")
+        );
+        assert_eq!(
+            rewrite("https://vatsim-history.efbx.io/history/v1/manifest.json", backend).as_deref(),
+            Some("http://127.0.0.1:35811/history/v1/manifest.json")
+        );
+        assert_eq!(
+            rewrite("https://account.efbx.io", backend).as_deref(),
+            Some("http://127.0.0.1:35811/")
+        );
+    }
+
+    #[test]
+    fn keeps_the_addresses_of_the_other_services() {
+        let backend = "http://127.0.0.1:35811/";
+        assert_eq!(
+            rewrite("https://www.simbrief.com/ofp/sigwx/", backend),
+            None
+        );
+        assert_eq!(
+            rewrite("https://api.open-meteo.com/v1/forecast", backend),
+            None
+        );
+        assert_eq!(rewrite("not an address", backend), None);
+    }
+
+    #[test]
+    fn keeps_the_folder_of_the_backend() {
+        let backend = "http://127.0.0.1:35811/efbx/";
+        assert_eq!(
+            rewrite("https://api2.efbx.io/billing/", backend).as_deref(),
+            Some("http://127.0.0.1:35811/efbx/billing/")
+        );
     }
 }

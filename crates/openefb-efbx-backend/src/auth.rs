@@ -116,6 +116,22 @@ pub(crate) async fn validate(
         );
     };
 
+    // The original binds an account to the identity of the installation that
+    // reads it. The backend binds the identity that the request names when
+    // the account has none.
+    let account = if account.device_identity.is_empty() {
+        let identity = query_value(query.as_deref(), "macEnt")
+            .or_else(|| query_value(query.as_deref(), "macent"))
+            .or_else(|| query_value(query.as_deref(), "deviceIdentity"))
+            .unwrap_or_default();
+        state
+            .store()
+            .bind_device_identity(&code, &identity)
+            .unwrap_or(account)
+    } else {
+        account
+    };
+
     json_response(StatusCode::OK, validation_document(&account))
 }
 

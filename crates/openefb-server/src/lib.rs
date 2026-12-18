@@ -1134,6 +1134,177 @@ impl ServerHandle {
         self.winds.set_origin(origin);
     }
 
+    /// Selects the address of the backend of efbX.
+    ///
+    /// The original asks many services of efbX, and every one of them has an
+    /// address of its own. The method replaces the address of every service
+    /// of efbX at once, so that the client app switches to another backend
+    /// with one address and without touching the routes.
+    ///
+    /// The path of every address stays the same, so that the routes of the
+    /// backend answer the same paths as the services of efbX. The services
+    /// that do not belong to efbX, like SimBrief and Open-Meteo, keep their
+    /// own addresses.
+    ///
+    /// A missing address restores the addresses of the services of efbX.
+    pub fn set_efbx_origin(&self, origin: Option<String>) {
+        let origin = origin
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+
+        // The address of the backend replaces the address of every service of
+        // efbX and keeps the path of the service, so that the routes of the
+        // backend answer the same paths as the services of efbX. The
+        // environment may name the address of a single service, and that
+        // address wins over the address of the backend.
+        let select = |variable: &str, default: &str| -> Option<String> {
+            match std::env::var(variable) {
+                Ok(value) if value.trim().is_empty() => None,
+                Ok(value) => Some(value),
+                Err(_) => match &origin {
+                    Some(origin) => vendor::rewrite(default, origin),
+                    None => Some(default.to_owned()),
+                },
+            }
+        };
+
+        self.app_repository.set_repository_origin(select(
+            vendor::REPOSITORY_VARIABLE,
+            vendor::REPOSITORY,
+        ));
+        self.app_repository.set_records_origin(select(
+            vendor::RECORDS_VARIABLE,
+            vendor::RECORDS,
+        ));
+        self.app_repository.set_order_origin(select(
+            vendor::ORDER_VARIABLE,
+            vendor::ORDER,
+        ));
+        self.origin_proxy.set_charts_origin(select(
+            vendor::CHARTS_VARIABLE,
+            vendor::CHARTS,
+        ));
+        self.origin_proxy.set_tiles_origin(select(
+            vendor::TILES_VARIABLE,
+            vendor::TILES,
+        ));
+        self.origin_proxy.set_weather_origin(select(
+            vendor::WEATHER_VARIABLE,
+            vendor::WEATHER,
+        ));
+        self.origin_proxy.set_weather_tiles_origin(select(
+            vendor::WEATHER_TILES_VARIABLE,
+            vendor::WEATHER_TILES,
+        ));
+        self.origin_proxy.set_social_origin(select(
+            vendor::SOCIAL_VARIABLE,
+            vendor::SOCIAL,
+        ));
+        self.discord.set_origin(select(
+            vendor::DISCORD_VARIABLE,
+            vendor::DISCORD,
+        ));
+        self.discord.set_screenshots_origin(select(
+            vendor::DISCORD_SCREENSHOTS_VARIABLE,
+            vendor::DISCORD_SCREENSHOTS,
+        ));
+        self.raven.set_origin(select(
+            vendor::RAVEN_VARIABLE,
+            vendor::RAVEN,
+        ));
+        self.navigraph.set_origin(select(
+            vendor::NAVIGRAPH_VARIABLE,
+            vendor::NAVIGRAPH,
+        ));
+        self.vatsim_history.set_origin(select(
+            vendor::VATSIM_HISTORY_VARIABLE,
+            vendor::VATSIM_HISTORY,
+        ));
+        self.cloud.set_app_store_url(select(
+            vendor::APP_STORE_VARIABLE,
+            vendor::APP_STORE,
+        ));
+        self.cloud.set_billing_summary_url(select(
+            vendor::BILLING_VARIABLE,
+            vendor::BILLING,
+        ));
+        self.cloud.set_billing_api_url(select(
+            vendor::BILLING_API_VARIABLE,
+            vendor::BILLING_API,
+        ));
+        self.cloud.set_developer_url(select(
+            vendor::DEVELOPER_VARIABLE,
+            vendor::DEVELOPER,
+        ));
+        self.cloud.set_dev_data_url(select(
+            vendor::DEV_DATA_VARIABLE,
+            vendor::DEV_DATA,
+        ));
+        self.airline_logo.set_url(select(
+            vendor::AIRLINE_LOGO_VARIABLE,
+            vendor::AIRLINE_LOGO,
+        ));
+        self.flappybird.set_leaderboard_origin(select(
+            vendor::FLAPPYBIRD_VARIABLE,
+            vendor::FLAPPYBIRD,
+        ));
+        self.flappybird.set_score_origin(select(
+            vendor::FLAPPYBIRD_SCORE_VARIABLE,
+            vendor::FLAPPYBIRD_SCORE,
+        ));
+        self.aircraft_images.set_url(select(
+            vendor::AIRCRAFT_IMAGE_VARIABLE,
+            vendor::AIRCRAFT_IMAGE,
+        ));
+        self.user_profile.set_origin(select(
+            vendor::USER_PROFILE_VARIABLE,
+            vendor::USER_PROFILE,
+        ));
+        self.windy.set_origins(
+            select(vendor::WINDY_TICKET_VARIABLE, vendor::WINDY_TICKET),
+            select(vendor::WINDY_APPLICATION_VARIABLE, vendor::WINDY_APPLICATION),
+        );
+        self.flight_connections.set_origin(select(
+            vendor::FLIGHT_CONNECTIONS_VARIABLE,
+            vendor::FLIGHT_CONNECTIONS,
+        ));
+        self.mobile_qr.set_portal(select(
+            vendor::ACCOUNT_PORTAL_VARIABLE,
+            vendor::ACCOUNT_PORTAL,
+        ));
+        self.airspaces.set_tiles_origin(select(
+            vendor::TILES_VARIABLE,
+            vendor::TILES,
+        ));
+        self.set_session_origins(
+            select(vendor::VALIDATE_VARIABLE, vendor::VALIDATE),
+            select(vendor::REFRESH_VARIABLE, vendor::REFRESH),
+            select(vendor::APP_STREAM_VARIABLE, vendor::APP_STREAM),
+            select(vendor::APP_CATALOGUE_VARIABLE, vendor::APP_CATALOGUE),
+        );
+    }
+
+    /// Selects the addresses of the session of the account.
+    ///
+    /// The original reads the session of the account from the backend of efbX
+    /// and it writes it back to it. The addresses are configurable, because
+    /// the services of efbX are to be replaced.
+    fn set_session_origins(
+        &self,
+        validate: Option<String>,
+        refresh: Option<String>,
+        app_stream: Option<String>,
+        app_catalogue: Option<String>,
+    ) {
+        let Ok(service) = self.session_service.write() else {
+            return;
+        };
+        let Some(service) = service.as_ref() else {
+            return;
+        };
+        service.set_addresses(validate, refresh, app_stream, app_catalogue);
+    }
+
     /// Selects the addresses of the service of the map of the wind of efbX.
     ///
     /// The original asks the backend of efbX for a ticket of the map of the

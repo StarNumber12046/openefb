@@ -80,6 +80,15 @@ pub struct ServerConfig {
     /// The address is empty by default, and the backend then uses the
     /// address of the request that it answers.
     pub public_base: String,
+    /// The address of the connector that the portal of the account asks for
+    /// the identity of the installation.
+    ///
+    /// The original portal of the account reads the identity of the
+    /// installation from the connector that runs on the machine of the pilot,
+    /// and it binds the account to it. The portal of the local backend does
+    /// the same, so that the client app accepts the session that the backend
+    /// answers.
+    pub connector_origin: String,
 }
 
 impl Default for ServerConfig {
@@ -88,8 +97,18 @@ impl Default for ServerConfig {
             bind_addr: SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT)),
             data_root: default_data_root(),
             public_base: default_public_base(),
+            connector_origin: default_connector_origin(),
         }
     }
+}
+
+/// The default address of the connector that the portal of the account asks.
+///
+/// The environment may name the address, because the connector may listen on
+/// another port.
+pub fn default_connector_origin() -> String {
+    std::env::var("OPENEFB_EFBX_CONNECTOR_ORIGIN")
+        .unwrap_or_else(|_| "http://localhost:35810".to_owned())
 }
 
 /// The default address that the backend writes into its answers.
@@ -127,6 +146,9 @@ pub struct AppState {
     /// The address that the backend writes into the answers that carry an
     /// absolute address.
     pub public_base: String,
+    /// The address of the connector that the portal of the account asks for
+    /// the identity of the installation.
+    pub connector_origin: String,
 }
 
 impl std::fmt::Debug for AppState {
@@ -135,6 +157,7 @@ impl std::fmt::Debug for AppState {
             .debug_struct("AppState")
             .field("root", &self.store.root())
             .field("public_base", &self.public_base)
+            .field("connector_origin", &self.connector_origin)
             .finish()
     }
 }
@@ -166,27 +189,54 @@ impl AppState {
 
 impl ServerHandle {
     /// Starts the efbx.io backend server on the configured bind address.
+    ///
+    /// The server runs on a thread of its own with a runtime of its own, so
+    /// that the program that starts it keeps its own runtime for its own
+    /// work.
     pub async fn start(config: ServerConfig) -> Result<Self, std::io::Error> {
         let store = store::Store::open(config.data_root.clone())?;
         let app = build_router(Arc::new(AppState {
             store: Arc::new(store),
             public_base: config.public_base.clone(),
+            connector_origin: config.connector_origin.clone(),
         }));
 
-        let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
-        let local_addr = listener.local_addr()?;
-
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let (address_tx, address_rx) = tokio::sync::oneshot::channel::<
+            Result<SocketAddr, std::io::Error>,
+        >();
+        let bind_addr = config.bind_addr;
 
         let thread = std::thread::spawn(move || {
             let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
                 Ok(runtime) => runtime,
                 Err(error) => {
                     error!(%error, "the runtime of the efbx.io backend could not be built");
+                    let _ = address_tx.send(Err(error));
                     return;
                 }
             };
             runtime.block_on(async {
+                // The listener belongs to the runtime that serves it, so the
+                // backend binds it inside its own runtime.
+                let listener = match tokio::net::TcpListener::bind(bind_addr).await {
+                    Ok(listener) => listener,
+                    Err(error) => {
+                        let _ = address_tx.send(Err(error));
+                        return;
+                    }
+                };
+                let local_addr = match listener.local_addr() {
+                    Ok(local_addr) => local_addr,
+                    Err(error) => {
+                        let _ = address_tx.send(Err(error));
+                        return;
+                    }
+                };
+                if address_tx.send(Ok(local_addr)).is_err() {
+                    return;
+                }
+
                 if let Err(error) = axum::serve(listener, app).with_graceful_shutdown(async move {
                     let _ = shutdown_rx.await;
                 })
@@ -196,6 +246,16 @@ impl ServerHandle {
                 }
             });
         });
+
+        let local_addr = match address_rx.await {
+            Ok(Ok(local_addr)) => local_addr,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                return Err(std::io::Error::other(
+                    "the efbx.io backend stopped before it listened",
+                ))
+            }
+        };
 
         info!("the efbx.io backend listens on {}", local_addr);
 

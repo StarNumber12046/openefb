@@ -46,6 +46,10 @@ fn account_portal_origin() -> &'static str {
             ACCOUNT_PORTAL_ORIGIN,
         )
         .unwrap_or_else(|| ACCOUNT_PORTAL_ORIGIN.to_owned())
+        // The browser compares the header of the answer with the origin of
+        // the request, and an origin never carries a trailing slash.
+        .trim_end_matches('/')
+        .to_owned()
     })
 }
 

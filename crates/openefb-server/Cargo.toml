@@ -46,4 +46,5 @@ futures-util.workspace = true
 image.workspace = true
 lopdf.workspace = true
 openefb-appbin.path = "../openefb-appbin"
+openefb-efbx-backend.path = "../openefb-efbx-backend"
 tokio-tungstenite.workspace = true
