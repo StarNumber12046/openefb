@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-18T20:34:29+01:00",
+  "generated_at": "2026-12-18T20:40:30+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -2854,10 +2854,10 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-18T20:34:29+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "663422556365c69dbd28b686dd2f08d32f6407ca",
+      "short": "6634225",
+      "date": "2026-12-18T20:40:25+01:00",
+      "subject": "feat(efbx-backend): switch every efbx.io service to one local address",
       "done": 255,
       "total": 256,
       "percent": 99.6,
