@@ -126,6 +126,14 @@ pub fn default_app_data_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("efbX"))
 }
 
+/// The path of the file that holds the identity of the installation.
+///
+/// The original keeps the identity of the installation in
+/// `%LOCALAPPDATA%\efbX\DeviceIdentity.json`.
+pub fn default_device_identity_path() -> PathBuf {
+    AccountSessionConfig::default().device_identity_path
+}
+
 /// The failure modes of the original account session.
 #[derive(Debug)]
 pub enum SessionError {
@@ -319,6 +327,18 @@ impl AccountSessionService {
         })
     }
 
+    /// The identity of the installation that the service uses.
+    ///
+    /// The original publishes the identity of the installation to the portal
+    /// of the account, so that the portal binds the account to the
+    /// installation before the account is signed in.
+    pub fn device_identity(&self) -> Option<String> {
+        self.device_identity_store()
+            .resolve(None)
+            .ok()
+            .map(|identity| identity.identity().to_owned())
+    }
+
     /// The address of the validation of the session.
     fn validate_url(&self) -> String {
         self.addresses
@@ -471,7 +491,7 @@ impl AccountSessionService {
         let stream = self.resolve_app_stream(session).await?;
         let response = self
             .client
-            .get(&self.app_catalogue_url())
+            .get(self.app_catalogue_url())
             .query(&[
                 ("dataUserID", session.user_id.as_str()),
                 ("stream", stream.as_str()),
@@ -571,7 +591,7 @@ impl AccountSessionService {
 
         let response = self
             .client
-            .post(&self.app_stream_url())
+            .post(self.app_stream_url())
             .query(&[("macEnt", session.device_identity.as_str())])
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body)
@@ -603,7 +623,7 @@ impl AccountSessionService {
     ) -> Result<AuthenticatedSession, SessionError> {
         let response = self
             .client
-            .get(&self.validate_url())
+            .get(self.validate_url())
             .query(&[("code", code), ("timeZone", self.config.time_zone.as_str())])
             .send()
             .await
@@ -692,7 +712,7 @@ impl AccountSessionService {
 
         let response = self
             .client
-            .post(&self.refresh_url())
+            .post(self.refresh_url())
             .form(&form)
             .send()
             .await
