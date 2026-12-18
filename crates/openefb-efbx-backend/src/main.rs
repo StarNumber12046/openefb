@@ -49,6 +49,9 @@ fn main() -> ExitCode {
     if let Some(aes_code) = arguments.aes_code {
         config.aes_code = Some(aes_code);
     }
+    if arguments.no_adopt {
+        config.adopt_sessions = false;
+    }
     if config.aes_code.is_none() {
         let file = config.data_root.join(openefb_efbx_backend::ARCHIVE_KEY_FILE_NAME);
         if file.is_file() {
@@ -112,6 +115,8 @@ options:
                          the accounts receive (default the key of the
                          environment variable OPENEFB_EFBX_AES_CODE, or the
                          file aes-code.txt of the data root)
+  --no-adopt            refuse the sessions that the backend does not know,
+                         the way the original backend does
   -h, --help             writes this text";
 
 /// The arguments of the program.
@@ -126,6 +131,8 @@ struct Arguments {
     connector_origin: Option<String>,
     /// The key of the encrypted application archives.
     aes_code: Option<String>,
+    /// Whether the backend refuses the sessions that it does not know.
+    no_adopt: bool,
     /// Whether the program writes the usage.
     help: bool,
 }
@@ -139,6 +146,7 @@ impl Arguments {
             public_base: None,
             connector_origin: None,
             aes_code: None,
+            no_adopt: false,
             help: false,
         };
         let mut arguments = arguments.peekable();
@@ -180,6 +188,7 @@ impl Arguments {
                         .ok_or_else(|| "--aes-code needs a key".to_owned())?;
                     parsed.aes_code = Some(value);
                 }
+                "--no-adopt" => parsed.no_adopt = true,
                 other => return Err(format!("{other} is not an option")),
             }
         }

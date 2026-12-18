@@ -38,7 +38,13 @@ impl Backend {
             public_base: String::new(),
             connector_origin: "http://localhost:35810".to_owned(),
             aes_code: aes_code.map(str::to_owned),
+            adopt_sessions: true,
         };
+        Self::start_with(config, directory).await
+    }
+
+    /// Starts the backend with the configuration that the caller names.
+    async fn start_with(config: ServerConfig, directory: tempfile::TempDir) -> Self {
         let server = ServerHandle::start(config)
             .await
             .expect("the backend starts");
@@ -884,6 +890,7 @@ async fn reads_the_key_of_the_archives_from_the_data_root() {
         public_base: String::new(),
         connector_origin: "http://localhost:35810".to_owned(),
         aes_code: None,
+        adopt_sessions: true,
     };
     let server = ServerHandle::start(config).await.expect("the backend starts");
     let address = server.local_addr;
@@ -940,6 +947,65 @@ async fn gives_an_account_the_configured_key_when_it_validates() {
 }
 
 #[tokio::test]
+async fn adopts_the_session_of_an_installation_that_it_does_not_know() {
+    // The key of the archives that are already installed.
+    let key = "bWVhcy1hcmUtbm90LWEtcmVhbC1rZXktZm9yLWVmYng=";
+    let backend = Backend::start_with_key(Some(key)).await;
+
+    // The installed efbX presents the session that it kept of the original
+    // backend, and the backend adopts it.
+    let response = backend
+        .client
+        .post(backend.url("/auth/refreshTokens.php"))
+        .form(&[("refresh_token", "the-session-of-the-installation")])
+        .send()
+        .await
+        .expect("the request of the renewal");
+    assert_eq!(response.status(), 200);
+    let answer = document(response).await;
+    let token = answer["token"].as_str().expect("the new code").to_owned();
+    assert_eq!(
+        answer["refresh_token"],
+        json!("the-session-of-the-installation")
+    );
+
+    let response = backend
+        .client
+        .get(backend.url(&format!("/auth/validate.php?code={token}&timeZone=UTC")))
+        .send()
+        .await
+        .expect("the request of the validation");
+    let answer = document(response).await;
+    assert_eq!(answer["status"], json!("valid"));
+    assert_eq!(answer["aesCode"], json!(key));
+    assert_ne!(answer["userId"], json!(""));
+}
+
+#[tokio::test]
+async fn refuses_the_session_of_an_installation_when_the_adoption_is_off() {
+    let directory = tempfile::tempdir().expect("the folder of the test");
+    let config = ServerConfig {
+        bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        data_root: PathBuf::from(directory.path()),
+        public_base: String::new(),
+        connector_origin: "http://localhost:35810".to_owned(),
+        aes_code: None,
+        adopt_sessions: false,
+    };
+    let backend = Backend::start_with(config, directory).await;
+
+    let response = backend
+        .client
+        .post(backend.url("/auth/refreshTokens.php"))
+        .form(&[("refresh_token", "the-session-of-the-installation")])
+        .send()
+        .await
+        .expect("the request of the renewal");
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.text().await.expect("the answer"), "invalid");
+}
+
+#[tokio::test]
 async fn serves_the_page_of_the_portal_of_the_account() {
     let backend = Backend::start().await;
 
@@ -981,6 +1047,7 @@ async fn keeps_the_accounts_of_the_backend_between_two_runs() {
             public_base: String::new(),
             connector_origin: "http://localhost:35810".to_owned(),
             aes_code: None,
+            adopt_sessions: true,
         };
         let server = ServerHandle::start(config).await.expect("the backend starts");
         let address = server.local_addr;
@@ -1004,6 +1071,7 @@ async fn keeps_the_accounts_of_the_backend_between_two_runs() {
         public_base: String::new(),
         connector_origin: "http://localhost:35810".to_owned(),
         aes_code: None,
+        adopt_sessions: true,
     };
     let mut server = ServerHandle::start(config).await.expect("the backend starts");
     let address = server.local_addr;

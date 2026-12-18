@@ -163,7 +163,7 @@ fn next_user_id(state: &AppState) -> String {
 /// The connector answers the route `/efbx/admin/macent` with the identity of
 /// the installation of the machine of the pilot. The answer is empty when the
 /// connector cannot be reached or when it does not know the identity yet.
-async fn read_installation_identity(state: &AppState) -> String {
+pub(crate) async fn read_installation_identity(state: &AppState) -> String {
     let origin = state.connector_origin.trim().trim_end_matches('/');
     if origin.is_empty() {
         return String::new();
