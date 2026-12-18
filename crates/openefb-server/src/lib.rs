@@ -10,7 +10,7 @@ use axum::routing::get;
 use axum::Router;
 use serde_json::json;
 use tokio::sync::oneshot;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 mod account_session;
 mod admin_api;
@@ -1686,6 +1686,20 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     let archives = Arc::new(app_archive::AppArchiveStore::new(
         config.frontend_root.clone(),
     ));
+    // The original reads the key of the encrypted application archives from
+    // the answer of the validation of the session. The environment may name
+    // the key, so that the client app reads the archives that are already
+    // installed before the account is signed in.
+    if let Some(key) = std::env::var("EFBX_AES_KEY")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    {
+        match archives.set_key_base64(&key) {
+            Ok(()) => info!("the key of the encrypted application archives came from the environment"),
+            Err(error) => warn!(%error, "the key of the encrypted application archives of the environment was refused"),
+        }
+    }
     let api_access = Arc::new(connector_api::ConnectorApiAccess::new()?);
     let app_catalogue = Arc::new(app_catalogue::AppCatalogue::default());
     let oauth = Arc::new(

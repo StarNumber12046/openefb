@@ -25,12 +25,19 @@ struct Backend {
 impl Backend {
     /// Starts the backend on a port of its own.
     async fn start() -> Self {
+        Self::start_with_key(None).await
+    }
+
+    /// Starts the backend on a port of its own, with the key of the
+    /// encrypted application archives when the caller names it.
+    async fn start_with_key(aes_code: Option<&str>) -> Self {
         let directory = tempfile::tempdir().expect("the folder of the test");
         let config = ServerConfig {
             bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
             data_root: PathBuf::from(directory.path()),
             public_base: String::new(),
             connector_origin: "http://localhost:35810".to_owned(),
+            aes_code: aes_code.map(str::to_owned),
         };
         let server = ServerHandle::start(config)
             .await
@@ -819,6 +826,120 @@ async fn binds_the_identity_that_a_request_names_when_the_account_has_none() {
 }
 
 #[tokio::test]
+async fn hands_the_configured_key_of_the_archives_to_the_account() {
+    // The key of the archives that are already installed.
+    let key = "bWVhcy1hcmUtbm90LWEtcmVhbC1rZXktZm9yLWVmYng=";
+    let backend = Backend::start_with_key(Some(key)).await;
+    let token = backend.register().await;
+
+    let response = backend
+        .client
+        .get(backend.url(&format!("/auth/validate.php?code={token}&timeZone=UTC")))
+        .send()
+        .await
+        .expect("the request of the test");
+    let answer = document(response).await;
+    assert_eq!(answer["aesCode"], json!(key));
+}
+
+#[tokio::test]
+async fn hands_a_key_of_base64_to_the_account_when_none_is_configured() {
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine;
+
+    let backend = Backend::start().await;
+    let token = backend.register().await;
+
+    let response = backend
+        .client
+        .get(backend.url(&format!("/auth/validate.php?code={token}&timeZone=UTC")))
+        .send()
+        .await
+        .expect("the request of the test");
+    let answer = document(response).await;
+    let key = answer["aesCode"].as_str().expect("the key of the account");
+    let decoded = BASE64
+        .decode(key)
+        .expect("the key of the account is Base64");
+    assert!(
+        matches!(decoded.len(), 16 | 24 | 32),
+        "the key of the account has the length of an AES key: {}",
+        decoded.len()
+    );
+}
+
+#[tokio::test]
+async fn reads_the_key_of_the_archives_from_the_data_root() {
+    let directory = tempfile::tempdir().expect("the folder of the test");
+    let key = "bWVhcy1hcmUtbm90LWEtcmVhbC1rZXktZm9yLWVmYng=";
+    std::fs::write(
+        directory.path().join(openefb_efbx_backend::ARCHIVE_KEY_FILE_NAME),
+        format!("{key}\n"),
+    )
+    .expect("write the key of the archives");
+
+    let config = ServerConfig {
+        bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        data_root: PathBuf::from(directory.path()),
+        public_base: String::new(),
+        connector_origin: "http://localhost:35810".to_owned(),
+        aes_code: None,
+    };
+    let server = ServerHandle::start(config).await.expect("the backend starts");
+    let address = server.local_addr;
+    let client = reqwest::Client::builder().build().expect("the client");
+
+    let response = client
+        .post(format!("http://{address}/account/register"))
+        .json(&json!({ "username": "Pilot", "email": "pilot@example.com" }))
+        .send()
+        .await
+        .expect("the request of the registration");
+    assert_eq!(response.status(), 200);
+    let answer: Value = response.json().await.expect("the answer of the registration");
+    let token = answer["accessCode"].as_str().expect("the code").to_owned();
+
+    let response = client
+        .get(format!("http://{address}/auth/validate.php?code={token}&timeZone=UTC"))
+        .send()
+        .await
+        .expect("the request of the validation");
+    assert_eq!(response.status(), 200);
+    let answer: Value = response.json().await.expect("the answer of the validation");
+    assert_eq!(answer["aesCode"], json!(key));
+}
+
+#[tokio::test]
+async fn gives_an_account_the_configured_key_when_it_validates() {
+    // The key of the archives that are already installed.
+    let key = "bWVhcy1hcmUtbm90LWEtcmVhbC1rZXktZm9yLWVmYng=";
+    let backend = Backend::start().await;
+    let token = backend.register().await;
+
+    // The account keeps the key that it received when it was created.
+    let response = backend
+        .client
+        .get(backend.url(&format!("/auth/validate.php?code={token}&timeZone=UTC")))
+        .send()
+        .await
+        .expect("the request of the test");
+    let answer = document(response).await;
+    assert_ne!(answer["aesCode"], json!(key));
+
+    // A backend that names a key gives it to every account.
+    let backend = Backend::start_with_key(Some(key)).await;
+    let token = backend.register().await;
+    let response = backend
+        .client
+        .get(backend.url(&format!("/auth/validate.php?code={token}&timeZone=UTC")))
+        .send()
+        .await
+        .expect("the request of the test");
+    let answer = document(response).await;
+    assert_eq!(answer["aesCode"], json!(key));
+}
+
+#[tokio::test]
 async fn serves_the_page_of_the_portal_of_the_account() {
     let backend = Backend::start().await;
 
@@ -859,6 +980,7 @@ async fn keeps_the_accounts_of_the_backend_between_two_runs() {
             data_root: root.clone(),
             public_base: String::new(),
             connector_origin: "http://localhost:35810".to_owned(),
+            aes_code: None,
         };
         let server = ServerHandle::start(config).await.expect("the backend starts");
         let address = server.local_addr;
@@ -881,6 +1003,7 @@ async fn keeps_the_accounts_of_the_backend_between_two_runs() {
         data_root: root,
         public_base: String::new(),
         connector_origin: "http://localhost:35810".to_owned(),
+        aes_code: None,
     };
     let mut server = ServerHandle::start(config).await.expect("the backend starts");
     let address = server.local_addr;

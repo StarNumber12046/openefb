@@ -89,6 +89,15 @@ pub struct ServerConfig {
     /// the same, so that the client app accepts the session that the backend
     /// answers.
     pub connector_origin: String,
+    /// The Base64 AES key that the backend hands to the accounts.
+    ///
+    /// The original sends the key of the encrypted application archives in
+    /// the answer of the validation of the session. The client app needs the
+    /// key of the archives that are already installed, so the backend hands
+    /// out the key that the operator names here. Without a key, the backend
+    /// generates one for every account, and the client app can only read the
+    /// archives that it installs itself.
+    pub aes_code: Option<String>,
 }
 
 impl Default for ServerConfig {
@@ -98,7 +107,36 @@ impl Default for ServerConfig {
             data_root: default_data_root(),
             public_base: default_public_base(),
             connector_origin: default_connector_origin(),
+            aes_code: default_aes_code(),
         }
+    }
+}
+
+/// The default key of the archives that the accounts receive.
+///
+/// The environment may name the key, because the archives of the installed
+/// efbX are encrypted with the key of the account of the pilot.
+pub fn default_aes_code() -> Option<String> {
+    std::env::var("OPENEFB_EFBX_AES_CODE")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// The name of the file of the data root that holds the key of the archives.
+pub const ARCHIVE_KEY_FILE_NAME: &str = "aes-code.txt";
+
+/// Reads the key of the archives from the data root of the backend.
+///
+/// The operator may write the key into a file of the data root, so that the
+/// key does not live in the environment of every terminal.
+fn archive_key_file(data_root: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(data_root.join(ARCHIVE_KEY_FILE_NAME)).ok()?;
+    let key = text.trim().to_owned();
+    if key.is_empty() {
+        None
+    } else {
+        Some(key)
     }
 }
 
@@ -149,6 +187,8 @@ pub struct AppState {
     /// The address of the connector that the portal of the account asks for
     /// the identity of the installation.
     pub connector_origin: String,
+    /// The Base64 AES key that the backend hands to the accounts.
+    pub aes_code: Option<String>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -158,6 +198,7 @@ impl std::fmt::Debug for AppState {
             .field("root", &self.store.root())
             .field("public_base", &self.public_base)
             .field("connector_origin", &self.connector_origin)
+            .field("aes_code", &self.aes_code.as_ref().map(|_| "[configured]"))
             .finish()
     }
 }
@@ -195,10 +236,17 @@ impl ServerHandle {
     /// work.
     pub async fn start(config: ServerConfig) -> Result<Self, std::io::Error> {
         let store = store::Store::open(config.data_root.clone())?;
+        // The key of the archives may live in the data root of the backend, so
+        // that the operator configures it without the environment.
+        let aes_code = config
+            .aes_code
+            .clone()
+            .or_else(|| archive_key_file(&config.data_root));
         let app = build_router(Arc::new(AppState {
             store: Arc::new(store),
             public_base: config.public_base.clone(),
             connector_origin: config.connector_origin.clone(),
+            aes_code,
         }));
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();

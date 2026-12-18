@@ -132,6 +132,22 @@ pub(crate) async fn validate(
         account
     };
 
+    // The key that the operator configured wins over the key that the account
+    // received when it was created, so that the client app reads the archives
+    // that are already installed.
+    let account = match state
+        .aes_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    {
+        Some(aes_code) => state
+            .store()
+            .set_aes_code(&code, aes_code)
+            .unwrap_or(account),
+        None => account,
+    };
+
     json_response(StatusCode::OK, validation_document(&account))
 }
 
@@ -213,6 +229,34 @@ pub(crate) fn random_token() -> String {
         }
     }
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Writes a random Base64 key of thirty-two bytes.
+///
+/// The original sends the key of the encrypted application archives as a
+/// Base64 text, and the client app decodes it before it reads an archive.
+/// The key is therefore Base64 and not a hexadecimal token.
+pub(crate) fn random_aes_code() -> String {
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine;
+
+    let mut bytes = [0u8; 32];
+    if getrandom::fill(&mut bytes).is_err() {
+        // The fallback keeps the backend usable when the source of randomness
+        // is unavailable.
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or_default();
+        let mut state = seed ^ (std::process::id() as u64).rotate_left(17);
+        for byte in bytes.iter_mut() {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            *byte = (state >> 33) as u8;
+        }
+    }
+    BASE64.encode(bytes)
 }
 
 /// Reads the access code of a request.

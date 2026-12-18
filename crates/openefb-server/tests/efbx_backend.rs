@@ -86,6 +86,7 @@ impl Backend {
             data_root: directory.path.clone(),
             public_base: String::new(),
             connector_origin: connector_origin.to_owned(),
+            aes_code: None,
         };
         let server = BackendHandle::start(config)
             .await

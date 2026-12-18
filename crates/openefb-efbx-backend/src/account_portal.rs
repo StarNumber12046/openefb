@@ -114,12 +114,22 @@ pub(crate) async fn register(
     let access_code = super::auth::random_token();
     let refresh_token = super::auth::random_token();
 
+    // The original sends the key of the encrypted application archives in the
+    // answer of the validation of the session. The client app needs the key
+    // of the archives that are already installed, so the backend hands out
+    // the key that the operator configured.
+    let aes_code = state
+        .aes_code
+        .clone()
+        .filter(|key| !key.trim().is_empty())
+        .unwrap_or_else(super::auth::random_aes_code);
+
     let account = Account {
         user_id: user_id.clone(),
         username: username.clone(),
         email: email.clone(),
         refresh_token: refresh_token.clone(),
-        aes_code: super::auth::random_token(),
+        aes_code,
         device_identity,
         ..Account::default()
     };
@@ -160,7 +170,7 @@ async fn read_installation_identity(state: &AppState) -> String {
     }
 
     let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
+        .timeout(std::time::Duration::from_secs(1))
         .build()
     {
         Ok(client) => client,
