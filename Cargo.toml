@@ -4,6 +4,7 @@ members = [
     "crates/openefb-appbin",
     "crates/openefb-core",
     "crates/openefb-efbx-backend",
+    "crates/openefb-efbx-sync",
     "crates/openefb-server",
     "crates/openefb-shell",
     "crates/openefb-simconnect",

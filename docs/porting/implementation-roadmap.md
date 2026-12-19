@@ -560,6 +560,15 @@ of the workspace.
         so the client app reads the archives that are already installed.
   - [x] The connector reads the key of the environment (`EFBX_AES_KEY`), so it
         reads the archives before the account is signed in.
+- [x] The catalogue of the applications of the account is local.
+  - [x] The backend serves the catalogue of every account from the document
+        `apps.json` of its data root, and the catalogue of the store from
+        `appstore.json`, without a restart.
+  - [x] The applications that the pilot adds or removes in the app layer on
+        top of the placed catalogue.
+  - [x] The program `openefb-efbx-sync` places the documents down from the
+        account of the original backend, with the session that the installed
+        efbX keeps.
 - [x] The session that the installation kept of the original backend.
   - [x] The backend adopts the session that it does not know and binds the
         identity of the installation to it, so the app stays signed in when it

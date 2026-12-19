@@ -53,6 +53,8 @@ pub mod raven;
 pub mod repository;
 pub mod root;
 pub mod social;
+
+pub use store::{APP_STORE_FILE_NAME, CATALOGUE_FILE_NAME};
 pub mod store;
 pub mod tiles;
 pub mod user_profile;
