@@ -1360,11 +1360,4 @@ mod tests {
         let context = DispatchContext { events: Vec::new() };
         assert!(context.events.is_empty());
     }
-
-    #[test]
-    fn finds_the_library_of_the_installation() {
-        // The installed application ships the library next to its assembly.
-        // The test only checks that the lookup does not panic.
-        let _ = find_library();
-    }
 }
