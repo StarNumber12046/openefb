@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-19T18:19:51+01:00",
+  "generated_at": "2026-12-19T18:22:44+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -3190,10 +3190,10 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
+      "commit": "5cb3b6d3098021efa2793991fe57969afb0f9ad0",
+      "short": "5cb3b6d",
       "date": "2026-12-19T18:19:51+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "subject": "feat(efbx-sync): make the catalogue of the applications local",
       "done": 264,
       "total": 265,
       "percent": 99.6,
