@@ -54,10 +54,7 @@ pub(crate) async fn portal(
 ///
 /// The request carries the name and the email address of the pilot. The
 /// answer carries the access code and the refresh token of the new account.
-pub(crate) async fn register(
-    State(state): State<Arc<AppState>>,
-    request: Request,
-) -> Response {
+pub(crate) async fn register(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let body = match super::read_json_body(request).await {
         Ok(body) => body,
         Err(response) => return response,
@@ -133,9 +130,7 @@ pub(crate) async fn register(
         device_identity,
         ..Account::default()
     };
-    state
-        .store()
-        .insert_account(access_code.clone(), account);
+    state.store().insert_account(access_code.clone(), account);
 
     json_response(
         StatusCode::OK,

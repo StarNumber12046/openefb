@@ -274,10 +274,7 @@ pub(crate) async fn stream_update(
     };
 
     let stream = stream_of(account.user_group);
-    json_response(
-        StatusCode::OK,
-        json!({ "success": true, "stream": stream }),
-    )
+    json_response(StatusCode::OK, json!({ "success": true, "stream": stream }))
 }
 
 /// Handles `POST /version/checkVersion.php`.
@@ -318,10 +315,7 @@ pub(crate) async fn version_check(
     let mut document = Map::new();
     document.insert("success".to_owned(), Value::Bool(true));
     document.insert("deviceKnown".to_owned(), Value::Bool(true));
-    document.insert(
-        "userGroup".to_owned(),
-        Value::from(account.user_group),
-    );
+    document.insert("userGroup".to_owned(), Value::from(account.user_group));
     let stream = stream_of(account.user_group);
     document.insert("stream".to_owned(), Value::String(stream.clone()));
     document.insert(
@@ -435,10 +429,7 @@ pub(crate) fn remove_retired_applications(document: &mut Value) {
         let Some(item) = entry.as_object() else {
             return true;
         };
-        let id = item
-            .get("id")
-            .map(super::integer_text)
-            .unwrap_or_default();
+        let id = item.get("id").map(super::integer_text).unwrap_or_default();
         let folder = item
             .get("folderName")
             .and_then(Value::as_str)

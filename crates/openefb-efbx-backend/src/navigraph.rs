@@ -38,18 +38,12 @@ pub(crate) async fn device_auth(
     let token = super::auth::random_token();
     let mut social = state.store().social(&account.user_id);
     if let Some(map) = social.as_object_mut() {
-        map.insert(
-            "navigraphToken".to_owned(),
-            Value::String(token.clone()),
-        );
+        map.insert("navigraphToken".to_owned(), Value::String(token.clone()));
         map.insert("navigraphLinked".to_owned(), Value::Bool(true));
     }
     state.store().set_social(&account.user_id, social);
 
-    json_response(
-        StatusCode::OK,
-        json!({ "success": true, "token": token }),
-    )
+    json_response(StatusCode::OK, json!({ "success": true, "token": token }))
 }
 
 /// Handles `POST /php/refreshAccessToken.php`.
@@ -84,10 +78,7 @@ pub(crate) async fn refresh_access_token(
     let token = super::auth::random_token();
     let mut social = state.store().social(&account.user_id);
     if let Some(map) = social.as_object_mut() {
-        map.insert(
-            "navigraphToken".to_owned(),
-            Value::String(token.clone()),
-        );
+        map.insert("navigraphToken".to_owned(), Value::String(token.clone()));
     }
     state.store().set_social(&account.user_id, social);
 

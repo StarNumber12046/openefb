@@ -47,7 +47,10 @@ fn asset_caching_enabled() -> bool {
 
 /// Whether the request already carries the asset that the etag names.
 fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
-    let Some(value) = headers.get(IF_NONE_MATCH).and_then(|value| value.to_str().ok()) else {
+    let Some(value) = headers
+        .get(IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+    else {
         return false;
     };
     value.split(',').any(|candidate| {

@@ -37,7 +37,10 @@ pub(crate) fn validation_document(account: &Account) -> Value {
         "macRet".to_owned(),
         Value::String(account.device_identity.clone()),
     );
-    document.insert("aesCode".to_owned(), Value::String(account.aes_code.clone()));
+    document.insert(
+        "aesCode".to_owned(),
+        Value::String(account.aes_code.clone()),
+    );
     document.insert("userId".to_owned(), Value::String(account.user_id.clone()));
     document.insert("userID".to_owned(), Value::String(account.user_id.clone()));
     document.insert(
@@ -48,10 +51,7 @@ pub(crate) fn validation_document(account: &Account) -> Value {
         "userName".to_owned(),
         Value::String(account.username.clone()),
     );
-    document.insert(
-        "useremail".to_owned(),
-        Value::String(account.email.clone()),
-    );
+    document.insert("useremail".to_owned(), Value::String(account.email.clone()));
     document.insert("email".to_owned(), Value::String(account.email.clone()));
     document.insert(
         "userFirst".to_owned(),
@@ -70,10 +70,7 @@ pub(crate) fn validation_document(account: &Account) -> Value {
     document.insert("isPrem".to_owned(), Value::Bool(account.premium));
     document.insert("isFounder".to_owned(), Value::Bool(account.founder));
     document.insert("founder".to_owned(), Value::Bool(account.founder));
-    document.insert(
-        "hasDevEnv".to_owned(),
-        Value::Bool(account.has_dev_env),
-    );
+    document.insert("hasDevEnv".to_owned(), Value::Bool(account.has_dev_env));
     document.insert(
         "devEnvFolder".to_owned(),
         Value::String(account.dev_env_folder.clone()),
@@ -190,9 +187,7 @@ pub(crate) async fn refresh_tokens(
         let access_code = random_token();
         let mut updated = account;
         updated.refresh_token = refresh_token.clone();
-        state
-            .store()
-            .insert_account(access_code.clone(), updated);
+        state.store().insert_account(access_code.clone(), updated);
         return json_response(
             StatusCode::OK,
             json!({
@@ -205,9 +200,7 @@ pub(crate) async fn refresh_tokens(
     let access_code = random_token();
     let mut updated = account.clone();
     updated.refresh_token = refresh_token.clone();
-    state
-        .store()
-        .insert_account(access_code.clone(), updated);
+    state.store().insert_account(access_code.clone(), updated);
 
     json_response(
         StatusCode::OK,
@@ -253,10 +246,9 @@ async fn adopt_session(state: &AppState, refresh_token: &str) -> Account {
 pub(crate) fn invalid_refresh() -> Response {
     let mut response = Response::new(Body::from("invalid"));
     *response.status_mut() = StatusCode::OK;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain"),
-    );
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
     response
 }
 

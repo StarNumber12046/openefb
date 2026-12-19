@@ -149,7 +149,10 @@ fn keeps_the_assets_of_the_frontend_in_the_cache_of_the_client() {
         &[],
     );
     assert_eq!(first.status, 200);
-    let etag = first.header("etag").expect("the etag of the asset").to_owned();
+    let etag = first
+        .header("etag")
+        .expect("the etag of the asset")
+        .to_owned();
     assert!(!etag.is_empty());
     assert_eq!(first.header("cache-control"), Some("public, max-age=86400"));
     assert_eq!(
@@ -179,12 +182,14 @@ fn keeps_the_assets_of_the_frontend_in_the_cache_of_the_client() {
     // The stylesheet of the shell is served with the same headers.
     let shell = get(server.local_addr, "/js/shell.js", &[]);
     assert_eq!(shell.status, 200);
-    let shell_etag = shell.header("etag").expect("the etag of the file").to_owned();
+    let shell_etag = shell
+        .header("etag")
+        .expect("the etag of the file")
+        .to_owned();
     assert_eq!(shell.header("cache-control"), Some("public, max-age=86400"));
 
     // A changed file replaces the cache of the client app.
-    fs::write(fixture.root.join("js").join("shell.js"), "// changed")
-        .expect("write the script");
+    fs::write(fixture.root.join("js").join("shell.js"), "// changed").expect("write the script");
     let changed = get(
         server.local_addr,
         "/js/shell.js",

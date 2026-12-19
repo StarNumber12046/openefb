@@ -280,13 +280,15 @@ impl ServerHandle {
         }));
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        let (address_tx, address_rx) = tokio::sync::oneshot::channel::<
-            Result<SocketAddr, std::io::Error>,
-        >();
+        let (address_tx, address_rx) =
+            tokio::sync::oneshot::channel::<Result<SocketAddr, std::io::Error>>();
         let bind_addr = config.bind_addr;
 
         let thread = std::thread::spawn(move || {
-            let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
                 Ok(runtime) => runtime,
                 Err(error) => {
                     error!(%error, "the runtime of the efbx.io backend could not be built");
@@ -315,10 +317,11 @@ impl ServerHandle {
                     return;
                 }
 
-                if let Err(error) = axum::serve(listener, app).with_graceful_shutdown(async move {
-                    let _ = shutdown_rx.await;
-                })
-                .await
+                if let Err(error) = axum::serve(listener, app)
+                    .with_graceful_shutdown(async move {
+                        let _ = shutdown_rx.await;
+                    })
+                    .await
                 {
                     error!(%error, "the efbx.io backend stopped with a failure");
                 }
@@ -366,7 +369,10 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/", axum::routing::post(root::mobile_qr))
         // `api2.efbx.io` – the session of the account.
         .route("/auth/validate.php", get(auth::validate))
-        .route("/auth/refreshTokens.php", axum::routing::post(auth::refresh_tokens))
+        .route(
+            "/auth/refreshTokens.php",
+            axum::routing::post(auth::refresh_tokens),
+        )
         .route("/version/checkVersion.php", get(version_check))
         .route(
             "/version/checkVersion.php",
@@ -402,7 +408,10 @@ fn build_router(state: Arc<AppState>) -> Router {
             "/apps/removeUserApp.php",
             axum::routing::post(apps::remove_user_app),
         )
-        .route("/stream/update.php", axum::routing::post(apps::stream_update))
+        .route(
+            "/stream/update.php",
+            axum::routing::post(apps::stream_update),
+        )
         // `api2.efbx.io` – the billing of the account.
         .route("/billing/summary-paddle.php", get(billing::summary))
         .route(
@@ -423,7 +432,10 @@ fn build_router(state: Arc<AppState>) -> Router {
         )
         // `api2.efbx.io` – the tools of the developers.
         .route("/developer/keys.php", get(developer::keys))
-        .route("/developer/keys.php", axum::routing::post(developer::set_key))
+        .route(
+            "/developer/keys.php",
+            axum::routing::post(developer::set_key),
+        )
         .route(
             "/developer/keys.php",
             axum::routing::delete(developer::delete_key),
@@ -438,7 +450,10 @@ fn build_router(state: Arc<AppState>) -> Router {
             "/discord/screenshotDestinations.php",
             get(discord::screenshot_destinations),
         )
-        .route("/discord/connect.php", axum::routing::post(discord::connect))
+        .route(
+            "/discord/connect.php",
+            axum::routing::post(discord::connect),
+        )
         .route(
             "/discord/disconnect.php",
             axum::routing::post(discord::disconnect),
@@ -464,17 +479,17 @@ fn build_router(state: Arc<AppState>) -> Router {
         )
         // `api2.efbx.io` – the logos and the pictures.
         .route("/get/airlineLogo.php", get(images::airline_logo))
-        .route(
-            "/get/planespottersImage.php",
-            get(images::aircraft_image),
-        )
+        .route("/get/planespottersImage.php", get(images::aircraft_image))
         // `api2.efbx.io` – the game of the bird that flies.
         .route(
             "/get/flappybirdLeaderboard.php",
             get(flappybird::leaderboard),
         )
         // `api2.efbx.io` – the connections of the flights.
-        .route("/flight/connections.php", get(flight_connections::connections))
+        .route(
+            "/flight/connections.php",
+            get(flight_connections::connections),
+        )
         // `api2.efbx.io` – the map of the wind.
         .route(
             "/windy/embed-ticket.php",
@@ -489,7 +504,10 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/social/realtimeToken.php", get(social::realtime_token))
         .route("/social/presence.php", get(social::presence))
         .route("/social/presenceTrack.php", get(social::presence_track))
-        .route("/social/sharedScreenshots.php", get(social::shared_screenshots))
+        .route(
+            "/social/sharedScreenshots.php",
+            get(social::shared_screenshots),
+        )
         .route(
             "/social/sharedScreenshotUrl.php",
             get(social::shared_screenshot_url),
@@ -507,7 +525,10 @@ fn build_router(state: Arc<AppState>) -> Router {
             "/social/removeFriend.php",
             axum::routing::post(social::remove_friend),
         )
-        .route("/social/blockUser.php", axum::routing::post(social::block_user))
+        .route(
+            "/social/blockUser.php",
+            axum::routing::post(social::block_user),
+        )
         .route(
             "/social/unblockUser.php",
             axum::routing::post(social::unblock_user),
@@ -540,14 +561,20 @@ fn build_router(state: Arc<AppState>) -> Router {
         // `api2.efbx.io` – the installer of the update.
         .route("/update/{file}", get(repository::updater))
         // `discord-screenshots.efbx.io` – the pictures of Discord.
-        .route("/reserve", axum::routing::post(discord_screenshots::reserve))
+        .route(
+            "/reserve",
+            axum::routing::post(discord_screenshots::reserve),
+        )
         .route("/upload", axum::routing::post(discord_screenshots::upload))
         // `vatsim-history.efbx.io` – the history of VATSIM.
         .route("/history/v1/manifest.json", get(vat_sim_history::manifest))
         .route("/history/v1/chunks/{name}", get(vat_sim_history::chunk))
         // `account.efbx.io` – the portal of the account.
         .route("/account/", get(account_portal::portal))
-        .route("/account/register", axum::routing::post(account_portal::register))
+        .route(
+            "/account/register",
+            axum::routing::post(account_portal::register),
+        )
         .fallback(not_found)
         .with_state(state)
 }
@@ -599,9 +626,10 @@ pub(crate) fn json_response(status: StatusCode, value: Value) -> Response {
     let body = serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec());
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
     response
 }
 
@@ -628,7 +656,9 @@ pub(crate) fn text_response(status: StatusCode, text: &str) -> Response {
 /// Reads the access token of the bearer header of a request.
 pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let token = value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer "))?;
+    let token = value
+        .strip_prefix("Bearer ")
+        .or_else(|| value.strip_prefix("bearer "))?;
     let token = token.trim();
     if token.is_empty() {
         None
@@ -710,9 +740,7 @@ pub(crate) const MAX_BODY: usize = 1024 * 1024;
 ///
 /// An empty body is an empty document, because the original accepts a request
 /// without a body.
-pub(crate) async fn read_json_body(
-    request: axum::extract::Request,
-) -> Result<Value, Response> {
+pub(crate) async fn read_json_body(request: axum::extract::Request) -> Result<Value, Response> {
     let bytes = match axum::body::to_bytes(request.into_body(), MAX_BODY).await {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -764,9 +792,7 @@ pub(crate) fn integer_text(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        bearer_token, form_value, percent_decode, positive_number, query_value,
-    };
+    use super::{bearer_token, form_value, percent_decode, positive_number, query_value};
     use axum::http::HeaderMap;
 
     #[test]

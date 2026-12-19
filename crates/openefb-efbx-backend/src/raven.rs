@@ -64,14 +64,8 @@ pub(crate) async fn link(
             let credential = super::auth::random_token();
             map.insert("linked".to_owned(), Value::Bool(true));
             map.insert("challenge".to_owned(), Value::String(challenge.clone()));
-            map.insert(
-                "credential".to_owned(),
-                Value::String(credential.clone()),
-            );
-            map.insert(
-                "challengeLength".to_owned(),
-                Value::from(CHALLENGE_LENGTH),
-            );
+            map.insert("credential".to_owned(), Value::String(credential.clone()));
+            map.insert("challengeLength".to_owned(), Value::from(CHALLENGE_LENGTH));
         }
         _ => {
             return json_response(

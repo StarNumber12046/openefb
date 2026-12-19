@@ -115,7 +115,10 @@ impl std::fmt::Display for SyncError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Read(error) => {
-                write!(formatter, "a document of the tool could not be read: {error}")
+                write!(
+                    formatter,
+                    "a document of the tool could not be read: {error}"
+                )
             }
             Self::NoSession => write!(
                 formatter,
@@ -125,7 +128,10 @@ impl std::fmt::Display for SyncError {
                 write!(formatter, "the original backend could not be read: {error}")
             }
             Self::Authentication(reason) => {
-                write!(formatter, "the original backend refused the session: {reason}")
+                write!(
+                    formatter,
+                    "the original backend refused the session: {reason}"
+                )
             }
             Self::InvalidAnswer(reason) => write!(
                 formatter,
@@ -243,7 +249,10 @@ pub async fn run(options: &Options) -> Result<Outcome, SyncError> {
     }
 
     write_catalogue(&options.data_root, &document, revision)?;
-    write_document(&options.data_root.join(APP_STORE_FILE_NAME), &store_document)?;
+    write_document(
+        &options.data_root.join(APP_STORE_FILE_NAME),
+        &store_document,
+    )?;
 
     let apps = document
         .get("apps")
@@ -339,11 +348,12 @@ impl SessionFile {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(SyncError::Read(error)),
         };
-        let document: Value =
-            serde_json::from_slice(&bytes).map_err(|_| SyncError::Read(std::io::Error::new(
+        let document: Value = serde_json::from_slice(&bytes).map_err(|_| {
+            SyncError::Read(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("{} is not a JSON document", self.path.display()),
-            )))?;
+            ))
+        })?;
         // The settings of the installed efbX wrap the session in a `root`
         // member, and the document of the tool names it at its root.
         let empty = Map::new();
@@ -520,7 +530,10 @@ fn write_catalogue(
     if let Some(revision) = revision {
         catalogue.insert("orderRevision".to_owned(), Value::String(revision));
     }
-    write_atomically(&data_root.join(CATALOGUE_FILE_NAME), &Value::Object(catalogue))
+    write_atomically(
+        &data_root.join(CATALOGUE_FILE_NAME),
+        &Value::Object(catalogue),
+    )
 }
 
 /// Writes a JSON document through a temporary file and an atomic rename.

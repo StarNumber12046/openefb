@@ -34,10 +34,7 @@ pub(crate) async fn download(
         .unwrap_or_else(|| "public".to_owned());
 
     if file.is_empty() {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "Missing file" }),
-        );
+        return json_response(StatusCode::BAD_REQUEST, json!({ "error": "Missing file" }));
     }
 
     // The original accepts the name of the package with or without the
@@ -109,8 +106,8 @@ pub(crate) async fn updater(
 fn is_package_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.')
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.'
+        })
         && !name.contains("..")
 }

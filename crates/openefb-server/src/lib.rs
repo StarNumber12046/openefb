@@ -1175,86 +1175,52 @@ impl ServerHandle {
             }
         };
 
-        self.app_repository.set_repository_origin(select(
-            vendor::REPOSITORY_VARIABLE,
-            vendor::REPOSITORY,
-        ));
-        self.app_repository.set_records_origin(select(
-            vendor::RECORDS_VARIABLE,
-            vendor::RECORDS,
-        ));
-        self.app_repository.set_order_origin(select(
-            vendor::ORDER_VARIABLE,
-            vendor::ORDER,
-        ));
-        self.origin_proxy.set_charts_origin(select(
-            vendor::CHARTS_VARIABLE,
-            vendor::CHARTS,
-        ));
-        self.origin_proxy.set_tiles_origin(select(
-            vendor::TILES_VARIABLE,
-            vendor::TILES,
-        ));
-        self.origin_proxy.set_weather_origin(select(
-            vendor::WEATHER_VARIABLE,
-            vendor::WEATHER,
-        ));
+        self.app_repository
+            .set_repository_origin(select(vendor::REPOSITORY_VARIABLE, vendor::REPOSITORY));
+        self.app_repository
+            .set_records_origin(select(vendor::RECORDS_VARIABLE, vendor::RECORDS));
+        self.app_repository
+            .set_order_origin(select(vendor::ORDER_VARIABLE, vendor::ORDER));
+        self.origin_proxy
+            .set_charts_origin(select(vendor::CHARTS_VARIABLE, vendor::CHARTS));
+        self.origin_proxy
+            .set_tiles_origin(select(vendor::TILES_VARIABLE, vendor::TILES));
+        self.origin_proxy
+            .set_weather_origin(select(vendor::WEATHER_VARIABLE, vendor::WEATHER));
         self.origin_proxy.set_weather_tiles_origin(select(
             vendor::WEATHER_TILES_VARIABLE,
             vendor::WEATHER_TILES,
         ));
-        self.origin_proxy.set_social_origin(select(
-            vendor::SOCIAL_VARIABLE,
-            vendor::SOCIAL,
-        ));
-        self.discord.set_origin(select(
-            vendor::DISCORD_VARIABLE,
-            vendor::DISCORD,
-        ));
+        self.origin_proxy
+            .set_social_origin(select(vendor::SOCIAL_VARIABLE, vendor::SOCIAL));
+        self.discord
+            .set_origin(select(vendor::DISCORD_VARIABLE, vendor::DISCORD));
         self.discord.set_screenshots_origin(select(
             vendor::DISCORD_SCREENSHOTS_VARIABLE,
             vendor::DISCORD_SCREENSHOTS,
         ));
-        self.raven.set_origin(select(
-            vendor::RAVEN_VARIABLE,
-            vendor::RAVEN,
-        ));
-        self.navigraph.set_origin(select(
-            vendor::NAVIGRAPH_VARIABLE,
-            vendor::NAVIGRAPH,
-        ));
+        self.raven
+            .set_origin(select(vendor::RAVEN_VARIABLE, vendor::RAVEN));
+        self.navigraph
+            .set_origin(select(vendor::NAVIGRAPH_VARIABLE, vendor::NAVIGRAPH));
         self.vatsim_history.set_origin(select(
             vendor::VATSIM_HISTORY_VARIABLE,
             vendor::VATSIM_HISTORY,
         ));
-        self.cloud.set_app_store_url(select(
-            vendor::APP_STORE_VARIABLE,
-            vendor::APP_STORE,
-        ));
-        self.cloud.set_billing_summary_url(select(
-            vendor::BILLING_VARIABLE,
-            vendor::BILLING,
-        ));
-        self.cloud.set_billing_api_url(select(
-            vendor::BILLING_API_VARIABLE,
-            vendor::BILLING_API,
-        ));
-        self.cloud.set_developer_url(select(
-            vendor::DEVELOPER_VARIABLE,
-            vendor::DEVELOPER,
-        ));
-        self.cloud.set_dev_data_url(select(
-            vendor::DEV_DATA_VARIABLE,
-            vendor::DEV_DATA,
-        ));
-        self.airline_logo.set_url(select(
-            vendor::AIRLINE_LOGO_VARIABLE,
-            vendor::AIRLINE_LOGO,
-        ));
-        self.flappybird.set_leaderboard_origin(select(
-            vendor::FLAPPYBIRD_VARIABLE,
-            vendor::FLAPPYBIRD,
-        ));
+        self.cloud
+            .set_app_store_url(select(vendor::APP_STORE_VARIABLE, vendor::APP_STORE));
+        self.cloud
+            .set_billing_summary_url(select(vendor::BILLING_VARIABLE, vendor::BILLING));
+        self.cloud
+            .set_billing_api_url(select(vendor::BILLING_API_VARIABLE, vendor::BILLING_API));
+        self.cloud
+            .set_developer_url(select(vendor::DEVELOPER_VARIABLE, vendor::DEVELOPER));
+        self.cloud
+            .set_dev_data_url(select(vendor::DEV_DATA_VARIABLE, vendor::DEV_DATA));
+        self.airline_logo
+            .set_url(select(vendor::AIRLINE_LOGO_VARIABLE, vendor::AIRLINE_LOGO));
+        self.flappybird
+            .set_leaderboard_origin(select(vendor::FLAPPYBIRD_VARIABLE, vendor::FLAPPYBIRD));
         self.flappybird.set_score_origin(select(
             vendor::FLAPPYBIRD_SCORE_VARIABLE,
             vendor::FLAPPYBIRD_SCORE,
@@ -1263,13 +1229,14 @@ impl ServerHandle {
             vendor::AIRCRAFT_IMAGE_VARIABLE,
             vendor::AIRCRAFT_IMAGE,
         ));
-        self.user_profile.set_origin(select(
-            vendor::USER_PROFILE_VARIABLE,
-            vendor::USER_PROFILE,
-        ));
+        self.user_profile
+            .set_origin(select(vendor::USER_PROFILE_VARIABLE, vendor::USER_PROFILE));
         self.windy.set_origins(
             select(vendor::WINDY_TICKET_VARIABLE, vendor::WINDY_TICKET),
-            select(vendor::WINDY_APPLICATION_VARIABLE, vendor::WINDY_APPLICATION),
+            select(
+                vendor::WINDY_APPLICATION_VARIABLE,
+                vendor::WINDY_APPLICATION,
+            ),
         );
         self.flight_connections.set_origin(select(
             vendor::FLIGHT_CONNECTIONS_VARIABLE,
@@ -1279,10 +1246,8 @@ impl ServerHandle {
             vendor::ACCOUNT_PORTAL_VARIABLE,
             vendor::ACCOUNT_PORTAL,
         ));
-        self.airspaces.set_tiles_origin(select(
-            vendor::TILES_VARIABLE,
-            vendor::TILES,
-        ));
+        self.airspaces
+            .set_tiles_origin(select(vendor::TILES_VARIABLE, vendor::TILES));
         self.set_session_origins(
             select(vendor::VALIDATE_VARIABLE, vendor::VALIDATE),
             select(vendor::REFRESH_VARIABLE, vendor::REFRESH),
@@ -1774,8 +1739,12 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
         .filter(|value| !value.is_empty())
     {
         match archives.set_key_base64(&key) {
-            Ok(()) => info!("the key of the encrypted application archives came from the environment"),
-            Err(error) => warn!(%error, "the key of the encrypted application archives of the environment was refused"),
+            Ok(()) => {
+                info!("the key of the encrypted application archives came from the environment")
+            }
+            Err(error) => {
+                warn!(%error, "the key of the encrypted application archives of the environment was refused")
+            }
         }
     }
     let api_access = Arc::new(connector_api::ConnectorApiAccess::new()?);
@@ -1947,10 +1916,9 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // The original publishes the identity of the installation to the portal
     // of the account as soon as it starts, so that the portal binds the
     // account to the installation before the account is signed in.
-    if let Ok(identity) = device_identity::DeviceIdentityStore::new(
-        account_session::default_device_identity_path(),
-    )
-    .resolve(None)
+    if let Ok(identity) =
+        device_identity::DeviceIdentityStore::new(account_session::default_device_identity_path())
+            .resolve(None)
     {
         if let Ok(mut configured) = device_identity.write() {
             *configured = Some(identity.identity().to_owned());

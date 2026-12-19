@@ -47,14 +47,8 @@ pub(crate) async fn summary(
     };
     document.insert("success".to_owned(), Value::Bool(true));
     document.insert("userID".to_owned(), Value::String(account.user_id.clone()));
-    document.insert(
-        "isPremium".to_owned(),
-        Value::Bool(account.premium),
-    );
-    document.insert(
-        "premiumActive".to_owned(),
-        Value::Bool(account.premium),
-    );
+    document.insert("isPremium".to_owned(), Value::Bool(account.premium));
+    document.insert("premiumActive".to_owned(), Value::Bool(account.premium));
     if !document.contains_key("plan") {
         document.insert(
             "plan".to_owned(),
@@ -227,10 +221,7 @@ pub(crate) async fn admin_action(
         );
     }
 
-    json_response(
-        StatusCode::OK,
-        json!({ "success": true, "action": action }),
-    )
+    json_response(StatusCode::OK, json!({ "success": true, "action": action }))
 }
 
 /// The access code of a request.

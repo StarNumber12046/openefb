@@ -74,7 +74,10 @@ impl Backend {
             .await
             .expect("the request of the registration");
         assert_eq!(response.status(), 200);
-        let document: Value = response.json().await.expect("the answer of the registration");
+        let document: Value = response
+            .json()
+            .await
+            .expect("the answer of the registration");
         document["accessCode"]
             .as_str()
             .expect("the access code of the account")
@@ -256,13 +259,17 @@ async fn serves_the_catalogue_of_the_account_and_of_the_store() {
     let backend = Backend::start().await;
     let token = backend.register().await;
 
-    let response = backend.get("/php/getUserApps.php?dataUserID=1&stream=public", &token).await;
+    let response = backend
+        .get("/php/getUserApps.php?dataUserID=1&stream=public", &token)
+        .await;
     assert_eq!(response.status(), 200);
     let answer = document(response).await;
     assert!(answer["apps"].is_object());
     assert!(answer["appOrder"].is_array());
 
-    let response = backend.get("/php/getAppStoreData.php?stream=public", &token).await;
+    let response = backend
+        .get("/php/getAppStoreData.php?stream=public", &token)
+        .await;
     assert_eq!(response.status(), 200);
     // The original writes three line breaks before the catalogue.
     let text = response.text().await.expect("the answer of the store");
@@ -301,7 +308,9 @@ async fn keeps_the_order_of_the_applications_of_the_account() {
     assert_eq!(answer["success"], json!(true));
     assert_eq!(answer["appOrder"], json!(["first", "second"]));
 
-    let response = backend.get("/php/getUserApps.php?dataUserID=1&stream=public", &token).await;
+    let response = backend
+        .get("/php/getUserApps.php?dataUserID=1&stream=public", &token)
+        .await;
     assert!(response
         .headers()
         .get("x-efbx-app-order-revision")
@@ -325,7 +334,9 @@ async fn adds_and_removes_the_applications_of_the_account() {
     assert_eq!(response.status(), 200);
     assert_eq!(document(response).await["success"], json!(true));
 
-    let response = backend.get("/php/getUserApps.php?dataUserID=1&stream=public", &token).await;
+    let response = backend
+        .get("/php/getUserApps.php?dataUserID=1&stream=public", &token)
+        .await;
     let answer = document(response).await;
     assert_eq!(answer["apps"]["42"]["folderName"], json!("42"));
 
@@ -338,7 +349,9 @@ async fn adds_and_removes_the_applications_of_the_account() {
         .await;
     assert_eq!(response.status(), 200);
 
-    let response = backend.get("/php/getUserApps.php?dataUserID=1&stream=public", &token).await;
+    let response = backend
+        .get("/php/getUserApps.php?dataUserID=1&stream=public", &token)
+        .await;
     let answer = document(response).await;
     assert!(answer["apps"]["42"].is_null());
 }
@@ -348,7 +361,9 @@ async fn answers_the_summary_of_the_billing_of_the_account() {
     let backend = Backend::start().await;
     let token = backend.register().await;
 
-    let response = backend.get("/billing/summary-paddle.php?stream=public", &token).await;
+    let response = backend
+        .get("/billing/summary-paddle.php?stream=public", &token)
+        .await;
     assert_eq!(response.status(), 200);
     let answer = document(response).await;
     assert_eq!(answer["success"], json!(true));
@@ -537,13 +552,21 @@ async fn renames_the_account() {
     let token = backend.register().await;
 
     let response = backend
-        .post("/user/updateUsername.php", &token, json!({ "username": "NewPilot" }))
+        .post(
+            "/user/updateUsername.php",
+            &token,
+            json!({ "username": "NewPilot" }),
+        )
         .await;
     assert_eq!(response.status(), 200);
     assert_eq!(document(response).await["username"], json!("NewPilot"));
 
     let response = backend
-        .post("/user/updateUsername.php", &token, json!({ "username": "x" }))
+        .post(
+            "/user/updateUsername.php",
+            &token,
+            json!({ "username": "x" }),
+        )
         .await;
     assert_eq!(response.status(), 400);
 }
@@ -879,7 +902,9 @@ async fn reads_the_key_of_the_archives_from_the_data_root() {
     let directory = tempfile::tempdir().expect("the folder of the test");
     let key = "bWVhcy1hcmUtbm90LWEtcmVhbC1rZXktZm9yLWVmYng=";
     std::fs::write(
-        directory.path().join(openefb_efbx_backend::ARCHIVE_KEY_FILE_NAME),
+        directory
+            .path()
+            .join(openefb_efbx_backend::ARCHIVE_KEY_FILE_NAME),
         format!("{key}\n"),
     )
     .expect("write the key of the archives");
@@ -892,7 +917,9 @@ async fn reads_the_key_of_the_archives_from_the_data_root() {
         aes_code: None,
         adopt_sessions: true,
     };
-    let server = ServerHandle::start(config).await.expect("the backend starts");
+    let server = ServerHandle::start(config)
+        .await
+        .expect("the backend starts");
     let address = server.local_addr;
     let client = reqwest::Client::builder().build().expect("the client");
 
@@ -903,11 +930,16 @@ async fn reads_the_key_of_the_archives_from_the_data_root() {
         .await
         .expect("the request of the registration");
     assert_eq!(response.status(), 200);
-    let answer: Value = response.json().await.expect("the answer of the registration");
+    let answer: Value = response
+        .json()
+        .await
+        .expect("the answer of the registration");
     let token = answer["accessCode"].as_str().expect("the code").to_owned();
 
     let response = client
-        .get(format!("http://{address}/auth/validate.php?code={token}&timeZone=UTC"))
+        .get(format!(
+            "http://{address}/auth/validate.php?code={token}&timeZone=UTC"
+        ))
         .send()
         .await
         .expect("the request of the validation");
@@ -1010,7 +1042,9 @@ async fn serves_the_catalogue_that_the_operator_placed_down() {
     let directory = tempfile::tempdir().expect("the folder of the test");
     let key = "bWVhcy1hcmUtbm90LWEtcmVhbC1rZXktZm9yLWVmYng=";
     std::fs::write(
-        directory.path().join(openefb_efbx_backend::ARCHIVE_KEY_FILE_NAME),
+        directory
+            .path()
+            .join(openefb_efbx_backend::ARCHIVE_KEY_FILE_NAME),
         format!("{key}\n"),
     )
     .expect("write the key of the archives");
@@ -1179,7 +1213,9 @@ async fn keeps_the_accounts_of_the_backend_between_two_runs() {
             aes_code: None,
             adopt_sessions: true,
         };
-        let server = ServerHandle::start(config).await.expect("the backend starts");
+        let server = ServerHandle::start(config)
+            .await
+            .expect("the backend starts");
         let address = server.local_addr;
         let client = reqwest::Client::builder().build().expect("the client");
         let response = client
@@ -1188,7 +1224,10 @@ async fn keeps_the_accounts_of_the_backend_between_two_runs() {
             .send()
             .await
             .expect("the request of the registration");
-        let answer: Value = response.json().await.expect("the answer of the registration");
+        let answer: Value = response
+            .json()
+            .await
+            .expect("the answer of the registration");
         let token = answer["accessCode"].as_str().expect("the code").to_owned();
         let mut server = server;
         server.stop();
@@ -1203,11 +1242,15 @@ async fn keeps_the_accounts_of_the_backend_between_two_runs() {
         aes_code: None,
         adopt_sessions: true,
     };
-    let mut server = ServerHandle::start(config).await.expect("the backend starts");
+    let mut server = ServerHandle::start(config)
+        .await
+        .expect("the backend starts");
     let address = server.local_addr;
     let client = reqwest::Client::builder().build().expect("the client");
     let response = client
-        .get(format!("http://{address}/auth/validate.php?code={token}&timeZone=UTC"))
+        .get(format!(
+            "http://{address}/auth/validate.php?code={token}&timeZone=UTC"
+        ))
         .send()
         .await
         .expect("the request of the test");

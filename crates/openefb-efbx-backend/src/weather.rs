@@ -52,10 +52,7 @@ pub(crate) async fn aviation(
 
     let mut answer = Map::new();
     for station in &stations {
-        let Some(metar) = state
-            .store()
-            .read_asset(&format!("weather/{station}.json"))
-        else {
+        let Some(metar) = state.store().read_asset(&format!("weather/{station}.json")) else {
             continue;
         };
         let Ok(value) = serde_json::from_slice::<Value>(&metar) else {

@@ -83,7 +83,10 @@ impl Backend {
     async fn add_app(&self, token: &str, id: &str) {
         let response = self
             .client
-            .post(format!("{}/apps/addUserApp.php?stream=public", self.origin()))
+            .post(format!(
+                "{}/apps/addUserApp.php?stream=public",
+                self.origin()
+            ))
             .bearer_auth(token)
             .json(&json!({ "appID": id }))
             .send()
@@ -195,10 +198,9 @@ async fn writes_the_catalogue_of_the_original_backend_down() {
     // The tool keeps the session in its own document, and the settings of the
     // installed efbX stay untouched.
     assert!(test.settings.path().join("auth.json").is_file());
-    let settings: Value = serde_json::from_slice(
-        &std::fs::read(&test.settings_path).expect("read the settings"),
-    )
-    .expect("parse the settings");
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(&test.settings_path).expect("read the settings"))
+            .expect("parse the settings");
     assert_eq!(settings["root"]["accessCode"], json!(access));
 
     // The backend serves the catalogue of every account from the documents.
@@ -234,10 +236,9 @@ async fn renews_the_session_that_the_original_refuses() {
         session["accessCode"],
         json!("the-access-code-that-was-renewed-away")
     );
-    let settings: Value = serde_json::from_slice(
-        &std::fs::read(&test.settings_path).expect("read the settings"),
-    )
-    .expect("parse the settings");
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(&test.settings_path).expect("read the settings"))
+            .expect("parse the settings");
     assert_eq!(
         settings["root"]["accessCode"],
         json!("the-access-code-that-was-renewed-away")

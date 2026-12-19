@@ -53,7 +53,9 @@ fn main() -> ExitCode {
         config.adopt_sessions = false;
     }
     if config.aes_code.is_none() {
-        let file = config.data_root.join(openefb_efbx_backend::ARCHIVE_KEY_FILE_NAME);
+        let file = config
+            .data_root
+            .join(openefb_efbx_backend::ARCHIVE_KEY_FILE_NAME);
         if file.is_file() {
             println!(
                 "the key of the encrypted archives comes from {}",
@@ -62,7 +64,10 @@ fn main() -> ExitCode {
         }
     }
 
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("the runtime of the backend could not be built: {error}");
@@ -79,13 +84,13 @@ fn main() -> ExitCode {
             }
         };
 
-        println!("the backend of efbX listens on http://{}/", server.local_addr);
-        println!();
-        println!("point the client app at it with:");
         println!(
-            "  set OPENEFB_ORIGIN_EFBX=http://{}/",
+            "the backend of efbX listens on http://{}/",
             server.local_addr
         );
+        println!();
+        println!("point the client app at it with:");
+        println!("  set OPENEFB_ORIGIN_EFBX=http://{}/", server.local_addr);
 
         // The program waits until the pilot stops it.
         let _ = tokio::signal::ctrl_c().await;
