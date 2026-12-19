@@ -22,6 +22,12 @@ struct Backend {
 impl Backend {
     /// Starts a backend on a port of its own.
     async fn start() -> Self {
+        Self::start_with_adopt_sessions(true).await
+    }
+
+    /// Starts a backend on a port of its own, with the adoption of the
+    /// unknown sessions when the caller names it.
+    async fn start_with_adopt_sessions(adopt: bool) -> Self {
         let directory = tempfile::tempdir().expect("the folder of the test");
         let config = ServerConfig {
             bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -29,7 +35,7 @@ impl Backend {
             public_base: String::new(),
             connector_origin: "http://localhost:35810".to_owned(),
             aes_code: None,
-            adopt_sessions: true,
+            adopt_sessions: adopt,
         };
         let server = ServerHandle::start(config)
             .await
@@ -118,10 +124,42 @@ impl Backend {
     }
 }
 
-impl Drop for Backend {
-    fn drop(&mut self) {
-        if let Some(mut server) = self.server.take() {
-            server.stop();
+/// The options of a run of the tool against the two backends.
+struct TestRun {
+    settings: tempfile::TempDir,
+    settings_path: PathBuf,
+}
+
+impl TestRun {
+    /// The settings that name the session of the installed efbX.
+    fn create(access: &str, refresh: &str) -> Self {
+        let settings = tempfile::tempdir().expect("the folder of the settings");
+        let settings_path = settings.path().join("Settings.json");
+        std::fs::write(
+            &settings_path,
+            serde_json::to_vec_pretty(&json!({
+                "root": { "accessCode": access, "refreshToken": refresh },
+            }))
+            .expect("serialize the settings"),
+        )
+        .expect("write the settings");
+        Self {
+            settings,
+            settings_path,
+        }
+    }
+
+    /// The options of the tool, with the session of the tool in its own
+    /// document.
+    fn options(&self, original: &Backend, target: &Backend) -> Options {
+        Options {
+            auth_path: Some(self.settings.path().join("auth.json")),
+            settings_path: self.settings_path.clone(),
+            auth_origin: original.origin(),
+            php_origin: original.origin(),
+            stream: "public".to_owned(),
+            data_root: target.data_root(),
+            persist_renewal: true,
         }
     }
 }
@@ -133,36 +171,27 @@ async fn writes_the_catalogue_of_the_original_backend_down() {
     original.add_app(&access, "42").await;
     original.add_app(&access, "7").await;
 
-    let settings = tempfile::tempdir().expect("the folder of the settings");
-    let settings_path = settings.path().join("Settings.json");
-    std::fs::write(
-        &settings_path,
-        serde_json::to_vec_pretty(&json!({
-            "root": { "accessCode": access, "refreshToken": refresh },
-        }))
-        .expect("serialize the settings"),
-    )
-    .expect("write the settings");
-
+    let test = TestRun::create(&access, &refresh);
     let target = Backend::start().await;
-    let data_root = target.data_root();
 
-    let outcome = run(&Options {
-        settings_path: settings_path.clone(),
-        auth_origin: original.origin(),
-        php_origin: original.origin(),
-        stream: "public".to_owned(),
-        data_root: data_root.clone(),
-        persist_renewal: true,
-    })
-    .await
-    .expect("the tool runs");
+    let outcome = run(&test.options(&original, &target))
+        .await
+        .expect("the tool runs");
 
     assert!(!outcome.renewed);
     assert_eq!(outcome.apps, 2);
     assert_eq!(outcome.order, 2);
-    assert!(data_root.join("apps.json").is_file());
-    assert!(data_root.join("appstore.json").is_file());
+    assert!(target.data_root().join("apps.json").is_file());
+    assert!(target.data_root().join("appstore.json").is_file());
+
+    // The tool keeps the session in its own document, and the settings of the
+    // installed efbX stay untouched.
+    assert!(test.settings.path().join("auth.json").is_file());
+    let settings: Value = serde_json::from_slice(
+        &std::fs::read(&test.settings_path).expect("read the settings"),
+    )
+    .expect("parse the settings");
+    assert_eq!(settings["root"]["accessCode"], json!(access));
 
     // The backend serves the catalogue of every account from the documents.
     let token = target.adopt(&refresh).await;
@@ -178,53 +207,73 @@ async fn renews_the_session_that_the_original_refuses() {
     let (access, refresh) = original.register().await;
     original.add_app(&access, "42").await;
 
-    let settings = tempfile::tempdir().expect("the folder of the settings");
-    let settings_path = settings.path().join("Settings.json");
-    std::fs::write(
-        &settings_path,
-        serde_json::to_vec_pretty(&json!({
-            "root": {
-                "accessCode": "the-access-code-that-was-renewed-away",
-                "refreshToken": refresh,
-            },
-        }))
-        .expect("serialize the settings"),
-    )
-    .expect("write the settings");
-
+    let test = TestRun::create("the-access-code-that-was-renewed-away", &refresh);
     let target = Backend::start().await;
-    let data_root = target.data_root();
 
-    let outcome = run(&Options {
-        settings_path: settings_path.clone(),
-        auth_origin: original.origin(),
-        php_origin: original.origin(),
-        stream: "public".to_owned(),
-        data_root: data_root.clone(),
-        persist_renewal: true,
-    })
-    .await
-    .expect("the tool runs");
+    let outcome = run(&test.options(&original, &target))
+        .await
+        .expect("the tool runs");
 
-    // The tool renewed the session and kept the renewed tokens in the
-    // settings, the way the connector does.
+    // The tool renewed the session and kept the renewed tokens in its own
+    // document.
     assert!(outcome.renewed);
     assert_ne!(outcome.user_id, "");
-    let updated: Value = serde_json::from_slice(
-        &std::fs::read(&settings_path).expect("read the settings"),
+    let session: Value = serde_json::from_slice(
+        &std::fs::read(test.settings.path().join("auth.json")).expect("read the session"),
+    )
+    .expect("parse the session");
+    assert_ne!(
+        session["accessCode"],
+        json!("the-access-code-that-was-renewed-away")
+    );
+    let settings: Value = serde_json::from_slice(
+        &std::fs::read(&test.settings_path).expect("read the settings"),
     )
     .expect("parse the settings");
-    assert_ne!(
-        updated["root"]["accessCode"],
+    assert_eq!(
+        settings["root"]["accessCode"],
         json!("the-access-code-that-was-renewed-away")
     );
 
     // The catalogue of the account reached the documents anyway.
     assert_eq!(outcome.apps, 1);
-    assert!(data_root.join("apps.json").is_file());
+    assert!(target.data_root().join("apps.json").is_file());
 
     // The backend serves the placed catalogue of every account.
     let token = target.adopt(&refresh).await;
     let catalogue = target.catalogue(&token).await;
     assert_eq!(catalogue["apps"]["42"]["folderName"], json!("42"));
+}
+
+#[tokio::test]
+async fn falls_back_to_the_session_of_the_settings_of_efbx() {
+    // The original backend refuses the sessions that it does not know, the
+    // way the service of efbX does.
+    let original = Backend::start_with_adopt_sessions(false).await;
+    let (access, refresh) = original.register().await;
+    original.add_app(&access, "13").await;
+
+    // The document of the tool carries a session that the original backend
+    // has renewed away, and the settings of the installed efbX carry the
+    // newer one.
+    let test = TestRun::create(&access, &refresh);
+    let target = Backend::start().await;
+    std::fs::write(
+        test.settings.path().join("auth.json"),
+        r#"{ "accessCode": "the-stale-access-code", "refreshToken": "the-stale-refresh-token" }"#,
+    )
+    .expect("write the session of the tool");
+
+    let outcome = run(&test.options(&original, &target))
+        .await
+        .expect("the tool runs");
+
+    // The tool adopted the newer session of the settings and kept it in its
+    // own document.
+    assert_eq!(outcome.apps, 1);
+    let session: Value = serde_json::from_slice(
+        &std::fs::read(test.settings.path().join("auth.json")).expect("read the session"),
+    )
+    .expect("parse the session");
+    assert_eq!(session["accessCode"], json!(access));
 }

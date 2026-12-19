@@ -7,20 +7,31 @@
 //! that the client app sees the same home screen against the local backend as
 //! it sees against the original one.
 //!
-//! The session of the original backend is the one that the installed efbX
-//! keeps in `%APPDATA%\efbX\Settings.json`. When the backend refuses the
-//! stored access code, the tool renews the session, and it writes the renewed
-//! tokens back into the settings, the way the connector does.
+//! The tool keeps the session of the original backend in the document
+//! `auth.json` of the data root, so the session of the installed efbX in
+//! `%APPDATA%\efbX\Settings.json` stays untouched: testing efbX renews that
+//! session, and the tool keeps working with the session of its own document.
+//! When the tool runs for the first time, it seeds `auth.json` from the
+//! settings of the installed efbX.
 
 use std::path::{Path, PathBuf};
 
 use openefb_efbx_backend::{APP_STORE_FILE_NAME, CATALOGUE_FILE_NAME};
 use serde_json::{Map, Value};
 
+/// The name of the document that holds the session of the tool.
+pub const AUTH_FILE_NAME: &str = "auth.json";
+
 /// The origins and the folders that the tool reads.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// The path of the settings of the installed efbX.
+    /// The document that holds the session of the tool.
+    ///
+    /// The document is read and written by the tool. When it is not named,
+    /// the tool uses `auth.json` of the data root.
+    pub auth_path: Option<PathBuf>,
+    /// The settings of the installed efbX, from which the session is seeded
+    /// when the document of the tool does not exist yet.
     pub settings_path: PathBuf,
     /// The origin of the session services of the original backend.
     pub auth_origin: String,
@@ -30,13 +41,14 @@ pub struct Options {
     pub stream: String,
     /// The data root of the local backend.
     pub data_root: PathBuf,
-    /// Whether the renewed tokens are written back into the settings.
+    /// Whether the renewed tokens are written back into the session document.
     pub persist_renewal: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
+            auth_path: None,
             settings_path: default_settings_path(),
             auth_origin: "https://api2.efbx.io".to_owned(),
             php_origin: "https://efbx.io".to_owned(),
@@ -56,6 +68,11 @@ pub fn default_settings_path() -> PathBuf {
         .join("Settings.json")
 }
 
+/// The path of the document that holds the session of the tool.
+pub fn default_auth_path(data_root: &Path) -> PathBuf {
+    data_root.join(AUTH_FILE_NAME)
+}
+
 /// What the tool did.
 #[derive(Debug, Clone)]
 pub struct Outcome {
@@ -69,6 +86,8 @@ pub struct Outcome {
     pub store_apps: usize,
     /// Whether the tool renewed the session of the original backend.
     pub renewed: bool,
+    /// The document that holds the session that the tool uses.
+    pub session_path: PathBuf,
     /// The path of the document of the catalogue.
     pub catalogue_path: PathBuf,
     /// The path of the document of the catalogue of the store.
@@ -78,9 +97,9 @@ pub struct Outcome {
 /// The failures of the tool.
 #[derive(Debug)]
 pub enum SyncError {
-    /// The settings of the installed efbX could not be read.
-    Settings(std::io::Error),
-    /// The settings do not name a session.
+    /// A document of the tool could not be read.
+    Read(std::io::Error),
+    /// No document names a session.
     NoSession,
     /// The original backend could not be reached or answered unexpectedly.
     Request(reqwest::Error),
@@ -95,14 +114,12 @@ pub enum SyncError {
 impl std::fmt::Display for SyncError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Settings(error) => write!(
-                formatter,
-                "the settings of the installed efbX could not be read: {error}"
-            ),
+            Self::Read(error) => {
+                write!(formatter, "a document of the tool could not be read: {error}")
+            }
             Self::NoSession => write!(
                 formatter,
-                "the settings of the installed efbX name no session; \
-                 sign in to efbX once and run the tool again"
+                "no document names a session; sign in to efbX once and run the tool again"
             ),
             Self::Request(error) => {
                 write!(formatter, "the original backend could not be read: {error}")
@@ -122,7 +139,7 @@ impl std::fmt::Display for SyncError {
 impl std::error::Error for SyncError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Settings(error) | Self::Write(error) => Some(error),
+            Self::Read(error) | Self::Write(error) => Some(error),
             Self::Request(error) => Some(error),
             _ => None,
         }
@@ -136,35 +153,43 @@ pub async fn run(options: &Options) -> Result<Outcome, SyncError> {
         .build()
         .map_err(SyncError::Request)?;
 
-    let settings = read_session(&options.settings_path)?;
-    let mut access_code = settings.access_code;
-    let mut refresh_token = settings.refresh_token;
-    if access_code.is_empty() && refresh_token.is_empty() {
-        return Err(SyncError::NoSession);
+    // The session lives in the document of the tool, and the settings of the
+    // installed efbX seed it. Testing efbX renews the session of the
+    // settings, so the tool falls back to it when its own session is refused.
+    let auth_path = match &options.auth_path {
+        Some(path) => path.clone(),
+        None => default_auth_path(&options.data_root),
+    };
+    let session_file = SessionFile::at(auth_path);
+    if !session_file.exists() {
+        let settings = SessionFile::at(options.settings_path.clone());
+        if let Some(session) = settings.read()? {
+            session_file.write(&session)?;
+        }
     }
 
-    // The original refuses an access code that it has renewed already, so the
-    // tool renews the session before it reads the catalogue.
+    let original_access_code = session_file
+        .read()?
+        .map(|read| read.access_code)
+        .unwrap_or_default();
+    let mut session = session_file.read()?.ok_or(SyncError::NoSession)?;
     let mut renewed = false;
-    if !is_valid(&client, &options.auth_origin, &access_code).await {
-        let renewal = renew(
-            &client,
-            &options.auth_origin,
-            &refresh_token,
-            &access_code,
-        )
-        .await?;
-        access_code = renewal.access_code;
-        if let Some(token) = renewal.refresh_token {
-            refresh_token = token;
-        }
+    if let Err(error) = working_session(&client, &options.auth_origin, &mut session).await {
+        // The session of the tool was refused. The settings of the installed
+        // efbX may carry a newer session.
+        let settings = SessionFile::at(options.settings_path.clone());
+        let Some(mut fallback) = settings.read()? else {
+            return Err(error);
+        };
+        working_session(&client, &options.auth_origin, &mut fallback).await?;
+        session = fallback;
         renewed = true;
-        if options.persist_renewal {
-            persist_renewal(&options.settings_path, &access_code, &refresh_token)?;
-        }
+    } else if session.access_code != original_access_code {
+        // The session of the tool was accepted after a renewal.
+        renewed = true;
     }
 
-    let user_id = validated_user_id(&client, &options.auth_origin, &access_code).await?;
+    let user_id = validated_user_id(&client, &options.auth_origin, &session.access_code).await?;
 
     // The catalogue of the account of the original backend.
     let catalogue = client
@@ -177,7 +202,7 @@ pub async fn run(options: &Options) -> Result<Outcome, SyncError> {
             ("stream", options.stream.as_str()),
             ("includeOrder", "1"),
         ])
-        .bearer_auth(&access_code)
+        .bearer_auth(&session.access_code)
         .send()
         .await
         .map_err(SyncError::Request)?;
@@ -203,14 +228,19 @@ pub async fn run(options: &Options) -> Result<Outcome, SyncError> {
             options.php_origin.trim_end_matches('/')
         ))
         .query(&[("stream", options.stream.as_str())])
-        .bearer_auth(&access_code)
+        .bearer_auth(&session.access_code)
         .send()
         .await
         .map_err(SyncError::Request)?;
     let store_body = store.text().await.map_err(SyncError::Request)?;
-    let store_document: Value =
-        serde_json::from_str(store_body.trim_start())
-            .map_err(|_| SyncError::InvalidAnswer("the catalogue of the store is not a document"))?;
+    let store_document: Value = serde_json::from_str(store_body.trim_start())
+        .map_err(|_| SyncError::InvalidAnswer("the catalogue of the store is not a document"))?;
+
+    // The session that the tool used is kept in its own document, so testing
+    // efbX cannot take it away.
+    if options.persist_renewal {
+        session_file.write(&session)?;
+    }
 
     write_catalogue(&options.data_root, &document, revision)?;
     write_document(&options.data_root.join(APP_STORE_FILE_NAME), &store_document)?;
@@ -238,33 +268,120 @@ pub async fn run(options: &Options) -> Result<Outcome, SyncError> {
         order,
         store_apps,
         renewed,
+        session_path: session_file.path,
         catalogue_path: options.data_root.join(CATALOGUE_FILE_NAME),
         store_path: options.data_root.join(APP_STORE_FILE_NAME),
     })
 }
 
-/// The session that the settings of the installed efbX keep.
-struct Settings {
+/// Whether the original backend accepts the session.
+///
+/// A refused access code is renewed with the refresh token of the session.
+async fn working_session(
+    client: &reqwest::Client,
+    auth_origin: &str,
+    session: &mut Session,
+) -> Result<(), SyncError> {
+    if is_valid(client, auth_origin, &session.access_code).await {
+        return Ok(());
+    }
+    let renewal = renew(
+        client,
+        auth_origin,
+        &session.refresh_token,
+        &session.access_code,
+    )
+    .await?;
+    session.access_code = renewal.access_code;
+    if let Some(token) = renewal.refresh_token {
+        session.refresh_token = token;
+    }
+    Ok(())
+}
+
+/// The session of the account of the original backend.
+#[derive(Debug, Clone, Default)]
+struct Session {
     access_code: String,
     refresh_token: String,
 }
 
-/// Reads the session that the settings of the installed efbX keep.
-fn read_session(path: &Path) -> Result<Settings, SyncError> {
-    let bytes = std::fs::read(path).map_err(SyncError::Settings)?;
-    let document: Value = serde_json::from_slice(&bytes).map_err(|_| SyncError::NoSession)?;
-    let root = document.get("root").and_then(Value::as_object);
-    let read = |name: &str| {
-        root.and_then(|root| root.get(name))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    };
-    Ok(Settings {
-        access_code: read("accessCode"),
-        refresh_token: read("refreshToken"),
-    })
+impl Session {
+    fn is_empty(&self) -> bool {
+        self.access_code.is_empty() && self.refresh_token.is_empty()
+    }
+}
+
+/// The document that holds the session of the tool.
+struct SessionFile {
+    path: PathBuf,
+}
+
+impl SessionFile {
+    /// The document at the path that the caller named.
+    fn at(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// Whether the document exists.
+    fn exists(&self) -> bool {
+        self.path.is_file()
+    }
+
+    /// Reads the session that the document keeps.
+    ///
+    /// The document of the tool names the session at its root, and the
+    /// settings of the installed efbX wrap it in a `root` member. A missing
+    /// document is no session at all.
+    fn read(&self) -> Result<Option<Session>, SyncError> {
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(SyncError::Read(error)),
+        };
+        let document: Value =
+            serde_json::from_slice(&bytes).map_err(|_| SyncError::Read(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is not a JSON document", self.path.display()),
+            )))?;
+        // The settings of the installed efbX wrap the session in a `root`
+        // member, and the document of the tool names it at its root.
+        let empty = Map::new();
+        let root = document
+            .get("root")
+            .and_then(Value::as_object)
+            .or_else(|| document.as_object())
+            .unwrap_or(&empty);
+        let read = |name: &str| {
+            root.get(name)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        let session = Session {
+            access_code: read("accessCode"),
+            refresh_token: read("refreshToken"),
+        };
+        if session.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(session))
+    }
+
+    /// Writes the session into the document.
+    fn write(&self, session: &Session) -> Result<(), SyncError> {
+        let mut map = Map::new();
+        map.insert(
+            "accessCode".to_owned(),
+            Value::String(session.access_code.clone()),
+        );
+        map.insert(
+            "refreshToken".to_owned(),
+            Value::String(session.refresh_token.clone()),
+        );
+        write_atomically(&self.path, &Value::Object(map))
+    }
 }
 
 /// Whether the original backend accepts an access code.
@@ -348,32 +465,6 @@ async fn renew(
         access_code,
         refresh_token,
     })
-}
-
-/// Writes the renewed tokens back into the settings.
-///
-/// The original connector does the same after it renews the session, so the
-/// installed efbX keeps working with the session that the tool renewed.
-fn persist_renewal(path: &Path, access_code: &str, refresh_token: &str) -> Result<(), SyncError> {
-    let bytes = std::fs::read(path).map_err(SyncError::Settings)?;
-    let mut document: Value =
-        serde_json::from_slice(&bytes).map_err(|_| SyncError::Settings(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "the settings are not a JSON document",
-        )))?;
-    let Some(root) = document.get_mut("root").and_then(Value::as_object_mut) else {
-        return Ok(());
-    };
-    if !access_code.is_empty() {
-        root.insert("accessCode".to_owned(), Value::String(access_code.to_owned()));
-    }
-    if !refresh_token.is_empty() {
-        root.insert(
-            "refreshToken".to_owned(),
-            Value::String(refresh_token.to_owned()),
-        );
-    }
-    write_atomically(path, &document)
 }
 
 /// The user id of the account of the original backend.
