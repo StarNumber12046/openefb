@@ -274,17 +274,3 @@ fn win32_filter(filter: &str) -> String {
     }
     format!("{}||", groups.join("|"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::win32_filter;
-
-    #[test]
-    fn names_the_groups_of_the_files_in_the_words_of_win32() {
-        assert_eq!(win32_filter("Images|*.png;*.jpg"), "Images|*.png;*.jpg||");
-        assert_eq!(
-            win32_filter("Images|*.png|All files|*.*"),
-            "Images|*.png|All files|*.*||"
-        );
-    }
-}

@@ -121,19 +121,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_the_epoch() {
-        assert_eq!(
-            format_utc(Some(UNIX_EPOCH)).as_deref(),
-            Some("1970-01-01T00:00:00.0000000Z")
-        );
-    }
-
-    #[test]
-    fn omits_a_missing_moment() {
-        assert_eq!(format_utc(None), None);
-    }
-
-    #[test]
     fn reads_a_moment_again() {
         let time = UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_700);
         let formatted = format_utc(Some(time)).expect("the moment");

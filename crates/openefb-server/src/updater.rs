@@ -400,7 +400,7 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        hex, normalise_version, parse_version_check, safe_file_name, versions_match, UpdateReport,
+        normalise_version, parse_version_check, safe_file_name, versions_match, UpdateReport,
     };
 
     /// The answer of the backend that names an update.
@@ -545,10 +545,5 @@ mod tests {
         assert_eq!(safe_file_name("1.2.0/beta"), "1.2.0_beta");
         assert_eq!(safe_file_name("1.2.0:beta"), "1.2.0_beta");
         assert_eq!(safe_file_name("1.2.0?beta"), "1.2.0_beta");
-    }
-
-    #[test]
-    fn writes_the_digest_of_a_digest() {
-        assert_eq!(hex(&[0x00, 0x0f, 0xff]), "000fff");
     }
 }

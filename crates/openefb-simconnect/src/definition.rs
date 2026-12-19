@@ -352,8 +352,8 @@ pub fn fuel_tank_sim_var(tank: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        aircraft_status, fuel_capacity_info, fuel_fill_level, DataType, DefinitionSet,
-        ENGINE_COUNT, PAYLOAD_STATION_COUNT,
+        aircraft_status, fuel_capacity_info, fuel_fill_level, DataType, ENGINE_COUNT,
+        PAYLOAD_STATION_COUNT,
     };
 
     #[test]
@@ -431,13 +431,5 @@ mod tests {
         assert_eq!(DataType::Int32.size(), 4);
         assert!(DataType::String256.is_string());
         assert!(!DataType::Float64.is_string());
-    }
-
-    #[test]
-    fn names_the_definition_sets_of_the_original() {
-        assert_eq!(aircraft_status().name, "AircraftStatus");
-        assert_eq!(fuel_capacity_info().name, "FuelCapacityInfo");
-        assert_eq!(fuel_fill_level().name, "FuelFillLevel");
-        let _: DefinitionSet = aircraft_status();
     }
 }

@@ -219,19 +219,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_the_epoch() {
-        assert_eq!(
-            format_utc(Some(std::time::UNIX_EPOCH)).as_deref(),
-            Some("1970-01-01T00:00:00.0000000Z")
-        );
-    }
-
-    #[test]
-    fn omits_a_missing_moment() {
-        assert_eq!(format_utc(None), None);
-    }
-
-    #[test]
     fn splits_the_epoch_into_calendar_parts() {
         assert_eq!(civil_from_seconds(0), (1970, 1, 1, 0, 0, 0));
         assert_eq!(

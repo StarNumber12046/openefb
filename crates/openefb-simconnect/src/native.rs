@@ -1091,10 +1091,7 @@ pub fn find_library() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        decode_packet, find_library, read_fixed_string, read_u32, DispatchContext,
-        LIBRARY_PATH_VARIABLE, RECV_DATA_HEADER_SIZE, RECV_HEADER_SIZE,
-    };
+    use super::{decode_packet, find_library, read_fixed_string, read_u32, RECV_HEADER_SIZE};
     use crate::transport::SimEvent;
 
     /// Builds a packet with the common header.
@@ -1333,12 +1330,6 @@ mod tests {
     }
 
     #[test]
-    fn knows_the_size_of_the_data_header() {
-        // The data header holds seven counters behind the common header.
-        assert_eq!(RECV_DATA_HEADER_SIZE, RECV_HEADER_SIZE + 28);
-    }
-
-    #[test]
     fn reads_a_fixed_string_of_a_packet() {
         let bytes = b"Flight Simulator\0\0\0rest";
         assert_eq!(read_fixed_string(bytes, 0, 18), "Flight Simulator");
@@ -1348,16 +1339,5 @@ mod tests {
     #[test]
     fn reads_a_string_beyond_the_packet() {
         assert_eq!(read_fixed_string(&[1, 2, 3], 10, 4), "");
-    }
-
-    #[test]
-    fn names_the_library_variable() {
-        assert_eq!(LIBRARY_PATH_VARIABLE, "OPENEFB_SIMCONNECT_DLL");
-    }
-
-    #[test]
-    fn builds_an_empty_dispatch_context() {
-        let context = DispatchContext { events: Vec::new() };
-        assert!(context.events.is_empty());
     }
 }

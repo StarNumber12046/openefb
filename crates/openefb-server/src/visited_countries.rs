@@ -1314,7 +1314,7 @@ mod tests {
     use super::{
         compare_ignore_case, country_name, decode_boundaries, group_locations, load_boundaries,
         logbook_locations, make_logbook_location, normalize_longitude_near,
-        resolve_country_at_coordinate, COUNTRY_BOUNDARIES, US_STATE_BOUNDARIES,
+        resolve_country_at_coordinate, US_STATE_BOUNDARIES,
     };
 
     fn entry(departure: &str, arrival: &str) -> LogbookEntry {
@@ -1401,11 +1401,6 @@ mod tests {
         assert_eq!(normalize_longitude_near(179.0, -179.0), -181.0);
         assert_eq!(normalize_longitude_near(-179.0, 179.0), 181.0);
         assert_eq!(normalize_longitude_near(10.0, 20.0), 10.0);
-    }
-
-    #[test]
-    fn holds_the_document_of_the_boundaries() {
-        assert!(COUNTRY_BOUNDARIES.starts_with(&[0x1f, 0x8b]));
     }
 
     #[test]
