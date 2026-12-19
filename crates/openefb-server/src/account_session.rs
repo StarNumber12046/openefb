@@ -14,6 +14,19 @@ use super::settings_file::{SettingsError, SettingsFile};
 /// The user group that the original reports before the version check ran.
 const UNKNOWN_USER_GROUP: i64 = -1;
 
+/// The env var that overrides the root directory used for the shared
+/// settings file and the device identity.
+///
+/// When set, both are stored below `$OPENEFB_APP_DATA_ROOT\efbX` instead of
+/// `%APPDATA%\efbX` and `%LOCALAPPDATA%\efbX`. This lets a pilot run the
+/// bin without it taking settings from localappdata.
+const APP_DATA_ROOT_VARIABLE: &str = "OPENEFB_APP_DATA_ROOT";
+
+/// The app data root selected through `OPENEFB_APP_DATA_ROOT`, if any.
+fn app_data_root_from_env() -> Option<PathBuf> {
+    std::env::var_os(APP_DATA_ROOT_VARIABLE).map(PathBuf::from)
+}
+
 /// The original connector accepts these aliases for the validated user id.
 const USER_ID_KEYS: &[&str] = &["userId", "userID"];
 const USERNAME_KEYS: &[&str] = &["username", "userName"];
@@ -47,16 +60,23 @@ pub struct AccountSessionConfig {
 
 impl Default for AccountSessionConfig {
     fn default() -> Self {
-        let app_data = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("efbX"));
-        let local_app_data = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| app_data.clone());
+        let env_root = app_data_root_from_env();
+        let app_data_root = env_root.clone().unwrap_or_else(|| {
+            std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("efbX"))
+        });
+        // When OPENEFB_APP_DATA_ROOT is set, the device identity lives below
+        // the same root as the settings. Otherwise it uses LOCALAPPDATA.
+        let local_app_data_root = env_root.unwrap_or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| app_data_root.clone())
+        });
 
         Self {
-            settings_path: app_data.join("efbX").join("Settings.json"),
-            device_identity_path: local_app_data.join("efbX").join("DeviceIdentity.json"),
+            settings_path: app_data_root.join("efbX").join("Settings.json"),
+            device_identity_path: local_app_data_root.join("efbX").join("DeviceIdentity.json"),
             validate_url: configured_address(
                 super::vendor::VALIDATE_VARIABLE,
                 super::vendor::VALIDATE,
@@ -90,11 +110,15 @@ fn configured_address(variable: &str, default: &str) -> String {
     super::vendor::address(variable, default).unwrap_or_default()
 }
 
-/// The original `%APPDATA%\efbX` directory.
+/// The app data root of the connector.
 ///
 /// It holds `Settings.json`, `PrivacyConsent.json` and the private
-/// application data of every account.
+/// application data of every account. The `OPENEFB_APP_DATA_ROOT` env var
+/// overrides the root, so settings can be stored outside of localappdata.
 pub fn default_app_data_root() -> PathBuf {
+    if let Some(root) = app_data_root_from_env() {
+        return root.join("efbX");
+    }
     AccountSessionConfig::default()
         .settings_path
         .parent()
