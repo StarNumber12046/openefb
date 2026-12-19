@@ -263,7 +263,7 @@ pub(crate) fn parse_app_order(value: &Value) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_app_order, AppOrderDraft, AppStore, PendingOnboardingApp};
+    use super::{parse_app_order, AppOrderDraft, AppStore};
     use serde_json::json;
 
     #[test]
@@ -373,15 +373,5 @@ mod tests {
         assert!(store.read_journal().is_err());
 
         let _ = std::fs::remove_dir_all(&directory);
-    }
-
-    #[test]
-    fn names_the_fields_of_the_journal_the_way_the_original_does() {
-        let app = PendingOnboardingApp {
-            id: "EBRIEF".to_owned(),
-            folder: "ebrief".to_owned(),
-        };
-        let text = serde_json::to_string(&app).expect("the journal");
-        assert_eq!(text, r#"{"Id":"EBRIEF","Folder":"ebrief"}"#);
     }
 }

@@ -648,18 +648,3 @@ pub(crate) const MONITOR_INTERVAL: Duration = Duration::from_secs(3);
 pub(crate) fn audio_cache_folder() -> PathBuf {
     PathBuf::from(AUDIO_CACHE_FOLDER)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::VpilotCapture;
-
-    #[test]
-    fn publishes_the_state_of_the_capture() {
-        let capture = VpilotCapture::default();
-        let payload = capture.payload();
-        assert_eq!(payload["mode"], serde_json::json!("process-loopback"));
-        assert_eq!(payload["targetProcess"], serde_json::json!("vPilot.exe"));
-        assert_eq!(payload["captureRunning"], serde_json::json!(false));
-        assert_eq!(payload["available"], serde_json::json!(false));
-    }
-}

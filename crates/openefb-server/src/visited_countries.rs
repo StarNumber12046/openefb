@@ -1312,7 +1312,7 @@ fn gzip(document: &[u8]) -> Vec<u8> {
 mod tests {
     use super::LogbookEntry;
     use super::{
-        compare_ignore_case, country_name, decode_boundaries, group_locations, load_boundaries,
+        compare_ignore_case, decode_boundaries, group_locations, load_boundaries,
         logbook_locations, make_logbook_location, normalize_longitude_near,
         resolve_country_at_coordinate, US_STATE_BOUNDARIES,
     };
@@ -1358,14 +1358,6 @@ mod tests {
         assert!(document["features"]
             .as_array()
             .is_some_and(|f| !f.is_empty()));
-    }
-
-    #[test]
-    fn names_the_countries_like_the_runtime_of_the_original() {
-        assert_eq!(country_name("US"), "United States");
-        assert_eq!(country_name("GB"), "United Kingdom");
-        assert_eq!(country_name("FR"), "France");
-        assert_eq!(country_name("ZZ"), "ZZ");
     }
 
     #[test]

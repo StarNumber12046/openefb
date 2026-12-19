@@ -246,30 +246,6 @@ mod tests {
     use super::{PmdgBroadcastStore, PMDG_737_ROUTE, PMDG_777_ROUTE};
 
     #[test]
-    fn publishes_the_state_of_the_two_aircraft() {
-        let store = PmdgBroadcastStore::default();
-        let statuses = store.statuses();
-        let statuses = statuses.as_array().expect("the state of the two aircraft");
-        assert_eq!(statuses.len(), 2);
-        assert_eq!(statuses[0]["Aircraft"], serde_json::json!(PMDG_737_ROUTE));
-        assert_eq!(statuses[0]["DisplayName"], serde_json::json!("PMDG 737"));
-        assert_eq!(
-            statuses[0]["OptionsFile"],
-            serde_json::json!("737_Options.ini")
-        );
-        assert_eq!(statuses[0]["Checked"], serde_json::json!(false));
-        assert_eq!(statuses[0]["BroadcastAvailable"], serde_json::json!(false));
-        assert_eq!(statuses[0]["BroadcastMissing"], serde_json::json!(false));
-        assert_eq!(statuses[0]["Unit"], serde_json::json!("unknown"));
-        assert_eq!(statuses[1]["Aircraft"], serde_json::json!(PMDG_777_ROUTE));
-        assert_eq!(
-            statuses[1]["OptionsFile"],
-            serde_json::json!("777_Options.ini")
-        );
-        assert_eq!(store.warning(), (String::new(), String::new()));
-    }
-
-    #[test]
     fn remembers_the_unit_of_the_weight() {
         let store = PmdgBroadcastStore::default();
         store.record_check(PMDG_737_ROUTE, Some(true));

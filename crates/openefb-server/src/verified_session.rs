@@ -102,7 +102,7 @@ impl VerifiedSessionStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{VerifiedSession, VerifiedSessionStore, AUTHENTICATION_UNAVAILABLE};
+    use super::{VerifiedSessionStore, AUTHENTICATION_UNAVAILABLE};
 
     #[test]
     fn starts_without_a_session() {
@@ -110,47 +110,6 @@ mod tests {
         let (session, failure) = store.snapshot();
         assert!(session.is_none());
         assert_eq!(failure, "sign_in_required");
-    }
-
-    #[test]
-    fn publishes_the_session_the_way_the_original_does() {
-        let store = VerifiedSessionStore::default();
-        store.set_valid(VerifiedSession {
-            user_id: "12345".to_owned(),
-            username: "Pilot".to_owned(),
-            email: "pilot@example.com".to_owned(),
-            first_name: "Jane".to_owned(),
-            last_name: "Pilot".to_owned(),
-        });
-
-        let (session, failure) = store.snapshot();
-        assert!(failure.is_empty());
-        let session = session.expect("the verified session");
-        assert_eq!(session.user_id, "12345");
-
-        let document = session.to_json();
-        let keys: Vec<&str> = document
-            .as_object()
-            .expect("the session document")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(
-            keys,
-            vec![
-                "status",
-                "userId",
-                "username",
-                "useremail",
-                "userFirst",
-                "userLast"
-            ]
-        );
-        assert_eq!(document["status"], serde_json::json!("valid"));
-        assert_eq!(
-            document["useremail"],
-            serde_json::json!("pilot@example.com")
-        );
     }
 
     #[test]

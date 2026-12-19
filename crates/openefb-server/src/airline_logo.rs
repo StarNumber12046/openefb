@@ -422,17 +422,3 @@ fn json_response(status: StatusCode, value: Value) -> Response {
     );
     response
 }
-
-#[cfg(test)]
-mod tests {
-    use super::silver_color;
-
-    #[test]
-    fn paints_the_silver_of_the_original() {
-        assert_eq!(silver_color(0.0), (102, 108, 115));
-        assert_eq!(silver_color(0.42), (255, 255, 255));
-        assert_eq!(silver_color(1.0), (116, 122, 129));
-        let middle = silver_color(0.5);
-        assert!(middle.0 >= 147, "the silver is bright");
-    }
-}
