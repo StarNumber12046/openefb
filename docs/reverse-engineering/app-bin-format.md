@@ -224,9 +224,18 @@ itself. OpenEFB supports an explicit local opt-in in the archived
 }
 ```
 
-When the session archive key is available, OpenEFB reads this metadata from
-`<frontend-root>/<appfolder>/app.bin` and publishes the application through
-`/efbx/settings/apps`. Local entries are stored separately from the account
+OpenEFB also accepts unencrypted local apps without requiring the session
+archive key:
+
+- A plain ZIP file stored at `<frontend-root>/<appfolder>/app.bin` is detected
+  by its ZIP signature (`PK\x03\x04`, `PK\x05\x06`, or `PK\x07\x08`) and loaded
+  directly without AES decryption, both with and without a session key.
+- A loose folder at `<frontend-root>/<appfolder>/` with `"local": true` in
+  `json/config.json` is discovered in `/efbx/settings/apps` and served directly
+  from disk (including `/<appfolder>` resolving to `index.html`).
+
+Encrypted `app.bin` archives still require the session archive key to read
+their opt-in metadata. Local entries are stored separately from the account
 catalogue, so refreshing the account catalogue does not remove them. The
 `appImg` value is resolved relative to the application folder unless it is an
 HTTPS or image data URL.
