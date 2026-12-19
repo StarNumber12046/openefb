@@ -229,6 +229,52 @@ fn http_get(address: SocketAddr, path: &str) -> HttpResponse {
     http_request(address, "GET", path, &[])
 }
 
+fn read_http_response(stream: &mut TcpStream) -> Vec<u8> {
+    let mut response = Vec::new();
+    let mut buffer = [0u8; 8192];
+    let mut expected_len: Option<usize> = None;
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                response.extend_from_slice(&buffer[..n]);
+                if expected_len.is_none() {
+                    if let Some(separator) =
+                        response.windows(4).position(|window| window == b"\r\n\r\n")
+                    {
+                        let headers = String::from_utf8_lossy(&response[..separator]);
+                        let content_length = headers.lines().skip(1).find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        });
+                        if let Some(length) = content_length {
+                            expected_len = Some(separator + 4 + length);
+                        }
+                    }
+                }
+                if let Some(total) = expected_len {
+                    if response.len() >= total {
+                        break;
+                    }
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
+                ) && expected_len.is_some_and(|total| response.len() >= total) =>
+            {
+                break;
+            }
+            Err(error) => panic!("read HTTP response: {error:?}"),
+        }
+    }
+    response
+}
+
 fn http_post(
     address: SocketAddr,
     path: &str,
@@ -239,20 +285,17 @@ fn http_post(
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
         .expect("set read timeout");
-    write!(stream, "POST {path} HTTP/1.1\r\nHost: {address}\r\n").expect("write request");
-    write!(stream, "Connection: close\r\n").expect("write request headers");
+    let mut request = Vec::new();
+    write!(request, "POST {path} HTTP/1.1\r\nHost: {address}\r\n").expect("write request");
+    write!(request, "Connection: close\r\n").expect("write request headers");
     for (name, value) in headers {
-        write!(stream, "{name}: {value}\r\n").expect("write request header");
+        write!(request, "{name}: {value}\r\n").expect("write request header");
     }
-    write!(stream, "Content-Length: {}\r\n", body.len()).expect("write content length");
-    write!(stream, "\r\n").expect("finish request headers");
-    stream.write_all(body).expect("write request body");
+    write!(request, "Content-Length: {}\r\n\r\n", body.len()).expect("write content length");
+    request.extend_from_slice(body);
+    stream.write_all(&request).expect("write request");
 
-    let mut response = Vec::new();
-    stream
-        .read_to_end(&mut response)
-        .expect("read HTTP response");
-    parse_response(response)
+    parse_response(read_http_response(&mut stream))
 }
 
 fn bootstrap_token(response: &HttpResponse) -> String {
@@ -294,20 +337,17 @@ fn http_post_to_authority(
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
         .expect("set read timeout");
-    write!(stream, "POST {path} HTTP/1.1\r\nHost: {authority}\r\n").expect("write request");
-    write!(stream, "Connection: close\r\n").expect("write request headers");
+    let mut request = Vec::new();
+    write!(request, "POST {path} HTTP/1.1\r\nHost: {authority}\r\n").expect("write request");
+    write!(request, "Connection: close\r\n").expect("write request headers");
     for (name, value) in headers {
-        write!(stream, "{name}: {value}\r\n").expect("write request header");
+        write!(request, "{name}: {value}\r\n").expect("write request header");
     }
-    write!(stream, "Content-Length: {}\r\n", body.len()).expect("write content length");
-    write!(stream, "\r\n").expect("finish request headers");
-    stream.write_all(body).expect("write request body");
+    write!(request, "Content-Length: {}\r\n\r\n", body.len()).expect("write content length");
+    request.extend_from_slice(body);
+    stream.write_all(&request).expect("write request");
 
-    let mut response = Vec::new();
-    stream
-        .read_to_end(&mut response)
-        .expect("read HTTP response");
-    parse_response(response)
+    parse_response(read_http_response(&mut stream))
 }
 
 fn response_cookie(response: &HttpResponse, name: &str) -> String {

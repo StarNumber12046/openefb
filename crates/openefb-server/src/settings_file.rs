@@ -282,9 +282,10 @@ fn backup_existing_document(path: &Path, mode: BackupMode) {
     }
 
     let history_directory = parent.join(HISTORY_DIRECTORY_NAME);
-    let history_due = timestamps
-        .history
-        .is_none_or(|written| now.duration_since(written).unwrap_or_default() >= HISTORY_INTERVAL);
+    let history_due = !history_directory.is_dir()
+        || timestamps.history.is_none_or(|written| {
+            now.duration_since(written).unwrap_or_default() >= HISTORY_INTERVAL
+        });
     if history_due {
         let stamp = format_utc_stamp(now);
         let history_path = history_directory.join(format!("{HISTORY_FILE_PREFIX}{stamp}.json"));
