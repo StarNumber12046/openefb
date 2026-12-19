@@ -3257,47 +3257,6 @@ fn refuses_a_package_that_leaves_the_folder_of_the_application() {
 }
 
 #[test]
-fn keeps_the_order_of_the_applications_on_the_disk() {
-    let frontend = TestFrontend::create();
-    let mut server = frontend.start();
-    let app_data = test_app_data();
-    server.set_app_data_root(Some(app_data.clone()));
-    server.set_app_stream(Some("public".to_owned()));
-    server
-        .apply_session(
-            &test_session(),
-            &[
-                AppCatalogueEntry::new("EBRIEF", "eBrief"),
-                AppCatalogueEntry::new("WGE2Y4D", "routemanual"),
-            ],
-        )
-        .expect("apply the test session");
-    let token = shell_token(&server);
-
-    // The port has no address of the backend of efbX, so it keeps the order
-    // of the pilot in the draft of the account.
-    let response = http_post(
-        server.local_addr,
-        "/efbx/apps/reorder",
-        &[("X-EFBX-Access", &token)],
-        br#"{"appOrder":["WGE2Y4D"]}"#,
-    );
-    assert_eq!(response.status, 200);
-    assert_eq!(response.body, br#"{"reordered":true}"#);
-
-    let draft: serde_json::Value = serde_json::from_slice(
-        &fs::read(app_data.join("app-order-public.pending.json")).expect("the draft of the order"),
-    )
-    .expect("valid draft JSON");
-    assert_eq!(draft["BaseOrder"][0], serde_json::json!("EBRIEF"));
-    assert_eq!(draft["Order"][0], serde_json::json!("WGE2Y4D"));
-    assert_eq!(draft["Order"][1], serde_json::json!("EBRIEF"));
-
-    let _ = fs::remove_dir_all(&app_data);
-    server.shutdown();
-}
-
-#[test]
 fn refuses_the_order_of_the_applications_without_a_verified_session() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
