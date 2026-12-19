@@ -80,7 +80,9 @@ pub(crate) async fn set_key(
         );
     }
 
-    state.store().set_developer_key(&account.user_id, key.clone());
+    state
+        .store()
+        .set_developer_key(&account.user_id, key.clone());
     json_response(StatusCode::OK, json!({ "success": true, "key": key }))
 }
 
@@ -98,7 +100,9 @@ pub(crate) async fn delete_key(
         return unauthorized();
     };
 
-    state.store().set_developer_key(&account.user_id, String::new());
+    state
+        .store()
+        .set_developer_key(&account.user_id, String::new());
     json_response(StatusCode::OK, json!({ "success": true }))
 }
 
@@ -130,10 +134,7 @@ pub(crate) async fn admin_approval(
         );
     }
 
-    json_response(
-        StatusCode::OK,
-        json!({ "success": true, "userID": user }),
-    )
+    json_response(StatusCode::OK, json!({ "success": true, "userID": user }))
 }
 
 /// Handles `GET /data/index.php`.

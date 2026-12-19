@@ -152,10 +152,7 @@ pub(crate) async fn prepare_screenshot_post(
     let ticket = super::auth::random_token();
     let mut link = state.store().discord(&account.user_id);
     if let Some(map) = link.as_object_mut() {
-        map.insert(
-            "ticket".to_owned(),
-            Value::String(ticket.clone()),
-        );
+        map.insert("ticket".to_owned(), Value::String(ticket.clone()));
     }
     state.store().set_discord(&account.user_id, link);
     state.store().add_ticket(&ticket, "discord");

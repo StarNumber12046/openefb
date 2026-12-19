@@ -217,10 +217,7 @@ fn serves_a_built_app_from_its_encrypted_archive() {
     assert_eq!(style.header("content-type"), Some("text/css"));
     // The stylesheet of an archive only changes when the archive changes, so
     // the connector serves it with the headers of a cache and an etag.
-    assert_eq!(
-        style.header("cache-control"),
-        Some("public, max-age=86400")
-    );
+    assert_eq!(style.header("cache-control"), Some("public, max-age=86400"));
     assert!(style.header("etag").is_some());
 
     let config = get(

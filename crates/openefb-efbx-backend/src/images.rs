@@ -74,7 +74,10 @@ pub(crate) async fn aircraft_image(
         );
     }
 
-    match state.store().read_asset(&format!("aircraft/{registration}.jpg")) {
+    match state
+        .store()
+        .read_asset(&format!("aircraft/{registration}.jpg"))
+    {
         Some(bytes) => jpeg_response(bytes),
         None => json_response(
             StatusCode::NOT_FOUND,
@@ -112,9 +115,9 @@ pub(crate) async fn background(
 fn is_asset_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.')
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.'
+        })
         && !name.contains("..")
 }
 
@@ -122,13 +125,13 @@ fn is_asset_name(name: &str) -> bool {
 fn png_response(bytes: Vec<u8>, silver: bool) -> Response {
     let mut response = Response::new(Body::from(bytes));
     *response.status_mut() = StatusCode::OK;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("image/png"),
-    );
     response
         .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
+    );
     if silver {
         response
             .headers_mut()
@@ -141,12 +144,12 @@ fn png_response(bytes: Vec<u8>, silver: bool) -> Response {
 fn jpeg_response(bytes: Vec<u8>) -> Response {
     let mut response = Response::new(Body::from(bytes));
     *response.status_mut() = StatusCode::OK;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("image/jpeg"),
-    );
     response
         .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
+    );
     response
 }

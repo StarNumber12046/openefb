@@ -171,7 +171,8 @@ pub(crate) async fn presence_track(
     if account_of(&state, &headers).is_none() {
         return unauthorized();
     }
-    let Some(user_id) = super::positive_number(query_value(query.as_deref(), "userId").as_deref()) else {
+    let Some(user_id) = super::positive_number(query_value(query.as_deref(), "userId").as_deref())
+    else {
         return json_response(
             StatusCode::BAD_REQUEST,
             json!({ "success": false, "error": "invalid_user" }),
@@ -216,7 +217,8 @@ pub(crate) async fn shared_screenshot_url(
     if account_of(&state, &headers).is_none() {
         return unauthorized();
     }
-    let Some(identifier) = super::positive_number(query_value(query.as_deref(), "id").as_deref()) else {
+    let Some(identifier) = super::positive_number(query_value(query.as_deref(), "id").as_deref())
+    else {
         return json_response(
             StatusCode::BAD_REQUEST,
             json!({ "success": false, "error": "invalid_shared_screenshot" }),
@@ -249,10 +251,7 @@ pub(crate) async fn search(
         return invalid_search();
     }
 
-    json_response(
-        StatusCode::OK,
-        json!({ "success": true, "results": [] }),
-    )
+    json_response(StatusCode::OK, json!({ "success": true, "results": [] }))
 }
 
 /// Handles `POST /social/sendRequest.php`.
@@ -331,7 +330,8 @@ pub(crate) async fn revoke_screenshot(
     if let Some(map) = social.as_object_mut() {
         if let Some(Value::Array(shares)) = map.get_mut("sharedScreenshots") {
             shares.retain(|share| {
-                super::integer_text(share.get("id").unwrap_or(&Value::Null)) != identifier.unwrap().to_string()
+                super::integer_text(share.get("id").unwrap_or(&Value::Null))
+                    != identifier.unwrap().to_string()
             });
         }
     }
@@ -402,10 +402,7 @@ pub(crate) async fn complete_screenshot_share(
             .or_insert_with(|| Value::Array(Vec::new()));
         if let Some(Value::Array(shares)) = Some(shares) {
             let mut share = Map::new();
-            share.insert(
-                "id".to_owned(),
-                Value::String(super::auth::random_token()),
-            );
+            share.insert("id".to_owned(), Value::String(super::auth::random_token()));
             share.insert("recipients".to_owned(), Value::Array(recipients));
             shares.push(Value::Object(share));
         }
@@ -456,12 +453,10 @@ async fn change(
         .entry(list.to_owned())
         .or_insert_with(|| Value::Array(Vec::new()));
     if let Some(Value::Array(entries)) = Some(entries) {
-        if !entries.iter().any(|entry| {
-            entry
-                .as_str()
-                .map(|text| text == target)
-                .unwrap_or(false)
-        }) {
+        if !entries
+            .iter()
+            .any(|entry| entry.as_str().map(|text| text == target).unwrap_or(false))
+        {
             entries.push(Value::String(target.clone()));
         }
     }
@@ -471,10 +466,7 @@ async fn change(
 }
 
 /// The account that the access code of a request names.
-fn account_of(
-    state: &AppState,
-    headers: &axum::http::HeaderMap,
-) -> Option<super::store::Account> {
+fn account_of(state: &AppState, headers: &axum::http::HeaderMap) -> Option<super::store::Account> {
     let token = bearer_token(headers)?;
     state.store().account(&token)
 }

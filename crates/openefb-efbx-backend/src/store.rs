@@ -91,10 +91,7 @@ impl Account {
     fn to_value(&self) -> Value {
         let mut map = Map::new();
         map.insert("userId".to_owned(), Value::String(self.user_id.clone()));
-        map.insert(
-            "username".to_owned(),
-            Value::String(self.username.clone()),
-        );
+        map.insert("username".to_owned(), Value::String(self.username.clone()));
         map.insert("email".to_owned(), Value::String(self.email.clone()));
         map.insert(
             "userFirst".to_owned(),
@@ -105,10 +102,7 @@ impl Account {
         map.insert("aesCode".to_owned(), Value::String(self.aes_code.clone()));
         map.insert("isPremium".to_owned(), Value::Bool(self.premium));
         map.insert("isFounder".to_owned(), Value::Bool(self.founder));
-        map.insert(
-            "hasDevEnv".to_owned(),
-            Value::Bool(self.has_dev_env),
-        );
+        map.insert("hasDevEnv".to_owned(), Value::Bool(self.has_dev_env));
         map.insert(
             "devEnvFolder".to_owned(),
             Value::String(self.dev_env_folder.clone()),
@@ -283,11 +277,7 @@ impl Store {
     }
 
     /// Replaces the content of a map slot.
-    fn set_map(
-        &self,
-        slot: &RwLock<BTreeMap<String, Value>>,
-        entries: BTreeMap<String, Value>,
-    ) {
+    fn set_map(&self, slot: &RwLock<BTreeMap<String, Value>>, entries: BTreeMap<String, Value>) {
         if let Ok(mut stored) = slot.write() {
             *stored = entries;
         }
@@ -311,15 +301,12 @@ impl Store {
         if refresh_token.is_empty() {
             return None;
         }
-        self.accounts
-            .read()
-            .ok()
-            .and_then(|accounts| {
-                accounts
-                    .values()
-                    .find(|account| account.refresh_token == refresh_token)
-                    .cloned()
-            })
+        self.accounts.read().ok().and_then(|accounts| {
+            accounts
+                .values()
+                .find(|account| account.refresh_token == refresh_token)
+                .cloned()
+        })
     }
 
     /// The account that owns the user id.
@@ -328,15 +315,12 @@ impl Store {
         if user_id.is_empty() {
             return None;
         }
-        self.accounts
-            .read()
-            .ok()
-            .and_then(|accounts| {
-                accounts
-                    .values()
-                    .find(|account| account.user_id == user_id)
-                    .cloned()
-            })
+        self.accounts.read().ok().and_then(|accounts| {
+            accounts
+                .values()
+                .find(|account| account.user_id == user_id)
+                .cloned()
+        })
     }
 
     /// Adds an account and returns the access code that names it.
@@ -407,7 +391,10 @@ impl Store {
 
     /// The number of the accounts of the backend.
     pub fn account_count(&self) -> usize {
-        self.accounts.read().map(|accounts| accounts.len()).unwrap_or(0)
+        self.accounts
+            .read()
+            .map(|accounts| accounts.len())
+            .unwrap_or(0)
     }
 
     /// The number of the entries of the catalogue of the application store.
@@ -443,7 +430,11 @@ impl Store {
     /// Whether the catalogue of the operator names an application.
     pub fn catalogue_contains(&self, identifier: &str) -> bool {
         self.catalogue_document()
-            .map(|document| catalogue_of_document(&document).apps.contains_key(identifier))
+            .map(|document| {
+                catalogue_of_document(&document)
+                    .apps
+                    .contains_key(identifier)
+            })
             .unwrap_or(false)
     }
 
@@ -525,14 +516,11 @@ impl Store {
 
     /// The developer key of an account.
     pub fn developer_key(&self, user_id: &str) -> Option<String> {
-        self.developer_keys
-            .read()
-            .ok()
-            .and_then(|keys| {
-                keys.iter()
-                    .find_map(|entry| entry.strip_prefix(&format!("{user_id}:")))
-                    .map(str::to_owned)
-            })
+        self.developer_keys.read().ok().and_then(|keys| {
+            keys.iter()
+                .find_map(|entry| entry.strip_prefix(&format!("{user_id}:")))
+                .map(str::to_owned)
+        })
     }
 
     /// Replaces the developer key of an account.
@@ -821,7 +809,10 @@ impl Store {
         if let Ok(mut entries) = slot.write() {
             entries.insert(user_id.to_owned(), value.clone());
         }
-        write_json(&self.user_folder(user_id).join(format!("{name}.json")), &value);
+        write_json(
+            &self.user_folder(user_id).join(format!("{name}.json")),
+            &value,
+        );
     }
 
     /// The folder that holds the documents of one account.

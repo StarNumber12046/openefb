@@ -40,11 +40,7 @@ pub(crate) async fn get_charts(
 ) -> Response {
     let endpoint = query_value(query.as_deref(), "endpoint").unwrap_or_default();
     if !CHART_ENDPOINTS.contains(&endpoint.as_str()) {
-        return chart_error(
-            StatusCode::BAD_REQUEST,
-            "invalid",
-            "Invalid endpoint",
-        );
+        return chart_error(StatusCode::BAD_REQUEST, "invalid", "Invalid endpoint");
     }
 
     chart_error(

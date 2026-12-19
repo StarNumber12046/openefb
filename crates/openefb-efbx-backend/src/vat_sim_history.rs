@@ -30,10 +30,7 @@ pub(crate) async fn manifest(
         None => {
             // The original answers the manifest of a service that holds no
             // history with an empty document.
-            json_response(
-                StatusCode::OK,
-                json!({ "version": 1, "chunks": [] }),
-            )
+            json_response(StatusCode::OK, json!({ "version": 1, "chunks": [] }))
         }
     }
 }
@@ -60,10 +57,7 @@ pub(crate) async fn chunk(
             );
             response
         }
-        None => json_response(
-            StatusCode::NOT_FOUND,
-            json!({ "error": "Chunk not found" }),
-        ),
+        None => json_response(StatusCode::NOT_FOUND, json!({ "error": "Chunk not found" })),
     }
 }
 
@@ -82,8 +76,8 @@ fn json_bytes_response(bytes: Vec<u8>) -> Response {
 fn is_chunk_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.')
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.'
+        })
         && !name.contains("..")
 }

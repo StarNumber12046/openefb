@@ -386,7 +386,11 @@ mod tests {
             Some("http://127.0.0.1:35811/v1/")
         );
         assert_eq!(
-            rewrite("https://vatsim-history.efbx.io/history/v1/manifest.json", backend).as_deref(),
+            rewrite(
+                "https://vatsim-history.efbx.io/history/v1/manifest.json",
+                backend
+            )
+            .as_deref(),
             Some("http://127.0.0.1:35811/history/v1/manifest.json")
         );
         assert_eq!(

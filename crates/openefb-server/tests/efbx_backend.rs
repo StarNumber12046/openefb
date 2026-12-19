@@ -156,7 +156,10 @@ impl Backend {
             .await
             .expect("the request of the registration");
         assert_eq!(response.status(), 200);
-        let answer: Value = response.json().await.expect("the answer of the registration");
+        let answer: Value = response
+            .json()
+            .await
+            .expect("the answer of the registration");
         let access = answer["accessCode"]
             .as_str()
             .expect("the access code of the account")
@@ -253,9 +256,7 @@ fn http_post(address: SocketAddr, path: &str, token: &str, body: &str) -> (u16, 
     )
     .expect("write the request");
     let mut response = Vec::new();
-    stream
-        .read_to_end(&mut response)
-        .expect("read the answer");
+    stream.read_to_end(&mut response).expect("read the answer");
     let text = String::from_utf8_lossy(&response).into_owned();
     let status = text
         .split_whitespace()
@@ -289,9 +290,7 @@ fn shell_token(server: &ServerHandle) -> String {
     )
     .expect("write the request");
     let mut response = Vec::new();
-    stream
-        .read_to_end(&mut response)
-        .expect("read the answer");
+    stream.read_to_end(&mut response).expect("read the answer");
     let body = String::from_utf8_lossy(&response).into_owned();
     let marker = "const token = \"";
     let start = body.find(marker).expect("the marker of the token") + marker.len();

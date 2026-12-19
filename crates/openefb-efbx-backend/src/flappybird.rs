@@ -60,10 +60,7 @@ pub(crate) async fn leaderboard(
 ///
 /// The request carries the account of the pilot, the score and the device
 /// identity.
-pub(crate) async fn store_score(
-    State(state): State<Arc<AppState>>,
-    request: Request,
-) -> Response {
+pub(crate) async fn store_score(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let bytes = match axum::body::to_bytes(request.into_body(), 64 * 1024).await {
         Ok(bytes) => bytes,
         Err(_) => return invalid_score(),
