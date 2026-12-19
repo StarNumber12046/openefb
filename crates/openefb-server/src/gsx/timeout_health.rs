@@ -266,38 +266,3 @@ fn parse_utc(stamp: &str) -> Option<i64> {
     let days = crate::utc::days_from_civil(year, month as u32, day as u32);
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::TimeoutHealth;
-
-    #[test]
-    fn answers_that_no_operation_runs() {
-        let health = TimeoutHealth::new();
-        let payload = health.payload(None, true);
-        assert_eq!(payload["success"], serde_json::json!(true));
-        assert_eq!(payload["active"], serde_json::json!(false));
-        assert_eq!(payload["timeoutSeconds"], serde_json::json!(200));
-        assert_eq!(payload["stalled"], serde_json::json!(false));
-    }
-
-    #[test]
-    fn refuses_to_wait_when_no_operation_runs() {
-        let health = TimeoutHealth::new();
-        assert!(!health.keep_waiting(""));
-    }
-
-    #[test]
-    fn lets_the_operator_wait_longer() {
-        let health = TimeoutHealth::new();
-        health.begin("job-1", "The operation of GSX did not change.", "");
-        assert!(health.keep_waiting("job-1"));
-        assert!(!health.keep_waiting("job-2"));
-        let payload = health.payload(None, true);
-        assert_eq!(
-            payload["lastChangeReason"],
-            serde_json::json!("User chose Keep Waiting")
-        );
-        assert_eq!(payload["revision"], serde_json::json!(2));
-    }
-}

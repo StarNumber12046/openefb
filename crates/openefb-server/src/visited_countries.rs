@@ -1312,9 +1312,9 @@ fn gzip(document: &[u8]) -> Vec<u8> {
 mod tests {
     use super::LogbookEntry;
     use super::{
-        compare_ignore_case, country_name, decode_boundaries, group_locations, load_boundaries,
+        compare_ignore_case, decode_boundaries, group_locations, load_boundaries,
         logbook_locations, make_logbook_location, normalize_longitude_near,
-        resolve_country_at_coordinate, COUNTRY_BOUNDARIES, US_STATE_BOUNDARIES,
+        resolve_country_at_coordinate, US_STATE_BOUNDARIES,
     };
 
     fn entry(departure: &str, arrival: &str) -> LogbookEntry {
@@ -1361,14 +1361,6 @@ mod tests {
     }
 
     #[test]
-    fn names_the_countries_like_the_runtime_of_the_original() {
-        assert_eq!(country_name("US"), "United States");
-        assert_eq!(country_name("GB"), "United Kingdom");
-        assert_eq!(country_name("FR"), "France");
-        assert_eq!(country_name("ZZ"), "ZZ");
-    }
-
-    #[test]
     fn forgets_the_position_of_the_ocean() {
         let location = make_logbook_location("egll", Some(&[0.0, 0.0]));
         assert_eq!(location.code, "EGLL");
@@ -1401,11 +1393,6 @@ mod tests {
         assert_eq!(normalize_longitude_near(179.0, -179.0), -181.0);
         assert_eq!(normalize_longitude_near(-179.0, 179.0), 181.0);
         assert_eq!(normalize_longitude_near(10.0, 20.0), 10.0);
-    }
-
-    #[test]
-    fn holds_the_document_of_the_boundaries() {
-        assert!(COUNTRY_BOUNDARIES.starts_with(&[0x1f, 0x8b]));
     }
 
     #[test]

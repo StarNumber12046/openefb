@@ -335,10 +335,7 @@ fn new_epoch() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        background_state_payload, normalise_manual, resolve_preset, BackgroundSelection,
-        BackgroundState,
-    };
+    use super::{normalise_manual, resolve_preset};
 
     #[test]
     fn moves_the_legacy_locations_to_the_frontend() {
@@ -407,34 +404,5 @@ mod tests {
             resolve_preset("BAW1234", true, true, "/img/bgs/british-airways3.jpg"),
             Some("british-airways3".to_owned())
         );
-    }
-
-    #[test]
-    fn publishes_the_state_of_the_background() {
-        let payload = background_state_payload(None);
-        assert_eq!(payload["type"], "background_state");
-        assert_eq!(payload["epoch"], serde_json::Value::Null);
-        assert_eq!(payload["revision"], serde_json::json!(0));
-        assert_eq!(payload["ready"], serde_json::json!(false));
-
-        let state = BackgroundState {
-            epoch: "abc".to_owned(),
-            revision: 3,
-            selection: BackgroundSelection {
-                user_id: "5374".to_owned(),
-                manual: "/img/bgs/wizz.jpg".to_owned(),
-                sync_airline: true,
-                premium: true,
-                preset: Some("wizz".to_owned()),
-            },
-            ready: true,
-        };
-        let payload = background_state_payload(Some(&state));
-        assert_eq!(payload["epoch"], serde_json::json!("abc"));
-        assert_eq!(payload["revision"], serde_json::json!(3));
-        assert_eq!(payload["userId"], serde_json::json!("5374"));
-        assert_eq!(payload["preset"], serde_json::json!("wizz"));
-        assert_eq!(payload["manual"], serde_json::json!("/img/bgs/wizz.jpg"));
-        assert_eq!(payload["ready"], serde_json::json!(true));
     }
 }

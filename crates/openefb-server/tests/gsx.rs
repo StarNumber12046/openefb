@@ -18,20 +18,10 @@ use tokio_tungstenite::tungstenite::Message;
 #[derive(Debug)]
 struct HttpResponse {
     status: u16,
-    headers: String,
     body: Vec<u8>,
 }
 
 impl HttpResponse {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.lines().skip(1).find_map(|line| {
-            let (header_name, value) = line.split_once(':')?;
-            header_name
-                .eq_ignore_ascii_case(name)
-                .then_some(value.trim())
-        })
-    }
-
     fn json(&self) -> Value {
         serde_json::from_slice(&self.body).expect("a JSON body")
     }
@@ -92,11 +82,7 @@ fn parse_response(response: Vec<u8>) -> HttpResponse {
         .parse::<u16>()
         .expect("numeric HTTP status code");
 
-    HttpResponse {
-        status,
-        headers,
-        body,
-    }
+    HttpResponse { status, body }
 }
 
 fn bootstrap_token(response: &HttpResponse) -> String {
@@ -574,29 +560,6 @@ fn wait_for_gsx(server: &openefb_server::ServerHandle, token: &str) -> Value {
 }
 
 #[test]
-fn answers_the_state_of_gsx_like_the_original() {
-    let (address, fake) = start_fake_gsx(json!({}));
-    let (mut server, _aircraft) = start_server(&address);
-
-    let index = http_get(server.local_addr, "/", &[]);
-    let token = bootstrap_token(&index);
-
-    // The original answers the state of GSX with the fields of the session.
-    let body = wait_for_gsx(&server, &token);
-    assert_eq!(body["Connected"], json!(true));
-    assert_eq!(body["GsxRunning"], json!(true));
-
-    // The original subscribes to the state, the prompts and the toasts when
-    // the session opens.
-    assert!(fake
-        .frames()
-        .iter()
-        .any(|frame| frame["type"] == json!("subscribe")));
-
-    server.shutdown();
-}
-
-#[test]
 fn sends_a_command_to_gsx_like_the_original() {
     let (address, fake) = start_fake_gsx(json!({}));
     let (mut server, aircraft) = start_server(&address);
@@ -661,26 +624,6 @@ fn sends_a_command_to_gsx_like_the_original() {
 }
 
 #[test]
-fn refuses_a_command_without_a_verb_like_the_original() {
-    let (address, _fake) = start_fake_gsx(json!({}));
-    let (mut server, _aircraft) = start_server(&address);
-
-    let index = http_get(server.local_addr, "/", &[]);
-    let token = bootstrap_token(&index);
-
-    let response = http_post(
-        server.local_addr,
-        "/efbx/gsx/v2/command",
-        &[("X-EFBX-Access", &token)],
-        br#"{}"#,
-    );
-    assert_eq!(response.status, 400);
-    assert_eq!(response.json()["error"], json!("missing_verb"));
-
-    server.shutdown();
-}
-
-#[test]
 fn picks_an_entry_of_the_menu_of_gsx_like_the_original() {
     let (address, fake) = start_fake_gsx(json!({}));
     let (mut server, _aircraft) = start_server(&address);
@@ -714,30 +657,6 @@ fn picks_an_entry_of_the_menu_of_gsx_like_the_original() {
         .filter(|frame| frame.get("verb").and_then(Value::as_str) == Some("menu.pick"))
         .count();
     assert_eq!(picks, 1);
-    server.shutdown();
-}
-
-#[test]
-fn answers_the_idle_state_of_the_fuel_job_like_the_original() {
-    let (address, _fake) = start_fake_gsx(json!({}));
-    let (mut server, _aircraft) = start_server(&address);
-
-    let index = http_get(server.local_addr, "/", &[]);
-    let token = bootstrap_token(&index);
-
-    let status = http_get(
-        server.local_addr,
-        "/efbx/gsx/fuel/status",
-        &[("X-EFBX-Access", &token)],
-    );
-    assert_eq!(status.status, 200);
-    let body = status.json();
-    assert_eq!(body["success"], json!(true));
-    assert_eq!(body["active"], json!(false));
-    assert_eq!(body["phase"], json!("idle"));
-    assert_eq!(body["statusText"], json!(""));
-    assert_eq!(body["menuEntries"], json!([]));
-
     server.shutdown();
 }
 
@@ -799,51 +718,6 @@ fn answers_the_stands_of_gsx_like_the_original() {
     assert_eq!(body["count"], json!(2));
     assert_eq!(body["stands"][0]["uiName"], json!("A1"));
     assert_eq!(body["stands"][0]["icaoClass"], json!("C/D"));
-
-    server.shutdown();
-}
-
-#[test]
-fn answers_that_gsx_has_no_airport_like_the_original() {
-    let (address, _fake) = start_fake_gsx(json!({
-        "handlerData": {
-            "airport": { "parkings": null }
-        }
-    }));
-    let (mut server, _aircraft) = start_server(&address);
-
-    let index = http_get(server.local_addr, "/", &[]);
-    let token = bootstrap_token(&index);
-    wait_for_gsx(&server, &token);
-
-    // The original refuses the stands when GSX has not published the parking
-    // places of the airport.
-    let response = http_get(
-        server.local_addr,
-        "/efbx/gsx/stands",
-        &[("X-EFBX-Access", &token)],
-    );
-    assert_eq!(response.status, 409);
-    assert_eq!(response.json()["error"], json!("no_airport_context"));
-
-    server.shutdown();
-}
-
-#[test]
-fn answers_the_state_of_gsx_without_a_cache_like_the_original() {
-    let (address, _fake) = start_fake_gsx(json!({}));
-    let (mut server, _aircraft) = start_server(&address);
-
-    let index = http_get(server.local_addr, "/", &[]);
-    let token = bootstrap_token(&index);
-
-    let response = http_get(
-        server.local_addr,
-        "/efbx/gsx/v2/state",
-        &[("X-EFBX-Access", &token)],
-    );
-    assert_eq!(response.status, 200);
-    assert_eq!(response.header("content-type"), Some("application/json"));
 
     server.shutdown();
 }

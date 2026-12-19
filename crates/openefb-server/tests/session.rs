@@ -398,47 +398,6 @@ async fn does_not_use_a_temporary_refresh_token_for_a_persistent_rotation() {
     assert!(settings["root"].get("refreshToken").is_none());
 }
 
-/// Live check against the installed efbX backend.
-///
-/// The test is ignored by default because it needs the installed efbX
-/// account and network access. It works on a copy of the installed settings
-/// file and never prints credentials.
-#[tokio::test]
-#[ignore = "requires the installed efbX account and network access"]
-async fn restores_the_installed_efbx_session() {
-    let directory = TestDirectory::create();
-    let installed = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .expect("APPDATA")
-        .join("efbX")
-        .join("Settings.json");
-    std::fs::copy(&installed, directory.settings_path()).expect("copy the installed efbX settings");
-
-    let configuration = AccountSessionConfig {
-        settings_path: directory.settings_path(),
-        ..AccountSessionConfig::default()
-    };
-
-    let service = AccountSessionService::new(configuration).expect("session service");
-    let session = service
-        .restore()
-        .await
-        .expect("restore the installed efbX session");
-    assert!(!session.user_id.is_empty());
-    assert!(session.aes_key_base64.is_some());
-    assert_eq!(
-        session.device_identity.len(),
-        64,
-        "the device identity must be a SHA-256 value"
-    );
-
-    let catalogue = service
-        .load_catalogue(&session)
-        .await
-        .expect("load the installed application catalogue");
-    assert!(!catalogue.is_empty());
-}
-
 #[tokio::test]
 async fn waits_for_the_backend_without_hanging_the_shell() {
     let directory = TestDirectory::create();

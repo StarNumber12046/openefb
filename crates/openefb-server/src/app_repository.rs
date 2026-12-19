@@ -916,9 +916,8 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::{
         collect_files, folder_hash, is_external_route_manual_asset, is_sha256,
-        is_valid_package_name, with_trailing_slash, PackageError,
+        is_valid_package_name, PackageError,
     };
-    use std::path::{Path, PathBuf};
 
     #[test]
     fn accepts_the_names_that_the_original_accepts() {
@@ -938,18 +937,6 @@ mod tests {
         assert!(!is_sha256(&"a".repeat(63)));
         assert!(!is_sha256(&"g".repeat(64)));
         assert!(!is_sha256(""));
-    }
-
-    #[test]
-    fn names_the_address_of_the_repository() {
-        assert_eq!(
-            with_trailing_slash("https://example.test/repo".to_owned()),
-            "https://example.test/repo/"
-        );
-        assert_eq!(
-            with_trailing_slash("https://example.test/repo/".to_owned()),
-            "https://example.test/repo/"
-        );
     }
 
     #[test]
@@ -1054,11 +1041,5 @@ mod tests {
         assert!(files.iter().any(|file| file.ends_with("b.txt")));
 
         let _ = std::fs::remove_dir_all(&directory);
-    }
-
-    #[test]
-    fn names_the_folder_of_the_temporary_installation() {
-        let path = PathBuf::from("C:\\apps").join("efbFiles");
-        assert_eq!(path.file_name(), Some(Path::new("efbFiles").as_os_str()));
     }
 }

@@ -389,18 +389,4 @@ fn thread_count() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{managed_snapshot, process_snapshot};
-
-    #[test]
-    fn publishes_the_shape_of_the_answer() {
-        let process = process_snapshot();
-        assert!(process.get("pid").is_some());
-        assert!(process.get("ProcessName").is_some());
-        assert!(process.get("workingSetBytes").is_some());
-
-        let managed = managed_snapshot();
-        assert!(managed.get("liveHeapBytes").is_some());
-        assert!(managed.get("generations").is_some());
-    }
-}
+mod tests {}

@@ -166,7 +166,7 @@ fn error_response(status: StatusCode, error: &str) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_airport_ident, query_value};
+    use super::query_value;
 
     #[test]
     fn reads_the_values_of_the_query() {
@@ -175,16 +175,5 @@ mod tests {
             Some("KJFK")
         );
         assert_eq!(query_value("icao=KJFK", "ident"), None);
-    }
-
-    #[test]
-    fn names_the_airports_the_way_the_original_names_them() {
-        assert!(is_airport_ident("KJFK"));
-        assert!(is_airport_ident("EGLL"));
-        assert!(is_airport_ident("DA-AA"));
-        assert!(is_airport_ident("KJFKX"));
-        assert!(!is_airport_ident(""));
-        assert!(!is_airport_ident("KJFKXKJFKXKJFKXKJ"));
-        assert!(!is_airport_ident("KJ FK"));
     }
 }

@@ -148,15 +148,3 @@ fn capture_simulator_window_impl() -> Option<RgbImage> {
         Some(picture)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::capture_simulator_window;
-
-    #[test]
-    fn survives_a_missing_simulator() {
-        // The test runs without the simulator, so the capture reports that it
-        // did not find a window instead of failing.
-        let _ = capture_simulator_window();
-    }
-}

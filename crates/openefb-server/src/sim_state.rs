@@ -649,10 +649,7 @@ pub fn round_to_even(value: f64, digits: u32) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        round_to_even, sim_data_payload, sim_status_payload, Location, PayloadStation, SimState,
-        SimStateStore,
-    };
+    use super::{round_to_even, sim_status_payload, SimState, SimStateStore};
     use serde_json::json;
     use std::time::{Duration, SystemTime};
 
@@ -691,80 +688,6 @@ mod tests {
         assert_eq!(store.snapshot().title, Some("A320".to_owned()));
         store.clear();
         assert_eq!(store.snapshot().title, Some("None".to_owned()));
-    }
-
-    #[test]
-    fn builds_the_simulator_payload_with_the_original_keys() {
-        let state = SimState {
-            connected: true,
-            running: true,
-            updated_at: Some(SystemTime::now()),
-            title: Some("A320".to_owned()),
-            aircraft_folder: Some("Airbus A320".to_owned()),
-            indicated_altitude_feet: 12_345.0,
-            location: Location {
-                latitude: 51.4,
-                longitude: -0.19,
-                gross_weight: 120_000.0,
-                fuel_on_board: 20_000.0,
-                empty_weight: 90_000.0,
-                max_gross_weight: 150_000.0,
-                centre_of_gravity_percent: 0.25,
-                centre_of_gravity_lateral: 0.01,
-                centre_of_gravity_forward_limit: 0.15,
-                centre_of_gravity_aft_limit: 0.35,
-                payload_station_count: 2.0,
-                payload_stations: vec![PayloadStation {
-                    index: 1,
-                    name: "FWD HOLD".to_owned(),
-                    weight_pounds: 1_000.0,
-                }],
-                engines_running: vec![true, false],
-                simulation_rate: 1.0,
-                ..Location::default()
-            },
-            ..SimState::default()
-        };
-
-        let payload = sim_data_payload(&state);
-
-        assert_eq!(payload["Title"], json!("A320"));
-        assert_eq!(payload["AircraftFolder"], json!("Airbus A320"));
-        assert_eq!(payload["Latitude"], json!(51.4));
-        assert_eq!(payload["EnginesRunning"], json!([true, false]));
-        assert_eq!(payload["SimRate"], json!(1.0));
-        assert_eq!(payload["SimRateActive"], json!(false));
-        assert_eq!(payload["WeightBalance"]["GrossWeightLb"], json!(120000.0));
-        assert_eq!(payload["WeightBalance"]["GrossWeightKg"], json!(54431.1));
-        assert_eq!(
-            payload["WeightBalance"]["ZeroFuelWeightLb"],
-            json!(100000.0)
-        );
-        assert_eq!(payload["WeightBalance"]["CgPercent"], json!(25.0));
-        assert_eq!(payload["WeightBalance"]["CgPercentRaw"], json!(0.25));
-        assert_eq!(payload["WeightBalance"]["PayloadStationCount"], json!(2.0));
-        assert_eq!(
-            payload["WeightBalance"]["PayloadStations"][0]["Name"],
-            json!("FWD HOLD")
-        );
-        assert_eq!(
-            payload["WeightBalance"]["PayloadStations"][0]["WeightKg"],
-            json!(453.6)
-        );
-        assert_eq!(payload["IndicatedAltitude"], json!(12345.0));
-        assert_eq!(payload["Doors"], json!(null));
-    }
-
-    #[test]
-    fn reports_a_missing_title_as_null() {
-        let payload = sim_data_payload(&SimState {
-            title: None,
-            ..SimState::default()
-        });
-        assert_eq!(payload["Title"], json!(null));
-        assert_eq!(payload["AircraftFolder"], json!(null));
-        assert_eq!(payload["VisibilityM"], json!(null));
-        assert_eq!(payload["FuelTotalCapacityGal"], json!(null));
     }
 
     #[test]

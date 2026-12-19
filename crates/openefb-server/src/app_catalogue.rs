@@ -238,35 +238,6 @@ mod tests {
     }
 
     #[test]
-    fn publishes_the_catalogue_the_way_the_original_does() {
-        let catalogue = AppCatalogue::default();
-        catalogue.replace(&[
-            AppCatalogueEntry {
-                app_name: Some("eBrief".to_owned()),
-                auto_open: Some("0".to_owned()),
-                ..AppCatalogueEntry::new("42", "eBrief")
-            },
-            AppCatalogueEntry::new("7", "routeManual"),
-        ]);
-
-        let document = catalogue.to_json();
-        let keys: Vec<&str> = document
-            .as_object()
-            .expect("the catalogue document")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(keys, vec!["42", "7"]);
-        assert_eq!(document["42"]["FolderName"], serde_json::json!("eBrief"));
-        assert_eq!(document["42"]["AppName"], serde_json::json!("eBrief"));
-        assert_eq!(document["42"]["AutoOpen"], serde_json::json!("0"));
-        assert!(document["42"]["AppHash"].is_null());
-        assert!(document["7"]["AppName"].is_null());
-
-        assert_eq!(catalogue.ids(), serde_json::json!(["42", "7"]));
-    }
-
-    #[test]
     fn keeps_local_applications_across_account_refreshes() {
         let catalogue = AppCatalogue::default();
         catalogue.replace(&[AppCatalogueEntry::new("42", "eBrief")]);

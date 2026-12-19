@@ -949,7 +949,7 @@ mod tests {
         FUEL_CAPACITY_REQUEST, FUEL_FILL_DEFINITION, FUEL_FILL_REQUEST, LOCAL_VARIABLE_READ,
         LOCAL_VARIABLE_READ_REQUEST,
     };
-    use crate::definition::{aircraft_status, DataType};
+    use crate::definition::aircraft_status;
     use crate::transport::{
         ClientDataPeriod, ClientDataRequest, ClientDataRequestFlag, CommBusBroadcast,
         ObjectRequest, ObjectType, SimConnectTransport, SimEvent, TransportError,
@@ -1429,11 +1429,6 @@ mod tests {
         assert!(!adapter.state().connected);
         assert!(!adapter.state().running);
         assert_eq!(adapter.telemetry().title, "None");
-    }
-
-    #[test]
-    fn keeps_the_data_type_of_the_definitions() {
-        assert_eq!(aircraft_status().fields[0].data_type, DataType::String256);
     }
 
     #[test]

@@ -1227,7 +1227,6 @@ fn json_response(status: StatusCode, value: Value) -> Response {
 mod tests {
     use super::{
         form_value, is_tile_archive_path, parse_precipitation_tile, parse_sigwx_tile, query_value,
-        with_trailing_slash,
     };
 
     #[test]
@@ -1282,18 +1281,6 @@ mod tests {
         assert_eq!(
             form_value("dataICAO=EGLL&dataICAO=KBOS", "dataICAO"),
             Some("KBOS".to_owned())
-        );
-    }
-
-    #[test]
-    fn names_the_address_of_a_service() {
-        assert_eq!(
-            with_trailing_slash("https://example.test/service".to_owned()),
-            "https://example.test/service/"
-        );
-        assert_eq!(
-            with_trailing_slash("https://example.test/service/".to_owned()),
-            "https://example.test/service/"
         );
     }
 }

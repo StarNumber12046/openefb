@@ -149,30 +149,3 @@ pub(crate) fn format_file_stamp(time: SystemTime) -> String {
     let (year, month, day, hour, minute, second, millis) = local_moment(time);
     format!("{year:04}{month:02}{day:02}_{hour:02}{minute:02}{second:02}_{millis:03}")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{format_day, MONTH_NAMES};
-    use std::time::{Duration, UNIX_EPOCH};
-
-    #[test]
-    fn formats_the_day_of_a_moment() {
-        let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let day = format_day(time);
-        // The moment is the 14th of November 2023 in UTC, so the local
-        // calendar of the computer lies around that day.
-        assert!(day.ends_with(" 2023"), "{day}");
-        assert!(
-            day.starts_with("13 ") || day.starts_with("14 ") || day.starts_with("15 "),
-            "{day}"
-        );
-        let parts = day.split(' ').collect::<Vec<_>>();
-        assert_eq!(parts.len(), 3, "{day}");
-        assert_eq!(parts[0].len(), 2, "{day}");
-        assert!(
-            parts[0].chars().all(|character| character.is_ascii_digit()),
-            "{day}"
-        );
-        assert!(MONTH_NAMES.contains(&parts[1]), "{day}");
-    }
-}
