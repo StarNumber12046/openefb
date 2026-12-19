@@ -23,6 +23,98 @@ use super::{
 
 const ACCEPT_RANGES: HeaderName = HeaderName::from_static("accept-ranges");
 const CACHE_MODE: HeaderName = HeaderName::from_static("x-efbx-cache-mode");
+const ETAG: HeaderName = HeaderName::from_static("etag");
+const IF_NONE_MATCH: HeaderName = HeaderName::from_static("if-none-match");
+
+/// Whether the connector serves the assets of its own frontend with the
+/// headers of a cache.
+///
+/// The original answers every script and stylesheet with `no-store`, so the
+/// client app reads them again on every start. The assets of the local
+/// frontend only change when the archives of the applications change, and the
+/// digest of an archive names that change, so the connector may keep them in
+/// the cache of the client app. The environment may turn the caching off, so
+/// that the port answers with the headers of the original.
+fn asset_caching_enabled() -> bool {
+    !matches!(
+        std::env::var("OPENEFB_CACHE_ASSETS")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "0" | "false" | "no" | "off"
+    )
+}
+
+/// Whether the request already carries the asset that the etag names.
+fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let Some(value) = headers.get(IF_NONE_MATCH).and_then(|value| value.to_str().ok()) else {
+        return false;
+    };
+    value.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        candidate == "*" || candidate.trim_start_matches("W/") == etag.trim_start_matches("W/")
+    })
+}
+
+/// The etag of a file of the frontend.
+///
+/// The etag names the length and the moment of the last change of the file,
+/// so a changed file replaces the cache of the client app.
+fn file_etag(metadata: &std::fs::Metadata) -> String {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|moment| moment.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    format!("W/\"{}-{modified:x}\"", metadata.len())
+}
+
+/// The answer that the asset is already in the cache of the client app.
+fn not_modified(etag: &str, request_path: &str, app_asset: bool) -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::NOT_MODIFIED;
+    apply_asset_cache_headers(response.headers_mut(), request_path, app_asset, Some(etag));
+    response
+}
+
+/// Writes the cache headers of an asset.
+///
+/// The scripts and the stylesheets of the frontend carry the headers of a
+/// cache, because the client app reads them again on every start otherwise.
+/// The etag of the answer names the content, so a changed archive or file
+/// replaces the cache.
+fn apply_asset_cache_headers(
+    headers: &mut HeaderMap,
+    request_path: &str,
+    app_asset: bool,
+    etag: Option<&str>,
+) {
+    if !asset_caching_enabled() {
+        apply_cache_headers(headers, cache_policy(request_path, app_asset));
+        return;
+    }
+
+    match cache_policy(request_path, app_asset) {
+        CachePolicy::Dynamic => {
+            headers.insert(
+                CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400"),
+            );
+            headers.insert(
+                CACHE_MODE,
+                HeaderValue::from_static("dynamic-asset-cached-24h"),
+            );
+        }
+        policy => apply_cache_headers(headers, policy),
+    }
+
+    if let Some(etag) = etag {
+        if let Ok(value) = HeaderValue::from_str(etag) {
+            headers.insert(ETAG, value);
+        }
+    }
+}
 
 const PLACEHOLDER_HTML: &str = r#"<!doctype html><html><body style="margin:0;background:#12151d;color:#e5fff6;font-family:sans-serif;display:grid;place-items:center;height:100vh"><div>OpenEFB local server is running</div></body></html>"#;
 
@@ -90,10 +182,15 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
     if let Some((app_name, virtual_path)) = archive_request {
         match state.archives.lookup(&app_name, &virtual_path).await {
             Ok(ArchiveLookup::Found(bytes)) => {
+                // The digest of the archive names the content of every entry,
+                // so the client app keeps the asset in its cache until the
+                // archive changes.
+                let etag = state.archives.archive_digest(&app_name);
                 return serve_archive_entry(
                     bytes,
                     &virtual_path,
                     &app_name,
+                    etag,
                     method,
                     request.headers(),
                     &state.api_access,
@@ -205,6 +302,20 @@ async fn serve_file(
     let length = metadata.len();
     let byte_range = parse_byte_range(headers.get(RANGE), length);
 
+    // A document of HTML carries the token of the shell of the request, so
+    // only the other assets answer from the cache of the client app.
+    let is_html = content_type(request_path, is_shell_index) == "text/html";
+    let etag = if is_html || !asset_caching_enabled() {
+        None
+    } else {
+        Some(file_etag(&metadata))
+    };
+    if let (ByteRange::Full, Some(etag)) = (&byte_range, etag.as_deref()) {
+        if etag_matches(headers, etag) {
+            return not_modified(etag, request_path, false);
+        }
+    }
+
     let (status, start, end, response_length) = match byte_range {
         ByteRange::Full => {
             let length = length.saturating_sub(1);
@@ -265,7 +376,7 @@ async fn serve_file(
                 .expect("a valid content range"),
         );
     }
-    apply_cache_headers(response_headers, cache_policy(request_path, false));
+    apply_asset_cache_headers(response_headers, request_path, false, etag.as_deref());
 
     response
 }
@@ -274,6 +385,7 @@ async fn serve_archive_entry(
     bytes: Arc<Vec<u8>>,
     request_path: &str,
     app_name: &str,
+    etag: Option<String>,
     method: Method,
     headers: &HeaderMap,
     api_access: &ConnectorApiAccess,
@@ -292,6 +404,14 @@ async fn serve_archive_entry(
     };
     let length = bytes.len() as u64;
     let byte_range = parse_byte_range(headers.get(RANGE), length);
+
+    // A document of HTML carries the token of the shell of the request, so
+    // only the other assets answer from the cache of the client app.
+    if let (ByteRange::Full, false, Some(etag)) = (&byte_range, is_html, etag.as_deref()) {
+        if asset_caching_enabled() && etag_matches(headers, etag) {
+            return not_modified(etag, request_path, true);
+        }
+    }
 
     let (status, start, response_length) = match byte_range {
         ByteRange::Full => (StatusCode::OK, 0, length),
@@ -347,7 +467,7 @@ async fn serve_archive_entry(
                 .expect("a valid content range"),
         );
     }
-    apply_cache_headers(response_headers, cache_policy(request_path, true));
+    apply_asset_cache_headers(response_headers, request_path, true, etag.as_deref());
     if is_html {
         prepare_html_headers(response_headers, api_access);
     }

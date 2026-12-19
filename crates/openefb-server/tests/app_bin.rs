@@ -215,10 +215,13 @@ fn serves_a_built_app_from_its_encrypted_archive() {
         fs::read(fixture.sample.join("css/style.css")).expect("read the source stylesheet")
     );
     assert_eq!(style.header("content-type"), Some("text/css"));
+    // The stylesheet of an archive only changes when the archive changes, so
+    // the connector serves it with the headers of a cache and an etag.
     assert_eq!(
         style.header("cache-control"),
-        Some("no-store, no-cache, must-revalidate, max-age=0")
+        Some("public, max-age=86400")
     );
+    assert!(style.header("etag").is_some());
 
     let config = get(
         server.local_addr,

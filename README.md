@@ -98,18 +98,31 @@ store from `appstore.json`. Place the documents down and the home screen works
 ```
 
 The tool of the crate `openefb-efbx-sync` writes the two documents from the
-account of the original backend, using the session that the installed efbX
-keeps:
+account of the original backend:
 
 ```powershell
 cargo run -p openefb-efbx-sync
 ```
 
-The tool reads `%APPDATA%\efbX\Settings.json`, renews the session when the
-original backend refuses it (and writes the renewed tokens back, the way the
-connector does), and places `apps.json` and `appstore.json` in
-`%LOCALAPPDATA%\openefb\efbx-backend`. The applications that the pilot adds or
-removes in the app layer on top of the placed catalogue.
+The tool keeps the session of the original backend in the document `auth.json`
+of the data root, so testing efbX renews the session of
+`%APPDATA%\efbX\Settings.json` without taking the session of the tool away.
+The first run seeds `auth.json` from the settings of the installed efbX, the
+tool renews the session when the original backend refuses it, and a refused
+session of the tool falls back to the settings. The tool then places `apps.json`
+and `appstore.json` in `%LOCALAPPDATA%\openefb\efbx-backend`. The applications
+that the pilot adds or removes in the app layer on top of the placed catalogue.
+
+### The cache of the assets
+
+The original answers every script and stylesheet with `no-store`, so the client
+app reads them again on every start. The connector serves the assets of its own
+frontend with the headers of a cache and an etag instead: the client app keeps
+`js`, `css` and the pictures in its cache, and it reads them again only when
+the etag changes, which happens when an archive or a file changes. The
+documents of HTML are never cached, because they carry the token of the shell
+of the request. Set `OPENEFB_CACHE_ASSETS=0` to answer with the headers of the
+original.
 
 
 ### The key of the encrypted archives

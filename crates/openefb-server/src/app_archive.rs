@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use sha2::{Digest, Sha256};
 use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{info, warn};
@@ -73,6 +74,11 @@ struct DecodedArchive {
     archive: Mutex<ZipArchive<Cursor<Vec<u8>>>>,
     /// The number of the bytes of the archive.
     bytes: usize,
+    /// The digest of the content of the archive.
+    ///
+    /// The client app keeps the assets of the archive in its cache, and the
+    /// digest names the content, so a renewed archive replaces the cache.
+    digest: String,
     entry_indexes: HashMap<String, usize>,
     entry_bytes: Mutex<HashMap<String, Arc<Vec<u8>>>>,
     last_access: Mutex<Instant>,
@@ -99,6 +105,8 @@ pub(crate) struct AppArchiveDiagnostics {
 impl DecodedArchive {
     fn new(decrypted: Vec<u8>) -> Result<Self, ArchiveError> {
         let bytes = decrypted.len();
+        let digest = Sha256::digest(&decrypted);
+        let digest = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         let mut archive = ZipArchive::new(Cursor::new(decrypted))
             .map_err(|error| ArchiveError::InvalidZip(error.to_string()))?;
         let mut entry_indexes = HashMap::new();
@@ -117,10 +125,16 @@ impl DecodedArchive {
         Ok(Self {
             archive: Mutex::new(archive),
             bytes,
+            digest,
             entry_indexes,
             entry_bytes: Mutex::new(HashMap::new()),
             last_access: Mutex::new(Instant::now()),
         })
+    }
+
+    /// The digest of the content of the archive.
+    fn digest(&self) -> &str {
+        &self.digest
     }
 
     fn touch(&self) {
@@ -402,6 +416,15 @@ impl AppArchiveStore {
         let cache = caches.get(cache_key).cloned()?;
         cache.touch();
         Some(cache)
+    }
+
+    /// The digest of the content of the archive of an application.
+    ///
+    /// The client app keeps the assets of the archive in its cache, and the
+    /// digest names the content, so a renewed archive replaces the cache.
+    pub(crate) fn archive_digest(&self, app_name: &str) -> Option<String> {
+        let cache = self.cached_archive(&app_name.to_ascii_lowercase())?;
+        Some(cache.digest().to_owned())
     }
 
     fn load_lock(&self, cache_key: &str) -> Arc<AsyncMutex<()>> {
