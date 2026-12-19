@@ -292,9 +292,6 @@ impl AppArchiveStore {
         }
 
         let key = self.session_key.read().ok().and_then(|key| key.clone());
-        let Some(key) = key else {
-            return Ok(ArchiveLookup::Missing);
-        };
 
         self.sweep_idle_caches();
 
@@ -318,23 +315,32 @@ impl AppArchiveStore {
         let Some(frontend_root) = self.frontend_root.as_ref() else {
             return Ok(ArchiveLookup::Missing);
         };
-        let archive_path = match resolve_archive_path(frontend_root, app_name).await? {
+        let archive_path = match resolve_app_file(frontend_root, app_name, "app.bin").await? {
             Some(path) => path,
             None => return Ok(ArchiveLookup::Missing),
         };
-        let encrypted = tokio::fs::read(&archive_path).await?;
-        let decrypted = tokio::task::spawn_blocking(move || {
-            let plaintext = decrypt_archive(&encrypted, key.as_slice())?;
-            DecodedArchive::new(plaintext)
+        if key.is_none() && !has_zip_signature(&archive_path).await? {
+            return Ok(ArchiveLookup::Missing);
+        }
+        let raw_archive = tokio::fs::read(&archive_path).await?;
+        let decoded = tokio::task::spawn_blocking(move || {
+            decode_archive_bytes(raw_archive, key.as_deref().map(Vec::as_slice))
         })
         .await
         .map_err(|error| ArchiveError::InvalidZip(error.to_string()))??;
 
-        let cache = Arc::new(decrypted);
+        let Some((decoded, encrypted)) = decoded else {
+            return Ok(ArchiveLookup::Missing);
+        };
+        let cache = Arc::new(decoded);
         if let Ok(mut caches) = self.caches.lock() {
             caches.insert(cache_key, Arc::clone(&cache));
         }
-        info!(app = %app_name, "Loaded encrypted application archive into memory");
+        if encrypted {
+            info!(app = %app_name, "Loaded encrypted application archive into memory");
+        } else {
+            info!(app = %app_name, "Loaded unencrypted application archive into memory");
+        }
 
         match cache.read_entry(request_path)? {
             Some(bytes) => Ok(ArchiveLookup::Found(bytes)),
@@ -342,12 +348,15 @@ impl AppArchiveStore {
         }
     }
 
-    /// Discovers locally installed applications from their archive metadata.
+    /// Discovers locally installed applications from their archive or folder
+    /// metadata.
     ///
     /// A local application opts in with `"local": true` in
-    /// `json/config.json`. The archive key must already be configured, and
-    /// account-catalogue folders are excluded so an account application is
-    /// never published a second time as a local application.
+    /// `json/config.json`. Plain ZIP `app.bin` archives and loose application
+    /// folders are discovered without a session key; encrypted archives still
+    /// require the session key to be configured. Account-catalogue folders are
+    /// excluded so an account application is never published a second time as
+    /// a local application.
     pub(crate) async fn discover_local_apps(
         &self,
         excluded_folders: &[String],
@@ -355,29 +364,33 @@ impl AppArchiveStore {
         let Some(frontend_root) = self.frontend_root.as_ref() else {
             return Ok(Vec::new());
         };
-        if !self.has_key() {
-            return Ok(Vec::new());
-        }
 
         let mut entries = Vec::new();
-        for folder in local_archive_folders(frontend_root).await? {
-            if excluded_folders
-                .iter()
-                .any(|excluded| excluded.eq_ignore_ascii_case(&folder))
+        for folder in local_app_folders(frontend_root).await? {
+            if !is_safe_component(&folder)
+                || excluded_folders
+                    .iter()
+                    .any(|excluded| excluded.eq_ignore_ascii_case(&folder))
             {
                 continue;
             }
 
-            match self.lookup(&folder, "json/config.json").await {
-                Ok(ArchiveLookup::Found(bytes)) => {
-                    if let Some(entry) = parse_local_app_entry(&folder, bytes.as_slice()) {
-                        info!(app = %folder, "Discovered a locally installed application");
-                        entries.push(entry);
-                    }
+            let config_bytes = match self.lookup(&folder, "json/config.json").await {
+                Ok(ArchiveLookup::Found(bytes)) => Some(bytes),
+                Ok(ArchiveLookup::Missing) => {
+                    read_disk_app_file(frontend_root, &folder, "json/config.json")
+                        .await?
+                        .map(Arc::new)
                 }
-                Ok(ArchiveLookup::Missing) => {}
                 Err(error) => {
                     warn!(%error, app = %folder, "failed to inspect a local application archive");
+                    None
+                }
+            };
+            if let Some(bytes) = config_bytes {
+                if let Some(entry) = parse_local_app_entry(&folder, bytes.as_slice()) {
+                    info!(app = %folder, "Discovered a locally installed application");
+                    entries.push(entry);
                 }
             }
         }
@@ -417,8 +430,9 @@ impl AppArchiveStore {
     }
 }
 
-/// Lists the immediate application folders that contain an encrypted archive.
-async fn local_archive_folders(root: &Path) -> Result<Vec<String>, ArchiveError> {
+/// Lists the immediate application folders that contain either an `app.bin`
+/// archive or a loose `json/config.json` manifest.
+async fn local_app_folders(root: &Path) -> Result<Vec<String>, ArchiveError> {
     let mut reader = tokio::fs::read_dir(root).await?;
     let mut folders = Vec::new();
 
@@ -426,21 +440,40 @@ async fn local_archive_folders(root: &Path) -> Result<Vec<String>, ArchiveError>
         if !entry.file_type().await?.is_dir() {
             continue;
         }
-        let archive_path = entry.path().join("app.bin");
-        match tokio::fs::metadata(&archive_path).await {
-            Ok(metadata) if metadata.is_file() => {
-                if let Some(folder) = entry.file_name().to_str() {
-                    folders.push(folder.to_owned());
-                }
+        let path = entry.path();
+        if is_regular_file(&path.join("app.bin")).await?
+            || is_regular_file(&path.join("json").join("config.json")).await?
+        {
+            if let Some(folder) = entry.file_name().to_str() {
+                folders.push(folder.to_owned());
             }
-            Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
         }
     }
 
     folders.sort_by_key(|folder| folder.to_ascii_lowercase());
     Ok(folders)
+}
+
+async fn is_regular_file(path: &Path) -> Result<bool, std::io::Error> {
+    match tokio::fs::metadata(path).await {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+async fn read_disk_app_file(
+    frontend_root: &Path,
+    app_name: &str,
+    relative_path: &str,
+) -> Result<Option<Vec<u8>>, std::io::Error> {
+    let Some(path) = resolve_app_file(frontend_root, app_name, relative_path).await? else {
+        return Ok(None);
+    };
+    if !is_regular_file(&path).await? {
+        return Ok(None);
+    }
+    Ok(Some(tokio::fs::read(path).await?))
 }
 
 /// Reads the catalogue metadata of an opted-in local application.
@@ -546,9 +579,10 @@ fn is_safe_component(value: &str) -> bool {
     !value.is_empty() && value != "." && value != ".." && !value.contains(['/', '\\', ':', '\0'])
 }
 
-async fn resolve_archive_path(
+async fn resolve_app_file(
     frontend_root: &Path,
     app_name: &str,
+    relative_path: &str,
 ) -> Result<Option<PathBuf>, std::io::Error> {
     let root = match tokio::fs::canonicalize(frontend_root).await {
         Ok(root) => root,
@@ -556,18 +590,54 @@ async fn resolve_archive_path(
         Err(error) => return Err(error),
     };
 
-    let candidate = match tokio::fs::canonicalize(root.join(app_name).join("app.bin")).await {
+    let candidate = match tokio::fs::canonicalize(root.join(app_name).join(relative_path)).await {
         Ok(candidate) => candidate,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
 
     if !candidate.starts_with(&root) {
-        warn!(app = %app_name, "Rejected an encrypted archive outside the frontend root");
+        warn!(
+            app = %app_name,
+            path = %relative_path,
+            "Rejected an application file outside the frontend root"
+        );
         return Ok(None);
     }
 
     Ok(Some(candidate))
+}
+
+/// Whether a byte slice begins with a standard ZIP archive signature.
+fn is_zip_signature(bytes: &[u8]) -> bool {
+    bytes.len() >= 4 && matches!(&bytes[..4], b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08")
+}
+
+/// Checks whether the start of an archive file looks like a plain ZIP archive.
+async fn has_zip_signature(path: &Path) -> Result<bool, std::io::Error> {
+    use tokio::io::AsyncReadExt;
+
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut magic = [0_u8; 4];
+    let read = file.read(&mut magic).await?;
+    Ok(read == 4 && is_zip_signature(&magic))
+}
+
+/// Decodes a plain ZIP archive directly, or decrypts an AES-CBC `app.bin` when
+/// a session key is configured.
+fn decode_archive_bytes(
+    bytes: Vec<u8>,
+    key: Option<&[u8]>,
+) -> Result<Option<(DecodedArchive, bool)>, ArchiveError> {
+    if is_zip_signature(&bytes) && ZipArchive::new(Cursor::new(bytes.as_slice())).is_ok() {
+        return Ok(Some((DecodedArchive::new(bytes)?, false)));
+    }
+
+    let Some(key) = key else {
+        return Ok(None);
+    };
+    let plaintext = decrypt_archive(&bytes, key)?;
+    Ok(Some((DecodedArchive::new(plaintext)?, true)))
 }
 
 fn decrypt_archive(encrypted: &[u8], key: &[u8]) -> Result<Vec<u8>, ArchiveError> {
@@ -605,7 +675,8 @@ fn decrypt_archive(encrypted: &[u8], key: &[u8]) -> Result<Vec<u8>, ArchiveError
 #[cfg(test)]
 mod tests {
     use super::{
-        decrypt_archive, normalize_entry_path, AppArchiveStore, ArchiveLookup, DecodedArchive,
+        decode_archive_bytes, decrypt_archive, normalize_entry_path, AppArchiveStore,
+        ArchiveLookup, DecodedArchive,
     };
     use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
     use std::io::{Cursor, Write};
@@ -657,6 +728,58 @@ mod tests {
         assert_eq!(
             normalize_entry_path("\\Nested\\MixedCase.TXT"),
             "nested/mixedcase.txt"
+        );
+    }
+
+    #[test]
+    fn decodes_plain_zip_archives_with_or_without_a_session_key() {
+        let zip = create_zip();
+        let (archive, encrypted) = decode_archive_bytes(zip.clone(), None)
+            .expect("decode plain ZIP without key")
+            .expect("plain ZIP is available without key");
+        assert!(!encrypted);
+        assert_eq!(
+            archive
+                .read_entry("index.html")
+                .expect("read index.html")
+                .expect("entry exists")
+                .as_slice(),
+            b"<html>archive</html>"
+        );
+
+        let (archive, encrypted) = decode_archive_bytes(zip, Some(&[0x42; 32]))
+            .expect("decode plain ZIP with key")
+            .expect("plain ZIP is available with key");
+        assert!(!encrypted);
+        assert_eq!(
+            archive
+                .read_entry("nested/mixedcase.txt")
+                .expect("read nested entry")
+                .expect("entry exists")
+                .as_slice(),
+            b"mixed"
+        );
+    }
+
+    #[test]
+    fn leaves_encrypted_archives_unavailable_without_a_key() {
+        let key = [0x42; 32];
+        let encrypted = encrypt(&create_zip(), &key);
+        assert!(decode_archive_bytes(encrypted.clone(), None)
+            .expect("decode result")
+            .is_none());
+
+        let (archive, was_encrypted) = decode_archive_bytes(encrypted, Some(&key))
+            .expect("decrypt with key")
+            .expect("encrypted archive decoded");
+        assert!(was_encrypted);
+        assert_eq!(
+            archive
+                .read_entry("index.html")
+                .expect("read index.html")
+                .expect("entry exists")
+                .as_slice(),
+            b"<html>archive</html>"
         );
     }
 

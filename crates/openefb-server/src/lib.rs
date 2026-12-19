@@ -2818,8 +2818,9 @@ impl AppState {
     /// Refreshes the catalogue of locally installed applications.
     ///
     /// Local applications are stored separately from the account catalogue so
-    /// an account refresh cannot remove them. The archive key is required to
-    /// read their opt-in metadata.
+    /// an account refresh cannot remove them. Unencrypted `app.bin` archives
+    /// and loose disk folders are discovered without a key; encrypted archives
+    /// require the session archive key to read their opt-in metadata.
     async fn refresh_local_app_catalogue(&self) {
         let excluded_folders = self.app_catalogue.account_folders();
         match self.archives.discover_local_apps(&excluded_folders).await {

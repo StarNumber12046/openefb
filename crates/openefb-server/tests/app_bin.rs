@@ -12,6 +12,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use openefb_appbin::pack_dir;
 use openefb_server::{spawn_server, AppCatalogueEntry, ServerConfig};
+use zip::write::SimpleFileOptions;
+use zip::ZipWriter;
 
 const APP_FOLDER: &str = "openefb-hello";
 const LOCAL_APP_FOLDER: &str = "local-app";
@@ -319,6 +321,154 @@ fn discovers_a_local_application_in_the_home_screen_catalogue() {
     assert_eq!(icon.status, 200);
     assert_eq!(icon.body, b"<svg/>");
     assert_eq!(icon.header("content-type"), Some("image/svg+xml"));
+
+    server.shutdown();
+}
+
+#[test]
+fn discovers_and_serves_unencrypted_local_apps_without_an_archive_key() {
+    let fixture = TestArchive::create();
+
+    let plain_zip_folder = "plain-zip-app";
+    let plain_zip_id = "PLAIN_ZIP_APP";
+    let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default();
+    writer
+        .start_file("index.html", options)
+        .expect("start plain index.html");
+    writer
+        .write_all(b"<html><body>Plain ZIP app</body></html>")
+        .expect("write plain index.html");
+    writer
+        .start_file("main.html", options)
+        .expect("start plain main.html");
+    writer
+        .write_all(b"<html><body>Plain ZIP main</body></html>")
+        .expect("write plain main.html");
+    writer
+        .start_file("json/config.json", options)
+        .expect("start plain config.json");
+    writer
+        .write_all(
+            serde_json::json!({
+                "appfolder": plain_zip_folder,
+                "appID": plain_zip_id,
+                "appName": "Plain ZIP App",
+                "initSrc": "main.html",
+                "local": true
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("write plain config.json");
+    let plain_zip_bytes = writer.finish().expect("finish plain ZIP").into_inner();
+    let plain_zip_dir = fixture.root.join(plain_zip_folder);
+    fs::create_dir_all(&plain_zip_dir).expect("create plain ZIP app dir");
+    fs::write(plain_zip_dir.join("app.bin"), plain_zip_bytes).expect("write plain app.bin");
+
+    let loose_folder = "loose-app";
+    let loose_id = "LOOSE_APP";
+    let loose_dir = fixture.root.join(loose_folder);
+    fs::create_dir_all(loose_dir.join("json")).expect("create loose config dir");
+    fs::create_dir_all(loose_dir.join("img")).expect("create loose image dir");
+    fs::write(
+        loose_dir.join("index.html"),
+        "<html><body>Loose folder app</body></html>",
+    )
+    .expect("write loose index.html");
+    fs::write(
+        loose_dir.join("main.html"),
+        "<html><body>Loose folder main</body></html>",
+    )
+    .expect("write loose main.html");
+    fs::write(loose_dir.join("img").join("icon.svg"), "<svg/>").expect("write loose icon");
+    fs::write(
+        loose_dir.join("json").join("config.json"),
+        serde_json::json!({
+            "appfolder": loose_folder,
+            "appID": loose_id,
+            "appName": "Loose App",
+            "appImg": "img/icon.svg",
+            "initSrc": "main.html",
+            "local": true
+        })
+        .to_string(),
+    )
+    .expect("write loose config.json");
+
+    let mut server = spawn_server(ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().expect("valid test address"),
+        app_name: "OpenEFB Unencrypted App Test",
+        app_version: "test-version",
+        frontend_root: Some(fixture.root.clone()),
+    })
+    .expect("start the test server without an archive key");
+
+    let shell = get(server.local_addr, "/");
+    assert_eq!(shell.status, 200);
+    let token = bootstrap_token(&shell);
+
+    let identifiers = get_with_headers(
+        server.local_addr,
+        "/efbx/settings/appids",
+        &[("X-EFBX-Access", token.as_str())],
+    );
+    assert_eq!(identifiers.status, 200);
+    let ids: serde_json::Value =
+        serde_json::from_slice(&identifiers.body).expect("valid identifier JSON");
+    let id_array = ids.as_array().expect("an identifier array");
+    assert!(id_array.iter().any(|id| id == plain_zip_id));
+    assert!(id_array.iter().any(|id| id == loose_id));
+    // Encrypted local app remains hidden without the session key.
+    assert!(!id_array.iter().any(|id| id == LOCAL_APP_ID));
+
+    let catalogue = get_with_headers(
+        server.local_addr,
+        "/efbx/settings/apps",
+        &[("X-EFBX-Access", token.as_str())],
+    );
+    assert_eq!(catalogue.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&catalogue.body).expect("valid catalogue JSON");
+    assert_eq!(body[plain_zip_id]["FolderName"], plain_zip_folder);
+    assert_eq!(body[loose_id]["FolderName"], loose_folder);
+    assert_eq!(body[loose_id]["AppImg"], "loose-app/img/icon.svg");
+
+    let plain_index = get(
+        server.local_addr,
+        &format!("/{plain_zip_folder}/index.html"),
+    );
+    assert_eq!(plain_index.status, 200);
+    let plain_html = String::from_utf8_lossy(&plain_index.body);
+    assert!(plain_html.contains("Plain ZIP app"));
+    assert!(plain_html.contains("data-efbx-api-bootstrap"));
+
+    let loose_folder_index = get(server.local_addr, &format!("/{loose_folder}"));
+    assert_eq!(loose_folder_index.status, 200);
+    let loose_html = String::from_utf8_lossy(&loose_folder_index.body);
+    assert!(loose_html.contains("Loose folder app"));
+    assert!(loose_html.contains("data-efbx-api-bootstrap"));
+    assert_eq!(
+        loose_folder_index.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+
+    let loose_main = get(server.local_addr, &format!("/{loose_folder}/main.html"));
+    assert_eq!(loose_main.status, 200);
+    assert!(String::from_utf8_lossy(&loose_main.body).contains("Loose folder main"));
+
+    let loose_icon = get(server.local_addr, &format!("/{loose_folder}/img/icon.svg"));
+    assert_eq!(loose_icon.status, 200);
+    assert_eq!(loose_icon.body, b"<svg/>");
+    assert_eq!(loose_icon.header("content-type"), Some("image/svg+xml"));
+
+    // Configuring a session key later must still serve the plain ZIP app.
+    server
+        .set_archive_key_base64(&BASE64.encode([0x42_u8; 32]))
+        .expect("configure the archive key");
+    let plain_main = get(server.local_addr, &format!("/{plain_zip_folder}/main.html"));
+    assert_eq!(plain_main.status, 200);
+    assert!(String::from_utf8_lossy(&plain_main.body).contains("Plain ZIP main"));
 
     server.shutdown();
 }

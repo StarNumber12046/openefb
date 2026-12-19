@@ -48,9 +48,9 @@ enum ResolveOutcome {
     Unsafe,
 }
 
-/// Serves the unchanged frontend tree from disk. Encrypted `app.bin` modules
-/// are layered on top of this handler once the authenticated session key is
-/// available.
+/// Serves the unchanged frontend tree from disk. Plain ZIP `app.bin` archives
+/// and loose local app folders work without a session key; encrypted `app.bin`
+/// modules are layered on top once the authenticated session key is available.
 pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> Response {
     let method = request.method().clone();
     if method != Method::GET && method != Method::HEAD {
@@ -75,11 +75,13 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
     };
 
     // The original resolves a request for an application folder to the
-    // `index.html` entry of its encrypted archive. The shell index itself is
-    // always served from disk.
+    // `index.html` entry of its archive. The shell index itself is always
+    // served from disk.
+    let is_folder_request =
+        file_segments.len() == 1 && !file_segments[0].eq_ignore_ascii_case("index.html");
     let archive_request = if file_segments.len() >= 2 {
         Some((file_segments[0].clone(), file_segments[1..].join("/")))
-    } else if file_segments.len() == 1 && !file_segments[0].eq_ignore_ascii_case("index.html") {
+    } else if is_folder_request {
         Some((file_segments[0].clone(), "index.html".to_owned()))
     } else {
         None
@@ -100,14 +102,28 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
             }
             Ok(ArchiveLookup::Missing) => {}
             Err(error) => {
-                warn!(%error, app = %app_name, "failed to load an encrypted application archive");
+                warn!(%error, app = %app_name, "failed to load an application archive");
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
         }
     }
 
-    let path = match resolve_file(frontend_root, &file_segments).await {
-        Ok(ResolveOutcome::File(path)) => path,
+    let (path, request_path) = match resolve_file(frontend_root, &file_segments).await {
+        Ok(ResolveOutcome::File(path)) => (path, file_segments.join("/")),
+        Ok(ResolveOutcome::NotFound)
+            if is_folder_request && state.app_catalogue.contains_folder(&file_segments[0]) =>
+        {
+            let index_segments = [file_segments[0].clone(), "index.html".to_owned()];
+            match resolve_file(frontend_root, &index_segments).await {
+                Ok(ResolveOutcome::File(path)) => (path, index_segments.join("/")),
+                Ok(ResolveOutcome::NotFound) => return StatusCode::NOT_FOUND.into_response(),
+                Ok(ResolveOutcome::Unsafe) => return StatusCode::BAD_REQUEST.into_response(),
+                Err(error) => {
+                    warn!(%error, "failed to resolve a frontend asset");
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+            }
+        }
         Ok(ResolveOutcome::NotFound) => return StatusCode::NOT_FOUND.into_response(),
         Ok(ResolveOutcome::Unsafe) => return StatusCode::BAD_REQUEST.into_response(),
         Err(error) => {
@@ -116,7 +132,6 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
         }
     };
 
-    let request_path = file_segments.join("/");
     if content_type(&request_path, false) == "text/html" {
         if let Some(caller) = disk_html_caller(&request_path, &state.app_catalogue) {
             return serve_disk_html(path, method, &state.api_access, &caller).await;
