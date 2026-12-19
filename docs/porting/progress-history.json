@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-19T22:29:40+01:00",
+  "generated_at": "2026-12-19T22:32:01+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -3506,10 +3506,10 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
+      "commit": "5ad5a1e6ad531b397483e5e2cd11ba44a7670497",
+      "short": "5ad5a1e",
       "date": "2026-12-19T22:29:40+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "subject": "feat(efbx-server): keep the assets of the frontend in the cache of the client",
       "done": 269,
       "total": 270,
       "percent": 99.6,
