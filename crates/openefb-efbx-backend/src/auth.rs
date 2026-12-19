@@ -186,11 +186,17 @@ pub(crate) async fn refresh_tokens(
         if !state.adopt_sessions {
             return invalid_refresh();
         }
-        let adopted = adopt_session(&state, &refresh_token).await;
+        let account = adopt_session(&state, &refresh_token).await;
+        let access_code = random_token();
+        let mut updated = account;
+        updated.refresh_token = refresh_token.clone();
+        state
+            .store()
+            .insert_account(access_code.clone(), updated);
         return json_response(
             StatusCode::OK,
             json!({
-                "token": adopted.access_code,
+                "token": access_code,
                 "refresh_token": refresh_token,
             }),
         );
@@ -213,13 +219,7 @@ pub(crate) async fn refresh_tokens(
 }
 
 /// Adopts the session that an installation presents.
-///
-/// The backend binds the identity of the installation that the connector
-/// serves, the key of the archives that the operator configured and the
-/// refresh token of the session, and it answers the access code of the
-/// account. The client app then validates the session as if the backend had
-/// issued it.
-async fn adopt_session(state: &AppState, refresh_token: &str) -> AdoptedSession {
+async fn adopt_session(state: &AppState, refresh_token: &str) -> Account {
     let user_id = (state.store().account_count() + 1).to_string();
     let aes_code = state
         .aes_code
@@ -242,15 +242,9 @@ async fn adopt_session(state: &AppState, refresh_token: &str) -> AdoptedSession 
     let access_code = random_token();
     state
         .store()
-        .insert_account(access_code.clone(), account);
+        .insert_account(access_code.clone(), account.clone());
     info!(user = %user_id, "the backend adopted the session of an installation");
-
-    AdoptedSession { access_code }
-}
-
-/// The session that the backend adopted.
-struct AdoptedSession {
-    access_code: String,
+    account
 }
 
 /// The answer of a refresh that the backend refuses.

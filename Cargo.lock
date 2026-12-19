@@ -3982,6 +3982,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "openefb-efbx-sync"
+version = "0.0.1"
+dependencies = [
+ "openefb-efbx-backend",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "openefb-server"
 version = "0.0.1"
 dependencies = [

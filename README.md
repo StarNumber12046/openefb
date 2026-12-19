@@ -80,6 +80,38 @@ backend, so the app stays signed in when it switches to the backend. Run it
 with `--no-adopt` (or set `OPENEFB_EFBX_ADOPT_SESSIONS=0`) to refuse the
 sessions that the backend does not know, the way the original backend does.
 
+### The catalogue of the applications
+
+The backend serves the catalogue of the applications of every account from the
+document `apps.json` of its data root, and the catalogue of the application
+store from `appstore.json`. Place the documents down and the home screen works
+— no restart is needed, the backend reads them on every request:
+
+```json
+{
+  "apps": {
+    "42": { "folderName": "42", "appName": "Route manual" }
+  },
+  "appOrder": ["42"],
+  "orderRevision": "0123…def"
+}
+```
+
+The tool of the crate `openefb-efbx-sync` writes the two documents from the
+account of the original backend, using the session that the installed efbX
+keeps:
+
+```powershell
+cargo run -p openefb-efbx-sync
+```
+
+The tool reads `%APPDATA%\efbX\Settings.json`, renews the session when the
+original backend refuses it (and writes the renewed tokens back, the way the
+connector does), and places `apps.json` and `appstore.json` in
+`%LOCALAPPDATA%\openefb\efbx-backend`. The applications that the pilot adds or
+removes in the app layer on top of the placed catalogue.
+
+
 ### The key of the encrypted archives
 
 The installed efbX keeps its assets (`js`, `css`, `img`) in encrypted

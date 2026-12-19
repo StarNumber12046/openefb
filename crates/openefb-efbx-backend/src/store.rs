@@ -11,6 +11,19 @@ use std::sync::RwLock;
 
 use serde_json::{Map, Value};
 
+/// The name of the file of the data root that holds the catalogue of the
+/// applications.
+///
+/// The operator places the document down, and the backend serves it as the
+/// catalogue of every account. The document carries the members of the answer
+/// of `getUserApps.php`: `apps`, `appOrder` and, when the order has one,
+/// `orderRevision`.
+pub const CATALOGUE_FILE_NAME: &str = "apps.json";
+
+/// The name of the file of the data root that holds the catalogue of the
+/// application store.
+pub const APP_STORE_FILE_NAME: &str = "appstore.json";
+
 /// The account of one pilot.
 #[derive(Debug, Clone, Default)]
 pub struct Account {
@@ -419,8 +432,73 @@ impl Store {
         self.write_slot(&self.user_apps, user_id, "apps", value);
     }
 
+    /// The document of the catalogue that the operator placed down.
+    ///
+    /// The document is read on every request, so that the operator places it
+    /// down while the backend runs.
+    fn catalogue_document(&self) -> Option<Value> {
+        read_json(&self.root.join(CATALOGUE_FILE_NAME))
+    }
+
+    /// Whether the catalogue of the operator names an application.
+    pub fn catalogue_contains(&self, identifier: &str) -> bool {
+        self.catalogue_document()
+            .map(|document| catalogue_of_document(&document).apps.contains_key(identifier))
+            .unwrap_or(false)
+    }
+
+    /// The catalogue of the applications that the backend serves to an
+    /// account.
+    ///
+    /// The catalogue that the operator placed down is the baseline, and the
+    /// applications that the pilot adds or removes in the app layer on top of
+    /// it. A removal of an application of the baseline is recorded as a
+    /// `null` member of the account, and the merge drops it.
+    pub fn catalogue_of(&self, user_id: &str) -> Catalogue {
+        let document = self.catalogue_document().unwrap_or_default();
+        let file = catalogue_of_document(&document);
+
+        let mut apps = file.apps;
+        let mut order = file.order;
+        let mut revision = file.revision;
+
+        if let Some(entries) = self.user_apps(user_id).as_object() {
+            for (identifier, entry) in entries {
+                if entry.is_null() {
+                    apps.remove(identifier);
+                    order.retain(|named| !named.eq_ignore_ascii_case(identifier));
+                    continue;
+                }
+                apps.insert(identifier.clone(), entry.clone());
+            }
+        }
+
+        let mut merged = self.app_order(user_id);
+        for named in &merged {
+            order.retain(|named_file| !named_file.eq_ignore_ascii_case(named));
+        }
+        merged.extend(order);
+        order = merged;
+
+        if let Some(account_revision) = self.order_revision(user_id) {
+            revision = Some(account_revision);
+        }
+
+        Catalogue {
+            apps,
+            order,
+            revision,
+        }
+    }
+
     /// The catalogue of the application store.
+    ///
+    /// The document that the operator placed down is read on every request,
+    /// so that it may change while the backend runs.
     pub fn app_store(&self) -> Value {
+        if let Some(document) = read_json(&self.root.join(APP_STORE_FILE_NAME)) {
+            return document;
+        }
         self.app_store
             .read()
             .ok()
@@ -765,6 +843,58 @@ impl Store {
 fn read_json(path: &Path) -> Option<Value> {
     let text = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// The catalogue of the applications that the backend serves to an account.
+#[derive(Debug, Default, Clone)]
+pub struct Catalogue {
+    /// The applications of the account, by identifier.
+    pub apps: Map<String, Value>,
+    /// The identifiers of the applications in the order of the home screen.
+    pub order: Vec<String>,
+    /// The revision of the order, when the order has one.
+    pub revision: Option<String>,
+}
+
+/// Reads the catalogue that a document of the data root names.
+///
+/// The document carries the members of the answer of `getUserApps.php`. A
+/// document without the `apps` member is read as the map of the applications
+/// itself, so that the operator may place a bare catalogue down.
+fn catalogue_of_document(document: &Value) -> Catalogue {
+    let Some(map) = document.as_object() else {
+        return Catalogue::default();
+    };
+
+    let apps = match map.get("apps") {
+        Some(Value::Object(apps)) => apps.clone(),
+        _ if map.contains_key("apps") => Map::new(),
+        // The document is the map of the applications itself.
+        _ => map.clone(),
+    };
+    let order = map
+        .get("appOrder")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let revision = map
+        .get("orderRevision")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|revision| !revision.is_empty())
+        .map(str::to_owned);
+
+    Catalogue {
+        apps,
+        order,
+        revision,
+    }
 }
 
 /// Writes a JSON document through a temporary file and an atomic rename.

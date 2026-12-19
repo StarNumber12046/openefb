@@ -1006,6 +1006,136 @@ async fn refuses_the_session_of_an_installation_when_the_adoption_is_off() {
 }
 
 #[tokio::test]
+async fn serves_the_catalogue_that_the_operator_placed_down() {
+    let directory = tempfile::tempdir().expect("the folder of the test");
+    let key = "bWVhcy1hcmUtbm90LWEtcmVhbC1rZXktZm9yLWVmYng=";
+    std::fs::write(
+        directory.path().join(openefb_efbx_backend::ARCHIVE_KEY_FILE_NAME),
+        format!("{key}\n"),
+    )
+    .expect("write the key of the archives");
+    // The document that the operator placed down carries the members of the
+    // answer of `getUserApps.php`.
+    std::fs::write(
+        directory
+            .path()
+            .join(openefb_efbx_backend::CATALOGUE_FILE_NAME),
+        r#"{
+            "apps": {
+                "42": { "folderName": "42", "appName": "Route manual" },
+                "7": { "folderName": "7", "appName": "Moving map" }
+            },
+            "appOrder": ["7", "42"],
+            "orderRevision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }"#,
+    )
+    .expect("write the catalogue");
+
+    let config = ServerConfig {
+        bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        data_root: PathBuf::from(directory.path()),
+        public_base: String::new(),
+        connector_origin: "http://localhost:35810".to_owned(),
+        aes_code: None,
+        adopt_sessions: true,
+    };
+    let backend = Backend::start_with(config, directory).await;
+    let token = backend.register().await;
+
+    let response = backend
+        .client
+        .get(backend.url("/php/getUserApps.php?dataUserID=1&stream=public&includeOrder=1"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("the request of the catalogue");
+    assert_eq!(response.status(), 200);
+    let revision = response
+        .headers()
+        .get("x-efbx-app-order-revision")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let answer = document(response).await;
+    assert_eq!(answer["apps"]["42"]["appName"], json!("Route manual"));
+    assert_eq!(answer["apps"]["7"]["appName"], json!("Moving map"));
+    assert_eq!(answer["appOrder"], json!(["7", "42"]));
+
+    // The revision of the order of the operator travels in the header that
+    // the client app reads.
+    assert_eq!(revision.len(), 64);
+}
+
+#[tokio::test]
+async fn layers_the_applications_of_the_account_over_the_placed_catalogue() {
+    let directory = tempfile::tempdir().expect("the folder of the test");
+    std::fs::write(
+        directory
+            .path()
+            .join(openefb_efbx_backend::CATALOGUE_FILE_NAME),
+        r#"{ "apps": { "42": { "folderName": "42" } }, "appOrder": ["42"] }"#,
+    )
+    .expect("write the catalogue");
+
+    let config = ServerConfig {
+        bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        data_root: PathBuf::from(directory.path()),
+        public_base: String::new(),
+        connector_origin: "http://localhost:35810".to_owned(),
+        aes_code: None,
+        adopt_sessions: true,
+    };
+    let backend = Backend::start_with(config, directory).await;
+    let token = backend.register().await;
+
+    // The pilot adds an application in the app.
+    let response = backend
+        .client
+        .post(backend.url("/apps/addUserApp.php?stream=public"))
+        .bearer_auth(&token)
+        .json(&json!({ "appID": "13" }))
+        .send()
+        .await
+        .expect("the request of the store");
+    assert_eq!(response.status(), 200);
+
+    let response = backend
+        .client
+        .get(backend.url("/php/getUserApps.php?dataUserID=1&stream=public&includeOrder=1"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("the request of the catalogue");
+    let answer = document(response).await;
+    assert_eq!(answer["apps"]["42"]["folderName"], json!("42"));
+    assert_eq!(answer["apps"]["13"]["folderName"], json!("13"));
+    assert_eq!(answer["appOrder"], json!(["13", "42"]));
+
+    // The pilot removes the application of the placed catalogue, and the
+    // removal is kept.
+    let response = backend
+        .client
+        .post(backend.url("/apps/removeUserApp.php?stream=public"))
+        .bearer_auth(&token)
+        .json(&json!({ "appID": "42" }))
+        .send()
+        .await
+        .expect("the request of the store");
+    assert_eq!(response.status(), 200);
+
+    let response = backend
+        .client
+        .get(backend.url("/php/getUserApps.php?dataUserID=1&stream=public&includeOrder=1"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("the request of the catalogue");
+    let answer = document(response).await;
+    assert!(answer["apps"].get("42").is_none());
+    assert_eq!(answer["apps"]["13"]["folderName"], json!("13"));
+}
+
+#[tokio::test]
 async fn serves_the_page_of_the_portal_of_the_account() {
     let backend = Backend::start().await;
 

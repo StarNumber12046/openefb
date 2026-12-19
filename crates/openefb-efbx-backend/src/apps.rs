@@ -50,18 +50,17 @@ pub(crate) async fn get_user_apps(
         return unauthorized();
     };
 
-    let catalogue = state.store().user_apps(&account.user_id);
-    let order = state.store().app_order(&account.user_id);
+    let catalogue = state.store().catalogue_of(&account.user_id);
 
     let mut document = Map::new();
-    document.insert("apps".to_owned(), catalogue);
+    document.insert("apps".to_owned(), Value::Object(catalogue.apps));
     document.insert(
         "appOrder".to_owned(),
-        Value::Array(order.into_iter().map(Value::String).collect()),
+        Value::Array(catalogue.order.into_iter().map(Value::String).collect()),
     );
 
     let mut response = json_response(StatusCode::OK, Value::Object(document));
-    if let Some(revision) = state.store().order_revision(&account.user_id) {
+    if let Some(revision) = catalogue.revision {
         if let Ok(value) = HeaderValue::from_str(&revision) {
             response
                 .headers_mut()
@@ -177,6 +176,12 @@ pub(crate) async fn add_user_app(
             json!({ "success": false, "error": "invalid_catalogue" }),
         );
     };
+    // A removal of an application of the catalogue that the operator placed
+    // down is recorded as a `null` member, so adding the application again
+    // replaces the removal.
+    if map.get(&identifier).is_some_and(Value::is_null) {
+        map.insert(identifier.clone(), Value::Object(Map::new()));
+    }
     let entry = map
         .entry(identifier.clone())
         .or_insert_with(|| Value::Object(Map::new()));
@@ -186,6 +191,18 @@ pub(crate) async fn add_user_app(
             .or_insert_with(|| Value::String(identifier.clone()));
     }
     state.store().set_user_apps(&account.user_id, catalogue);
+
+    // The original client names the order of the applications in the request
+    // that follows, and the backend keeps the application in the order of the
+    // home screen as soon as it is added.
+    let mut order = state.store().app_order(&account.user_id);
+    if !order
+        .iter()
+        .any(|named| named.eq_ignore_ascii_case(&identifier))
+    {
+        order.push(identifier.clone());
+        state.store().set_app_order(&account.user_id, order);
+    }
 
     json_response(
         StatusCode::OK,
@@ -220,6 +237,11 @@ pub(crate) async fn remove_user_app(
     let mut catalogue = state.store().user_apps(&account.user_id);
     if let Some(map) = catalogue.as_object_mut() {
         map.remove(&identifier);
+        // The application may live in the catalogue that the operator placed
+        // down, so the removal is recorded against it.
+        if state.store().catalogue_contains(&identifier) && !map.contains_key(&identifier) {
+            map.insert(identifier.clone(), Value::Null);
+        }
     }
     state.store().set_user_apps(&account.user_id, catalogue);
 

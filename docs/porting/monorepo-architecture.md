@@ -18,6 +18,7 @@ crates/
   openefb-server/           local HTTP service, API, static delivery, event streams
   openefb-shell/            GPUI application shell and Windows WebView2 adapter
   openefb-efbx-backend/     local replacement of the efbx.io backend API
+  openefb-efbx-sync/        tool that syncs the catalogue of the applications
 ```
 
 ## Current seams
