@@ -407,7 +407,7 @@ fn serves_health_and_status_endpoints() {
 }
 
 #[test]
-fn serves_frontend_files_with_the_original_cache_policies() {
+fn serves_frontend_files_with_the_cache_policies_of_the_port() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
 
@@ -451,15 +451,14 @@ fn serves_frontend_files_with_the_original_cache_policies() {
     let css = http_get(server.local_addr, "/site.css");
     assert_eq!(css.status, 200);
     assert_eq!(css.header("content-type"), Some("text/css"));
-    assert_eq!(
-        css.header("cache-control"),
-        Some("no-store, no-cache, must-revalidate, max-age=0")
-    );
-    assert_eq!(css.header("pragma"), Some("no-cache"));
+    // The stylesheet of the local frontend only changes when the file
+    // changes, so the connector serves it with the headers of a cache.
+    assert_eq!(css.header("cache-control"), Some("public, max-age=86400"));
     assert_eq!(
         css.header("x-efbx-cache-mode"),
-        Some("dynamic-asset-no-cache")
+        Some("dynamic-asset-cached-24h")
     );
+    assert!(css.header("etag").is_some());
 
     let image = http_get(server.local_addr, "/img/logo.svg");
     assert_eq!(image.status, 200);
@@ -684,14 +683,18 @@ fn encrypted_application_archives_override_disk_files_after_authentication() {
         archived.header("content-type"),
         Some("application/javascript")
     );
+    // The asset of an archive only changes when the archive changes, so the
+    // connector serves it with the headers of a cache and the digest of the
+    // archive as the etag.
     assert_eq!(
         archived.header("cache-control"),
-        Some("no-store, no-cache, must-revalidate, max-age=0")
+        Some("public, max-age=86400")
     );
     assert_eq!(
         archived.header("x-efbx-cache-mode"),
-        Some("dynamic-asset-no-cache")
+        Some("dynamic-asset-cached-24h")
     );
+    assert!(archived.header("etag").is_some());
 
     let case_insensitive = http_get(server.local_addr, "/js/assets/widget.js");
     assert_eq!(case_insensitive.status, 200);

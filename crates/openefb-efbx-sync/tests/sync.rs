@@ -124,6 +124,14 @@ impl Backend {
     }
 }
 
+impl Drop for Backend {
+    fn drop(&mut self) {
+        if let Some(mut server) = self.server.take() {
+            server.stop();
+        }
+    }
+}
+
 /// The options of a run of the tool against the two backends.
 struct TestRun {
     settings: tempfile::TempDir,

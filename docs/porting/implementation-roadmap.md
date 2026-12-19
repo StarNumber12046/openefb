@@ -562,6 +562,16 @@ of the workspace.
   - [x] The program `openefb-efbx-sync` places the documents down from the
         account of the original backend, with the session that the installed
         efbX keeps.
+  - [x] The session of the tool lives in the document `auth.json` of the data
+        root, so testing efbX renews the session of the installed efbX
+        without taking the session of the tool away.
+- [x] The assets of the frontend are kept in the cache of the client app.
+  - [x] The scripts, the stylesheets and the pictures carry the headers of a
+        cache and an etag, and a changed archive or file replaces the cache.
+  - [x] The documents of HTML are never cached, because they carry the token
+        of the shell of the request.
+  - [x] The environment variable `OPENEFB_CACHE_ASSETS=0` answers with the
+        headers of the original.
 - [x] The session that the installation kept of the original backend.
   - [x] The backend adopts the session that it does not know and binds the
         identity of the installation to it, so the app stays signed in when it
