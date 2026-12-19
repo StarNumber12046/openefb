@@ -53,6 +53,7 @@ fn main() -> ExitCode {
                     "the catalogue of the store holds {} applications",
                     outcome.store_apps
                 );
+                println!("the session lives in {}", outcome.session_path.display());
                 println!("wrote {}", outcome.catalogue_path.display());
                 println!("wrote {}", outcome.store_path.display());
                 println!();
@@ -75,9 +76,11 @@ usage:
   openefb-efbx-sync [options]
 
 options:
-  --settings <path>      the settings of the installed efbX that hold the
-                         session of the account
-                         (default %APPDATA%\\efbX\\Settings.json)
+  --auth <path>          the document that holds the session of the tool
+                         (default auth.json of the data root; the tool seeds
+                         it from the settings of the installed efbX)
+  --settings <path>      the settings of the installed efbX that seed the
+                         session (default %APPDATA%\\efbX\\Settings.json)
   --data <folder>        the data root of the local backend
                          (default %LOCALAPPDATA%\\openefb\\efbx-backend)
   --stream <name>        the stream of the catalogue of the account
@@ -86,7 +89,7 @@ options:
                          backend (default https://api2.efbx.io)
   --php-origin <url>     the origin of the catalogue services of the original
                          backend (default https://efbx.io)
-  --no-persist           keep the renewed tokens out of the settings
+  --no-persist           keep the renewed tokens out of the documents
   -h, --help             writes this text";
 
 /// The arguments of the program.
@@ -107,6 +110,12 @@ impl Arguments {
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
                 "-h" | "--help" => help = true,
+                "--auth" => {
+                    let value = arguments
+                        .next()
+                        .ok_or_else(|| "--auth needs a path".to_owned())?;
+                    options.auth_path = Some(PathBuf::from(value));
+                }
                 "--settings" => {
                     let value = arguments
                         .next()
