@@ -92,6 +92,7 @@ impl TestArchive {
             app_name: "OpenEFB App Bin Test",
             app_version: "test-version",
             frontend_root: Some(self.root.clone()),
+            remote_frontend_origin: None,
         })
         .expect("start the test server");
         server
@@ -401,6 +402,7 @@ fn discovers_and_serves_unencrypted_local_apps_without_an_archive_key() {
         app_name: "OpenEFB Unencrypted App Test",
         app_version: "test-version",
         frontend_root: Some(fixture.root.clone()),
+        remote_frontend_origin: None,
     })
     .expect("start the test server without an archive key");
 

@@ -235,6 +235,7 @@ fn start_connector(frontend: &TestFrontend) -> ServerHandle {
         app_name: "OpenEFB Test",
         app_version: "test-version",
         frontend_root: Some(frontend.root.clone()),
+        remote_frontend_origin: None,
     })
     .expect("start the connector")
 }

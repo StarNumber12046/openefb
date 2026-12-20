@@ -224,7 +224,28 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
                 }
             }
         }
-        Ok(ResolveOutcome::NotFound) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(ResolveOutcome::NotFound) => {
+            // Not on disk: try to fetch the asset from the original efbX
+            // backend, decrypt application archives if needed, and cache it
+            // locally so the client app can run without a local `efbFiles`
+            // tree.
+            if let Some(bytes) = state
+                .archives
+                .fetch_plain_asset(&file_segments.join("/"))
+                .await
+                .ok()
+                .flatten()
+            {
+                return serve_remote_asset(
+                    &bytes,
+                    &file_segments.join("/"),
+                    method,
+                    request.headers(),
+                )
+                .await;
+            }
+            return StatusCode::NOT_FOUND.into_response();
+        }
         Ok(ResolveOutcome::Unsafe) => return StatusCode::BAD_REQUEST.into_response(),
         Err(error) => {
             warn!(%error, "failed to resolve a frontend asset");
@@ -277,6 +298,37 @@ async fn serve_disk_html(
         HeaderValue::from_str(&html.len().to_string()).expect("a valid frontend HTML length"),
     );
     prepare_html_headers(response.headers_mut(), api_access);
+    response
+}
+
+/// Serves an asset that was fetched from the original efbX backend and cached
+/// locally. The asset carries cache headers so the client app keeps it in its
+/// cache until it changes.
+async fn serve_remote_asset(
+    bytes: &[u8],
+    request_path: &str,
+    method: Method,
+    _headers: &HeaderMap,
+) -> Response {
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(bytes.to_vec())
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static(content_type(request_path, false)),
+    );
+    response.headers_mut().insert(
+        CONTENT_LENGTH,
+        HeaderValue::from_str(&bytes.len().to_string()).expect("a valid content length"),
+    );
+    response
+        .headers_mut()
+        .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    apply_asset_cache_headers(response.headers_mut(), request_path, false, None);
     response
 }
 

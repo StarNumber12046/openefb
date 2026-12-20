@@ -450,11 +450,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     // `/efbx/version`. The port serves the frontend of the installed
     // application and reports the version of that application.
     let installed_version = openefb_server::installed_efbx_version(frontend_root.as_deref());
+    let remote_frontend_origin = std::env::var("OPENEFB_ORIGIN_FRONTEND")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
     let mut server = spawn_server(ServerConfig {
         bind_addr,
         app_name: APP_NAME,
         app_version: APP_VERSION,
         frontend_root: frontend_root.clone(),
+        remote_frontend_origin,
     })?;
     server.set_oauth_user_data_root(user_data_root());
     if let Some(version) = installed_version.as_deref() {

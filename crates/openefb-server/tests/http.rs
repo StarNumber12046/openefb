@@ -190,6 +190,7 @@ impl TestFrontend {
             app_name: "OpenEFB Test",
             app_version: "test-version",
             frontend_root: Some(self.root.clone()),
+            remote_frontend_origin: None,
         })
         .expect("start test server")
     }
@@ -390,6 +391,7 @@ fn serves_health_and_status_endpoints() {
         app_name: "OpenEFB Test",
         app_version: "test-version",
         frontend_root: None,
+        remote_frontend_origin: None,
     })
     .expect("start test server");
 
@@ -20556,6 +20558,7 @@ fn serves_the_page_of_the_subscription_to_a_device_without_a_subscription() {
         app_name: "OpenEFB Test",
         app_version: "test-version",
         frontend_root: Some(frontend.root.clone()),
+        remote_frontend_origin: None,
     })
     .expect("start test server");
     let address = SocketAddr::new(std::net::IpAddr::V4(external), server.local_addr.port());

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
@@ -70,7 +71,7 @@ impl fmt::Display for ArchiveError {
 
 impl std::error::Error for ArchiveError {}
 
-struct DecodedArchive {
+pub(crate) struct DecodedArchive {
     archive: Mutex<ZipArchive<Cursor<Vec<u8>>>>,
     /// The number of the bytes of the archive.
     bytes: usize,
@@ -188,6 +189,13 @@ pub(crate) struct AppArchiveStore {
     session_key: RwLock<Option<Arc<Vec<u8>>>>,
     caches: Mutex<HashMap<String, Arc<DecodedArchive>>>,
     loading_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    /// The origin of the original efbX backend from which application
+    /// archives are fetched when they are not available on disk.
+    remote_origin: Option<String>,
+    /// The HTTP client used to fetch remote archives and plain assets.
+    remote_client: Option<Client>,
+    /// The folder that holds cached remotely fetched assets.
+    cache_dir: Option<PathBuf>,
 }
 
 impl AppArchiveStore {
@@ -197,7 +205,27 @@ impl AppArchiveStore {
             session_key: RwLock::new(None),
             caches: Mutex::new(HashMap::new()),
             loading_locks: Mutex::new(HashMap::new()),
+            remote_origin: None,
+            remote_client: None,
+            cache_dir: None,
         }
+    }
+
+    /// Selects the origin of the original efbX backend from which
+    /// application archives and plain assets are fetched when they are not
+    /// available on disk.
+    pub(crate) fn set_remote_origin(&mut self, origin: Option<String>) {
+        self.remote_origin = origin.map(|value| value.trim_end_matches('/').to_owned() + "/");
+    }
+
+    /// Selects the HTTP client used to fetch remote archives and plain assets.
+    pub(crate) fn set_remote_client(&mut self, client: Client) {
+        self.remote_client = Some(client);
+    }
+
+    /// Selects the folder that holds cached remotely fetched assets.
+    pub(crate) fn set_cache_dir(&mut self, dir: PathBuf) {
+        self.cache_dir = Some(dir);
     }
 
     pub(crate) fn set_key_base64(&self, encoded_key: &str) -> Result<(), ArchiveKeyError> {
@@ -326,19 +354,65 @@ impl AppArchiveStore {
             };
         }
 
-        let Some(frontend_root) = self.frontend_root.as_ref() else {
-            return Ok(ArchiveLookup::Missing);
+        // Clone the session key into owned bytes for both local and remote
+        // decryption paths (needed by the blocking decode task).
+        let key_bytes: Option<Vec<u8>> = key.as_ref().map(|arc_key| arc_key.as_slice().to_vec());
+
+        // Try the local disk first.
+        let local_archive = if let Some(frontend_root) = self.frontend_root.as_ref() {
+            match resolve_app_file(frontend_root, app_name, "app.bin").await? {
+                Some(path) => {
+                    if key_bytes.is_none() && !has_zip_signature(&path).await? {
+                        None
+                    } else {
+                        Some(tokio::fs::read(&path).await?)
+                    }
+                }
+                None => None,
+            }
+        } else {
+            None
         };
-        let archive_path = match resolve_app_file(frontend_root, app_name, "app.bin").await? {
-            Some(path) => path,
-            None => return Ok(ArchiveLookup::Missing),
+
+        let raw_archive = match local_archive {
+            Some(bytes) => bytes,
+            None => {
+                // Not on disk: fetch the application archive from the original
+                // efbX backend, decrypt it, and cache it in memory.
+                let Some(origin) = self.remote_origin.as_deref() else {
+                    return Ok(ArchiveLookup::Missing);
+                };
+                let Some(client) = self.remote_client.as_ref() else {
+                    return Ok(ArchiveLookup::Missing);
+                };
+                if key_bytes.is_none() {
+                    return Ok(ArchiveLookup::Missing);
+                };
+                let url = format!("{origin}{app_name}/app.bin");
+                let response = client
+                    .get(&url)
+                    .send()
+                    .await
+                    .map_err(|error| ArchiveError::InvalidZip(error.to_string()))?;
+                if response.status() == reqwest::StatusCode::NOT_FOUND {
+                    return Ok(ArchiveLookup::Missing);
+                }
+                if !response.status().is_success() {
+                    return Err(ArchiveError::InvalidZip(format!(
+                        "remote backend answered {}",
+                        response.status()
+                    )));
+                }
+                response
+                    .bytes()
+                    .await
+                    .map_err(|error| ArchiveError::InvalidZip(error.to_string()))?
+                    .to_vec()
+            }
         };
-        if key.is_none() && !has_zip_signature(&archive_path).await? {
-            return Ok(ArchiveLookup::Missing);
-        }
-        let raw_archive = tokio::fs::read(&archive_path).await?;
+
         let decoded = tokio::task::spawn_blocking(move || {
-            decode_archive_bytes(raw_archive, key.as_deref().map(Vec::as_slice))
+            decode_archive_bytes(raw_archive, key_bytes.as_deref())
         })
         .await
         .map_err(|error| ArchiveError::InvalidZip(error.to_string()))??;
@@ -360,6 +434,73 @@ impl AppArchiveStore {
             Some(bytes) => Ok(ArchiveLookup::Found(bytes)),
             None => Ok(ArchiveLookup::Missing),
         }
+    }
+
+    /// Fetches a plain static asset (script, stylesheet, image, HTML) from the
+    /// original efbX backend and caches it locally under the data root.
+    ///
+    /// Returns `None` when the original backend does not know the asset.
+    pub(crate) async fn fetch_plain_asset(
+        &self,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>, ArchiveError> {
+        let Some(origin) = self.remote_origin.as_deref() else {
+            return Ok(None);
+        };
+        let Some(client) = self.remote_client.as_ref() else {
+            return Ok(None);
+        };
+
+        // Check the local cache first.
+        let cache_path = self.remote_cache_path(path);
+        if cache_path.is_file() {
+            if let Ok(bytes) = tokio::fs::read(&cache_path).await {
+                return Ok(Some(bytes));
+            }
+        }
+
+        let url = format!("{origin}{path}");
+        let response = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|error| ArchiveError::InvalidZip(error.to_string()))?;
+
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(ArchiveError::InvalidZip(format!(
+                "remote backend answered {}",
+                response.status()
+            )));
+        }
+
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| ArchiveError::InvalidZip(error.to_string()))?
+            .to_vec();
+
+        // Cache locally for subsequent requests.
+        let _ = self.cache_plain_asset(path, &bytes);
+
+        Ok(Some(bytes))
+    }
+
+    /// The local cache path for a remotely fetched asset.
+    fn remote_cache_path(&self, path: &str) -> PathBuf {
+        let cache_root = self.cache_dir.as_deref().unwrap_or_else(|| Path::new("."));
+        cache_root.join(path)
+    }
+
+    /// Caches a remotely fetched plain asset to the local cache directory.
+    fn cache_plain_asset(&self, path: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let cache_path = self.remote_cache_path(path);
+        if let Some(parent) = cache_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(cache_path, bytes)
     }
 
     /// Discovers locally installed applications from their archive or folder
@@ -648,7 +789,7 @@ async fn has_zip_signature(path: &Path) -> Result<bool, std::io::Error> {
 
 /// Decodes a plain ZIP archive directly, or decrypts an AES-CBC `app.bin` when
 /// a session key is configured.
-fn decode_archive_bytes(
+pub(crate) fn decode_archive_bytes(
     bytes: Vec<u8>,
     key: Option<&[u8]>,
 ) -> Result<Option<(DecodedArchive, bool)>, ArchiveError> {
