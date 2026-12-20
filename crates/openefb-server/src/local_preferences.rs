@@ -605,7 +605,7 @@ pub(crate) async fn privacy(
             }
         };
 
-        for field in ["aggregateUsage", "crashDiagnostics"] {
+        for field in ["aggregateUsage", "crashDiagnostics", "updateChecks"] {
             let Some(value) = input.get(field) else {
                 continue;
             };
@@ -629,7 +629,6 @@ pub(crate) async fn privacy(
             .or_insert_with(|| Value::String(now_utc()));
         consent.insert("essentialStorage".to_owned(), Value::Bool(true));
         consent.insert("licenceChecks".to_owned(), Value::Bool(true));
-        consent.insert("updateChecks".to_owned(), Value::Bool(true));
         consent.insert("localConnectorCommunication".to_owned(), Value::Bool(true));
         consent.insert("updatedAtUtc".to_owned(), Value::String(now_utc()));
 
@@ -667,7 +666,10 @@ fn privacy_payload(consent: &Map<String, Value>) -> Value {
         "required": {
             "essentialStorage": true,
             "licenceChecks": true,
-            "updateChecks": true,
+            "updateChecks": consent
+                .get("updateChecks")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             "localConnectorCommunication": true,
         },
     })

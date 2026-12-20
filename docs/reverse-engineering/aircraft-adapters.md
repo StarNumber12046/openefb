@@ -408,6 +408,130 @@ entries do not raise the zero fuel weight, it sets the capacity of the
 aircraft to the amount that it observed, publishes the state `capacity_limited`
 and answers with `capacityLimited` true.
 
+### The iniBuilds A380
+
+The A380 carries its load in ten payload stations: the stations 3 to 5 are its
+holds and the stations 6 to 12 are its cabins. `ConfigureIniA380StationDistribution`
+(6034) refuses an aircraft whose stations do not match that set:
+
+> The A380 did not report its expected passenger/cargo stations (3–12).
+
+The distribution of the load over the cabins depends on the number of the
+passengers. `Scale` (6066) gives the business class the share
+`0.185 × Scale(passengers, 250, 0.35)` and the premium class the share
+`0.115 × Scale(passengers, 200, 0.5)`; the economy class carries the rest.
+The business class is divided over the stations 6 to 8 with the shares 0.028,
+0.12 and 0.037, the premium class keeps the station 9, and the economy class is
+divided over the stations 10 to 12 with the shares 0.273, 0.257 and 0.17 of
+its own weight. The cargo keeps the fixed shares 0.58, 0.4 and 0.02 over the
+stations 3 to 5.
+
+The instant flow of the route (39992) has three branches:
+
+* A safe reset of the aircraft (`safeAircraftReset`) is only accepted with a
+  split of the passengers and the cargo, without a zero fuel weight and with a
+  payload of zero. The original writes zero into the stations 3 to 12, repeats
+  the write every three seconds and gives up after fifteen seconds with the
+  message *A380 passenger/cargo stations did not confirm empty within 15
+  seconds.* The answer names the strategy `iniA380EmptyPayloadStations` and
+  reports `payloadStationsCleared` true.
+* An order without a zero fuel weight needs a fresh snapshot of the aircraft
+  that holds the stations 3 to 12, else the original throws *Fresh A380
+  station weights are required before loading payload.* The fixed weight of the
+  aircraft is its zero fuel weight without the stations 3 to 12, and the
+  target of the order is that fixed weight plus the payload of the order.
+* An order without a split derives the number of the passengers from the
+  flexible weight of the load: `min(484, ceil(flexibleKg × 0.42 / 79.37867))`.
+  The cargo carries the 58 percent of the flexible weight that is left.
+
+The load is then matched with the target. The original divides the flexible
+weight between the passengers and the cargo in the share that the order asked
+for (`ReconcilePayloadSplitToTarget` 39124), writes the stations and waits for
+the load of the aircraft to settle — at most five seconds, a reading must hold
+for a second within half a kilogram. It corrects the load once when the
+aircraft does not reach the target within one kilogram and gives up with the
+state `capacity_limited` when the aircraft does not move any more.
+
+The route answers with the fields `success`, `route`, `routeLabel`,
+`inputMode`, `plannedZfwKg`, `appliedZfwKg`, `appliedPayloadKg`,
+`passengerCount`, `passengerWeightPerPersonKg`, `passengerWeightKg`,
+`cargoWeightKg`, `zfwMatched` — always true — and `zfwToleranceKg` — 1.0.
+
+### The iFly 737 MAX
+
+`DeriveIfly737MaxZfwSplit` (5686) divides the load of an order that names a
+zero fuel weight without a split: the number of the passengers is
+`floor(payloadKg / 108)` clamped to the capacity of the aircraft, every
+passenger weighs 88 kilograms and the cargo carries the rest of the load.
+
+The capacity of the aircraft is the sum of the capacities of its seven cabins.
+The 8-200 holds 13, 32, 38, 30, 26, 25 and 25 passengers
+(`Ifly737Max8PassengerStationCapacities` 2486) and the aircraft whose folder
+is `ifly 737-max8200` holds 20, 30, 42, 30, 29, 22 and 24
+(`Ifly737Max8200PassengerStationCapacities` 2488). `IsIfly737Max8200Loaded`
+(5640) recognizes that aircraft by its folder.
+
+`AllocateIfly737MaxPassengers` (5696) divides the passengers over the cabins.
+The 8-200 fills the cabin with the fewest passengers first and keeps the order
+of the cabins 2, 3, 1, 4, 5, 6, 0. The 8200 divides the passengers in
+proportion to the capacity of the cabins and corrects the remainder in the
+order 0, 6, 5, 4, 3, 2, 1; it refuses the aircraft when the remainder cannot
+be corrected:
+
+> iFly MAX 8-200 passenger allocation could not be reconciled.
+
+`BuildIfly737MaxStationWeights` (5748) writes 88 kilograms for every passenger
+into the stations 1 to 7 and splits the cargo between the forward hold — the
+station 8, 41.77 percent — and the aft hold, the station 9. The original
+writes the nine stations in one structure of the simulator
+(`SetIfly737MaxPayloadStationWeightsKgCore` 15150), which refuses a missing
+station with the message *iFly MAX payload requires valid station weights for
+stations 1-9.*
+
+An order that names no zero fuel weight falls to the generic stations of the
+simulator, exactly like the original.
+
+The route answers with the same fields as the A380.
+
+### The Fenix aircraft
+
+`ApplyFenixGraphQlPayloadAsync` (4804) writes the load of the aircraft
+through the GraphQL service of the simulator:
+
+1. it reads the capacity of the cabin — the sum of the capacities of the four
+   zones of the cabin, rounded away from zero. A capacity that is not between
+   one and three hundred fails with *Fenix did not report a valid passenger
+   capacity.* (`GetFenixPassengerCapacityAsync` 4547),
+2. it clamps the number of the passengers of the order to that capacity,
+3. it reads the seats that the electronic flight bag booked
+   (`fenix.efb.passengers.booked.string`). The layout must hold one entry for
+   every seat or one hundred and eighty entries, and every entry must be
+   `true` or `false`, else the original throws *Fenix's booked-seat layout is
+   unavailable or invalid. No replacement seating plan was generated.*
+   (`EnsureFenixBookedSeatLayoutAsync` 4693),
+4. it refuses an order that asks for more passengers than the aircraft booked:
+   *Fenix has {the booked seats} booked seats but efbX requested {the applied
+   occupants} occupants.*,
+5. it fills the cabin from the front and from the back of the booked seats
+   (`GetFenixPlannedSeatLoadingOrderAsync` 4718) and writes the seats and the
+   three holds with one mutation, `EfbxSetPayload`: the seats of the cabin
+   (`aircraft.passengers.seatOccupation.string`), the forward hold
+   (`aircraft.cargo.forward.amount`), the aft hold
+   (`aircraft.cargo.aft.amount`) and the bulk hold
+   (`aircraft.cargo.bulk.amount`). The cargo is divided with the shares
+   0.423728813559322, 0.423728813559322 and 0.15254237288135594. The original
+   does not read the answer of the write back.
+
+The route answers with the fields `success`, `aircraftTitle`, `route`,
+`routeLabel`, `matchedBy`, `strategy` — `fenixGraphQlLoadedPayload` —
+`inputMode`, `plannedZfwKg`, `requestedPassengerCount`,
+`appliedPassengerCount`, `passengerCapacity`, `passengerWeightPerPersonKg`,
+`estimatedPassengerWeightKg`, `cargoWeightKg`, `forwardCargoKg`, `aftCargoKg`,
+`bulkCargoKg`, `estimatedPayloadKg` and `passengerCountClamped`.
+
+An order that names no split of the passengers and the cargo falls to the
+generic stations of the simulator, exactly like the original.
+
 ## `POST /ini/setfuel`
 
 The route writes the total fuel of the aircraft. The body is a dictionary of
@@ -540,10 +664,11 @@ aircraft, the FS Labs aircraft, the Fenix aircraft, the PMDG 737, the PMDG
 777 and the TFDi MD-11.
 
 The port writes the payload of the TFDi MD-11, the iniBuilds A350, the
-BlueBird 757 and the PMDG 737. The adapters of the iniBuilds A380, of the
-iFly 737 MAX and of the Fenix aircraft are not ported yet: the route of the
-payload answers `409` with the error `payload_set_failed` and the detail
-*The payload adapter of the route '<the route>' is not available yet.*
+iniBuilds A380, the BlueBird 757, the iFly 737 MAX, the Fenix aircraft and the
+PMDG 737. The adapters follow the flow of the original: the A380 and the iFly
+737 MAX write into the stations of the aircraft, the Fenix aircraft writes
+through the GraphQL service of the simulator and the other three hand the load
+to the aircraft itself.
 
 The port speaks the CommBus of the simulator through the native call of the
 library of Microsoft Flight Simulator 2024. The export of the call is
@@ -570,7 +695,7 @@ does. The transport of the simulator reads the screen of the CDU through the
 client data of the simulator and sends the keys of the CDU as the events of
 the aircraft.
 
-The port differs from the original in three points of the payload:
+The port differs from the original in these points of the payload:
 
 * it reads the zero fuel weight that the aircraft reports as the empty weight
   of the aircraft plus the sum of the weights of its payload stations, while
@@ -579,5 +704,11 @@ The port differs from the original in three points of the payload:
   that takes the load itself, while the original publishes the progress only
   in its progressive flows,
 * it does not watch the capacity of the PMDG 737, so the state
-  `capacity_limited` of that aircraft is not published.
+  `capacity_limited` of that aircraft is not published,
+* it writes the nine stations of the iFly 737 MAX one by one, while the
+  original writes them in one structure of the simulator,
+* it does not check that the reading of the stations of the A380 is fresh,
+  because the seam of the aircraft does not carry the time of the reading.
+  The reset of the A380 therefore accepts a reading that the original would
+  refuse as stale.
 

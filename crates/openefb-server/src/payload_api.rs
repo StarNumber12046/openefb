@@ -108,6 +108,9 @@ pub(crate) async fn payload_set(
 
     let empty_weight_kg = ops.empty_weight_kg();
     let input_mode = payload_input_mode(&order);
+    let has_split_mode = order.passenger_weight_kg.is_some()
+        || order.passenger_count.is_some()
+        || order.cargo_weight_kg.is_some();
 
     if order.zfw_kg.is_some() && routes.payload_route != "fenix_graphql" {
         let zfw_kg = order.zfw_kg.unwrap_or_default();
@@ -130,8 +133,16 @@ pub(crate) async fn payload_set(
     // The original chooses the adapter of the payload with the route of the
     // loaded aircraft. Only the generic stations of the simulator write into
     // the stations of the aircraft; the other adapters hand the load to the
-    // aircraft itself.
-    if routes.payload_route != GENERIC_PAYLOAD_ROUTE {
+    // aircraft itself. The Fenix aircraft keeps its load in the service of
+    // the simulator, so an order that names no split of passengers and cargo
+    // falls back to the generic stations. The iFly 737 MAX writes its own
+    // stations only when the order names a zero fuel weight.
+    let uses_fenix_graphql = routes.payload_route == aircraft_payload::FENIX_GRAPHQL_PAYLOAD_ROUTE;
+    let uses_ifly_737max = routes.payload_route == aircraft_payload::IFLY_737MAX_PAYLOAD_ROUTE;
+    let uses_generic_stations = routes.payload_route == GENERIC_PAYLOAD_ROUTE
+        || (uses_fenix_graphql && !has_split_mode)
+        || (uses_ifly_737max && order.zfw_kg.is_none());
+    if !uses_generic_stations {
         return aircraft_payload_response(&state, &ops, &order, &routes, &payload).await;
     }
 
@@ -142,10 +153,6 @@ pub(crate) async fn payload_set(
             "The aircraft did not report any writable payload stations.",
         );
     }
-
-    let has_split_mode = order.passenger_weight_kg.is_some()
-        || order.passenger_count.is_some()
-        || order.cargo_weight_kg.is_some();
 
     let mut assignments: Vec<(i64, f64)> = Vec::new();
     if has_split_mode {
@@ -309,11 +316,12 @@ async fn aircraft_payload_response(
     let empty_weight_kg = ops.empty_weight_kg();
     let requested_payload_kg = requested_payload_kg(order, empty_weight_kg);
     let input_mode = payload_input_mode(order);
+    let safe_reset = payload.get("safeAircraftReset").and_then(Value::as_bool) == Some(true);
 
     // The original resets the level of the load of the PMDG 737 when the
     // order asks for a safe reset of the aircraft.
     if routes.payload_route == aircraft_payload::PMDG_737_PAYLOAD_ROUTE
-        && payload.get("safeAircraftReset").and_then(Value::as_bool) == Some(true)
+        && safe_reset
         && order.zfw_kg.is_none()
         && requested_payload_kg == 0.0
     {
@@ -330,6 +338,50 @@ async fn aircraft_payload_response(
         }));
     }
 
+    // The original empties the passenger and cargo stations of the A380 when
+    // the order asks for a safe reset of the aircraft. It accepts the reset
+    // only when the order names a split of passengers and cargo.
+    if routes.payload_route == aircraft_payload::INIBUILDS_A380_PAYLOAD_ROUTE
+        && safe_reset
+        && order.zfw_kg.is_none()
+        && requested_payload_kg == 0.0
+        && (order.passenger_weight_kg.is_some()
+            || order.passenger_count.is_some()
+            || order.cargo_weight_kg.is_some())
+    {
+        if let Err(error) = aircraft_payload::empty_a380_payload_stations(ops).await {
+            return payload_error_response(error);
+        }
+        return json_response(json!({
+            "success": true,
+            "route": routes.payload_route,
+            "routeLabel": routes.payload_label,
+            "strategy": "iniA380EmptyPayloadStations",
+            "passengerCount": 0,
+            "cargoWeightKg": 0,
+            "payloadStationsCleared": true,
+        }));
+    }
+
+    // The original refuses to load the cabin of the Fenix aircraft while a
+    // boarding operation owns its seats.
+    if routes.payload_route == aircraft_payload::FENIX_GRAPHQL_PAYLOAD_ROUTE {
+        let boarding_owns_seats = state.gsx_fuel_job().job().is_some_and(|job| {
+            job.active && matches!(job.payload_phase.as_str(), "loading" | "preparing")
+        });
+        if boarding_owns_seats {
+            return error_response(
+                StatusCode::CONFLICT,
+                json!({
+                    "success": false,
+                    "error": "fenix_boarding_in_progress",
+                    "detail": "Passenger seats are managed by the active boarding operation.",
+                }),
+            );
+        }
+    }
+
+    let snapshot = state.sim_state.snapshot();
     let context = aircraft_payload::PayloadContext {
         route: routes.payload_route,
         label: &routes.payload_label,
@@ -337,6 +389,9 @@ async fn aircraft_payload_response(
         input_mode: input_mode.name(),
         empty_weight_kg,
         requested_payload_kg,
+        passenger_station_indices: &routes.passenger_station_indices,
+        cargo_station_indices: &routes.cargo_station_indices,
+        aircraft_folder: snapshot.aircraft_folder.as_deref(),
     };
     let outcome = match aircraft_payload::apply(
         ops,
@@ -344,6 +399,7 @@ async fn aircraft_payload_response(
         &context,
         manual_pmdg_unit_is_kg(payload),
         &state.fueling_status(),
+        state.fenix.as_ref(),
     )
     .await
     {

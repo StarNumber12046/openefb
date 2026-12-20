@@ -2727,6 +2727,32 @@ const TEST_AIRCRAFT_PROFILES: &str = r#"{
       "fuel": { "route": "pmdg_737", "gsxRefuelRateKgPerMinute": 1200 },
       "payload": { "route": "pmdg_737_cdu_zfw" },
       "aircraftFolderContains": [ "pmdg-737" ]
+    },
+    {
+      "name": "iniBuilds A380",
+      "fuel": { "route": "inibuilds_setfuel" },
+      "payload": {
+        "route": "inibuilds_a380_stations",
+        "passengerStationIndices": [ 6, 7, 8, 9, 10, 11, 12 ],
+        "cargoStationIndices": [ 3, 4, 5 ]
+      },
+      "aircraftFolderContains": [ "inibuilds", "a380" ]
+    },
+    {
+      "name": "iFly 737 MAX 8",
+      "fuel": { "route": "ifly_737max", "gsxRefuelRateKgPerMinute": 1200 },
+      "payload": {
+        "route": "ifly_737max_zfw",
+        "passengerStationIndices": [ 1, 2, 3, 4, 5, 6, 7 ],
+        "cargoStationIndices": [ 8, 9 ]
+      },
+      "aircraftFolderContains": [ "ifly" ]
+    },
+    {
+      "name": "Fenix",
+      "fuel": { "route": "fenix_graphql", "gsxRefuelRateKgPerMinute": 1200 },
+      "payload": { "route": "fenix_graphql" },
+      "aircraftFolderContains": [ "fenix" ]
     }
   ]
 }"#;
@@ -2735,7 +2761,8 @@ const TEST_AIRCRAFT_PROFILES: &str = r#"{
 struct FakeAircraft {
     title: String,
     tanks: Vec<openefb_server::aircraft_ops::FuelTankStatus>,
-    stations: Vec<openefb_server::PayloadStation>,
+    stations: std::sync::Mutex<Vec<openefb_server::PayloadStation>>,
+    tracks_payload_stations: bool,
     written_fuel: std::sync::Mutex<Vec<(String, f64)>>,
     written_payload: std::sync::Mutex<Vec<(i64, f64)>>,
     written_variables: std::sync::Mutex<Vec<(String, f64)>>,
@@ -2775,7 +2802,7 @@ impl FakeAircraft {
                     level_kg: 1000.0,
                 },
             ],
-            stations: vec![
+            stations: std::sync::Mutex::new(vec![
                 openefb_server::PayloadStation {
                     index: 1,
                     name: "Cabin 1".to_owned(),
@@ -2786,7 +2813,8 @@ impl FakeAircraft {
                     name: "Cargo 1".to_owned(),
                     weight_pounds: 0.0,
                 },
-            ],
+            ]),
+            tracks_payload_stations: false,
             written_fuel: std::sync::Mutex::new(Vec::new()),
             written_payload: std::sync::Mutex::new(Vec::new()),
             written_variables: std::sync::Mutex::new(Vec::new()),
@@ -2897,6 +2925,22 @@ impl FakeAircraft {
         let mut current = self.zfw_kg.lock().expect("lock the weight of the aircraft");
         *current = Some(zfw_kg);
         drop(current);
+        self
+    }
+
+    /// Gives the fake aircraft the stations of an aircraft.
+    ///
+    /// The original reads the stations of the aircraft out of the simulator.
+    /// The fake aircraft keeps the weight that the adapter wrote into them,
+    /// so that it reports the load that it carries.
+    fn with_payload_stations(mut self, stations: Vec<openefb_server::PayloadStation>) -> Self {
+        let mut current = self
+            .stations
+            .lock()
+            .expect("lock the stations of the aircraft");
+        *current = stations;
+        drop(current);
+        self.tracks_payload_stations = true;
         self
     }
 
@@ -3171,13 +3215,18 @@ impl openefb_server::AircraftOps for FakeAircraft {
 
     fn payload_stations(&self) -> Vec<openefb_server::aircraft_ops::PayloadStationInfo> {
         self.stations
-            .iter()
-            .map(|station| openefb_server::aircraft_ops::PayloadStationInfo {
-                index: station.index,
-                name: station.name.clone(),
-                weight_kg: station.weight_pounds * 0.453_592_37,
+            .lock()
+            .map(|stations| {
+                stations
+                    .iter()
+                    .map(|station| openefb_server::aircraft_ops::PayloadStationInfo {
+                        index: station.index,
+                        name: station.name.clone(),
+                        weight_kg: station.weight_pounds * 0.453_592_37,
+                    })
+                    .collect()
             })
-            .collect()
+            .unwrap_or_default()
     }
 
     fn empty_weight_kg(&self) -> f64 {
@@ -3185,8 +3234,20 @@ impl openefb_server::AircraftOps for FakeAircraft {
     }
 
     fn payload_kg(&self) -> f64 {
-        // The original reads the weight balance of the aircraft, so the fake
-        // aircraft reports the zero fuel weight that the test gave it.
+        if self.tracks_payload_stations {
+            // The original reads the weight balance of the aircraft, so the
+            // fake aircraft reports the load that its stations carry.
+            return self
+                .stations
+                .lock()
+                .map(|stations| {
+                    stations
+                        .iter()
+                        .map(|station| station.weight_pounds * 0.453_592_37)
+                        .sum()
+                })
+                .unwrap_or_default();
+        }
         self.zfw_kg
             .lock()
             .map(|zfw| zfw.unwrap_or(0.0) - 40_000.0)
@@ -3214,6 +3275,15 @@ impl openefb_server::AircraftOps for FakeAircraft {
         Box::pin(async move {
             if let Ok(mut written) = self.written_payload.lock() {
                 written.push((index, weight_kg));
+            }
+            if self.tracks_payload_stations {
+                if let Ok(mut stations) = self.stations.lock() {
+                    if let Some(station) =
+                        stations.iter_mut().find(|station| station.index == index)
+                    {
+                        station.weight_pounds = weight_kg / 0.453_592_37;
+                    }
+                }
             }
             Ok(())
         })
@@ -4272,24 +4342,277 @@ fn writes_the_zero_fuel_weight_of_the_pmdg_737_through_its_cdu() {
 fn refuses_the_payload_of_an_aircraft_whose_adapter_is_not_ported() {
     let frontend = TestFrontend::create();
     let (mut server, _aircraft) = start_with_adapter_aircraft(&frontend, "fenix");
+    // The original answers the Fenix aircraft with the service of the
+    // simulator of the aircraft. The port needs that service too.
+    server.set_fenix_graphql_url(Some("http://127.0.0.1:1/graphql".to_owned()));
     let token = shell_token(&server);
 
-    // The original answers the Fenix aircraft with its own service of the
-    // boarding of the passengers. The port does not port that service yet.
     let response = http_post(
         server.local_addr,
         "/efbx/setpayload",
         &[("X-EFBX-Access", &token)],
         br#"{"passengerCount": 10, "cargoWeightKg": 1000}"#,
     );
-    assert_eq!(response.status, 409);
+    assert_eq!(response.status, 503);
     let body: serde_json::Value = serde_json::from_slice(&response.body).expect("valid error JSON");
     assert_eq!(body["success"], serde_json::json!(false));
-    assert_eq!(body["error"], serde_json::json!("payload_set_failed"));
+    assert_eq!(
+        body["error"],
+        serde_json::json!("fenix_graphql_unavailable")
+    );
     assert!(body["detail"]
         .as_str()
         .expect("the message of the failure")
-        .contains("fenix_graphql"));
+        .contains("The Fenix service on localhost:8083 could not be reached."));
+
+    server.shutdown();
+}
+
+/// The payload stations of the iniBuilds A380.
+///
+/// The original reads the stations of the aircraft out of the simulator. The
+/// A380 holds its cargo in the stations three to five and its passengers in
+/// the stations six to twelve.
+fn a380_payload_stations() -> Vec<openefb_server::PayloadStation> {
+    (3..=12)
+        .map(|index| openefb_server::PayloadStation {
+            index,
+            name: if index <= 5 {
+                format!("Hold {index}")
+            } else {
+                format!("Cabin {index}")
+            },
+            weight_pounds: 0.0,
+        })
+        .collect()
+}
+
+/// The payload stations of the iFly 737 MAX.
+///
+/// The original reads the stations of the aircraft out of the simulator. The
+/// iFly 737 MAX holds its passengers in the stations one to seven and its
+/// cargo in the stations eight and nine.
+fn ifly_payload_stations() -> Vec<openefb_server::PayloadStation> {
+    (1..=9)
+        .map(|index| openefb_server::PayloadStation {
+            index,
+            name: if index <= 7 {
+                format!("Cabin {index}")
+            } else {
+                format!("Hold {index}")
+            },
+            weight_pounds: 0.0,
+        })
+        .collect()
+}
+
+#[test]
+fn writes_the_payload_of_the_inibuilds_a380_into_its_stations() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_payload_aircraft(
+        &frontend,
+        "inibuilds-a380",
+        FakeAircraft::new().with_payload_stations(a380_payload_stations()),
+    );
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"payloadWeightKg": 10000}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid payload JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["route"], serde_json::json!("inibuilds_a380_stations"));
+    assert_eq!(body["routeLabel"], serde_json::json!("iniBuilds A380"));
+    assert_eq!(body["inputMode"], serde_json::json!("totalPayload"));
+    // The original derives the zero fuel weight of the order out of the
+    // weight that the aircraft carries outside of its stations.
+    assert_eq!(body["plannedZfwKg"], serde_json::json!(50000.0));
+    assert_eq!(body["appliedZfwKg"], serde_json::json!(50000.0));
+    assert_eq!(body["appliedPayloadKg"], serde_json::json!(10000.0));
+    // The original divides the flexible weight of the load between the
+    // passengers and the cargo.
+    assert_eq!(body["passengerCount"], serde_json::json!(53));
+    assert_eq!(body["zfwMatched"], serde_json::json!(true));
+    assert_eq!(body["zfwToleranceKg"], serde_json::json!(1.0));
+
+    // The original writes the load into the ten stations of the aircraft.
+    let writes = aircraft
+        .written_payload
+        .lock()
+        .map(|payload| payload.clone())
+        .unwrap_or_default();
+    assert_eq!(writes.len(), 10);
+    let total = writes.iter().map(|(_, weight)| *weight).sum::<f64>();
+    assert!((total - 10_000.0).abs() < 0.001);
+    for index in 3..=12 {
+        assert!(
+            writes.iter().any(|(written, _)| *written == index),
+            "the station {index}: {writes:?}"
+        );
+    }
+
+    // The original publishes the state of the zero fuel weight, so that the
+    // route of the state of the fuel may show it.
+    let status = http_request(
+        server.local_addr,
+        "GET",
+        "/efbx/simdata/fuelingstatus",
+        &[("X-EFBX-Access", &token)],
+    );
+    assert_eq!(status.status, 200);
+    let state: serde_json::Value =
+        serde_json::from_slice(&status.body).expect("valid fueling status JSON");
+    assert_eq!(state["PayloadZfw"]["State"], serde_json::json!("matched"));
+    assert_eq!(
+        state["PayloadRoute"],
+        serde_json::json!("inibuilds_a380_stations")
+    );
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_payload_of_the_ifly_737_max_into_its_stations() {
+    let frontend = TestFrontend::create();
+    let (mut server, aircraft) = start_with_payload_aircraft(
+        &frontend,
+        "ifly-737-max",
+        FakeAircraft::new().with_payload_stations(ifly_payload_stations()),
+    );
+    let token = shell_token(&server);
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"zfwKg": 50000}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid payload JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["route"], serde_json::json!("ifly_737max_zfw"));
+    assert_eq!(body["routeLabel"], serde_json::json!("iFly 737 MAX 8"));
+    assert_eq!(body["inputMode"], serde_json::json!("zfw"));
+    assert_eq!(body["plannedZfwKg"], serde_json::json!(50000.0));
+    assert_eq!(body["appliedZfwKg"], serde_json::json!(50000.0));
+    assert_eq!(body["appliedPayloadKg"], serde_json::json!(10000.0));
+    // The original gives every passenger eighty-eight kilograms and divides
+    // the load of the order by the weight that it shares between a passenger
+    // and the cargo.
+    assert_eq!(body["passengerCount"], serde_json::json!(92));
+    assert_eq!(body["passengerWeightPerPersonKg"], serde_json::json!(88.0));
+    assert_eq!(body["zfwMatched"], serde_json::json!(true));
+    assert_eq!(body["zfwToleranceKg"], serde_json::json!(1.0));
+
+    // The original writes the nine stations of the aircraft in one structure
+    // of the simulator. The port writes them one by one.
+    let writes = aircraft
+        .written_payload
+        .lock()
+        .map(|payload| payload.clone())
+        .unwrap_or_default();
+    assert_eq!(writes.len(), 9);
+    let total = writes.iter().map(|(_, weight)| *weight).sum::<f64>();
+    assert!((total - 10_000.0).abs() < 0.001);
+    let passengers = writes
+        .iter()
+        .filter(|(index, _)| *index <= 7)
+        .map(|(_, weight)| *weight)
+        .sum::<f64>();
+    assert!((passengers - 92.0 * 88.0).abs() < 0.001);
+    let forward = writes
+        .iter()
+        .find(|(index, _)| *index == 8)
+        .map(|(_, weight)| *weight)
+        .expect("the forward hold");
+    assert!((forward - 1_904.0 * 0.417_747_358_309_318).abs() < 0.001);
+
+    server.shutdown();
+}
+
+#[test]
+fn writes_the_payload_of_the_fenix_aircraft_through_its_service() {
+    let frontend = TestFrontend::create();
+    let (mut server, _aircraft) =
+        start_with_payload_aircraft(&frontend, "fenix-aircraft", FakeAircraft::new());
+    let token = shell_token(&server);
+
+    // The original reads the capacity of the cabin and the seats that its
+    // electronic flight bag booked before it writes the load.
+    let booked = std::iter::once("true".to_owned())
+        .chain(std::iter::repeat_n("true".to_owned(), 3))
+        .chain(std::iter::repeat_n("false".to_owned(), 176))
+        .collect::<Vec<_>>()
+        .join(",");
+    let service = MockFenix::start(vec![
+        (
+            "EfbxPassengerCapacity".to_owned(),
+            r#"{"data":{"dataRef":{"z1":{"value":180},"z2":{"value":0},"z3":{"value":0},"z4":{"value":0}}}}"#
+                .to_owned(),
+        ),
+        (
+            "fenix.efb.passengers.booked.string".to_owned(),
+            format!(r#"{{"data":{{"dataRef":{{"booked":{{"value":"{booked}"}}}}}}}}"#),
+        ),
+        (
+            "EfbxSetPayload".to_owned(),
+            r#"{"data":{"dataRef":{"passengers":"true","forwardCargo":1,"aftCargo":1,"bulkCargo":1}}}"#
+                .to_owned(),
+        ),
+    ]);
+    server.set_fenix_graphql_url(Some(format!("http://{}/graphql", service.address)));
+
+    let response = http_post(
+        server.local_addr,
+        "/efbx/setpayload",
+        &[("X-EFBX-Access", &token)],
+        br#"{"passengerCount": 4, "cargoWeightKg": 1000}"#,
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid payload JSON");
+    assert_eq!(body["success"], serde_json::json!(true));
+    assert_eq!(body["route"], serde_json::json!("fenix_graphql"));
+    assert_eq!(
+        body["strategy"],
+        serde_json::json!("fenixGraphQlLoadedPayload")
+    );
+    assert_eq!(body["inputMode"], serde_json::json!("passengerCargoSplit"));
+    assert_eq!(body["requestedPassengerCount"], serde_json::json!(4));
+    assert_eq!(body["appliedPassengerCount"], serde_json::json!(4));
+    assert_eq!(body["passengerCapacity"], serde_json::json!(180));
+    assert_eq!(body["passengerCountClamped"], serde_json::json!(false));
+    // The original splits the cargo between the three holds of the aircraft.
+    assert_eq!(body["cargoWeightKg"], serde_json::json!(1000.0));
+    assert_eq!(body["forwardCargoKg"], serde_json::json!(423.7));
+    assert_eq!(body["aftCargoKg"], serde_json::json!(423.7));
+    assert_eq!(body["bulkCargoKg"], serde_json::json!(152.5));
+
+    // The original writes the seats of the cabin and the weight of the three
+    // holds with one mutation.
+    let requests = service.requests();
+    let mutation = requests
+        .iter()
+        .find(|request| request.contains("EfbxSetPayload"))
+        .expect("the mutation of the load");
+    assert!(
+        mutation.contains(r#""occupiedSeats":"true,true,true,true,false"#),
+        "the seats of the cabin: {mutation}"
+    );
+    assert!(
+        mutation.contains(r#""forwardCargoKg":423.728813559322"#),
+        "the forward hold: {mutation}"
+    );
+    assert!(
+        mutation.contains(r#""bulkCargoKg":152.54237288135593"#),
+        "the bulk hold: {mutation}"
+    );
 
     server.shutdown();
 }
@@ -14673,7 +14996,14 @@ fn serves_the_consent_of_the_privacy() {
     assert_eq!(consent["aggregateUsage"], serde_json::json!(true));
     assert_eq!(consent["essentialStorage"], serde_json::json!(true));
     assert_eq!(consent["licenceChecks"], serde_json::json!(true));
-    assert_eq!(consent["updateChecks"], serde_json::json!(true));
+    assert_eq!(
+        consent
+            .get("updateChecks")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        false,
+        "update checks are skipped by default"
+    );
     assert_eq!(
         consent["localConnectorCommunication"],
         serde_json::json!(true)

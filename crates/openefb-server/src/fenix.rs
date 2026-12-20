@@ -139,6 +139,31 @@ const BOOKED_LOAD_QUERY: &str = "query { dataRef { id: dataRef(name: \"fenix.efb
 /// starts the import of the plan of SimBrief.
 const BOOKING_BEFORE_IMPORT_QUERY: &str = "query { dataRef { id: dataRef(name: \"fenix.efb.ui.appliedSimbriefPlanId\") { value } seats: dataRef(name: \"fenix.efb.passengers.booked.string\") { value } } }";
 
+/// The query that reads the seats that the electronic flight bag booked.
+///
+/// The original reads the layout of the booked seats before it starts the
+/// boarding, so that it does not move a passenger to another seat.
+const BOOKED_SEAT_LAYOUT_QUERY: &str =
+    "query { dataRef { booked: dataRef(name: \"fenix.efb.passengers.booked.string\") { value } } }";
+
+/// The mutation that writes the load of the Fenix aircraft.
+///
+/// The original writes the seats of the cabin and the weight of the three
+/// holds of the aircraft with one mutation.
+const SET_PAYLOAD_MUTATION: &str = "mutation EfbxSetPayload(
+  $occupiedSeats: String!,
+  $forwardCargoKg: Float!,
+  $aftCargoKg: Float!,
+  $bulkCargoKg: Float!
+) {
+  dataRef {
+    passengers: writeString(name: \"aircraft.passengers.seatOccupation.string\", value: $occupiedSeats)
+    forwardCargo: writeFloat(name: \"aircraft.cargo.forward.amount\", value: $forwardCargoKg)
+    aftCargo: writeFloat(name: \"aircraft.cargo.aft.amount\", value: $aftCargoKg)
+    bulkCargo: writeFloat(name: \"aircraft.cargo.bulk.amount\", value: $bulkCargoKg)
+  }
+}";
+
 /// The capacity of the fuel of a Fenix aircraft.
 ///
 /// The original reads the type of the aircraft and the number of its
@@ -218,24 +243,51 @@ impl FenixClient {
         variables: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let client = self.client().await?;
+        self.send_classified(query, variables, timeout)
+            .await
+            .map_err(|failure| failure.message().to_owned())
+    }
+
+    /// Sends a query to the service of the Fenix aircraft and tells why the
+    /// request failed.
+    ///
+    /// The original answers a request that cannot reach the service with a
+    /// status of `503` and a request that times out with a status of `504`.
+    /// A service that refuses the request fails the order of the caller.
+    pub async fn send_classified(
+        &self,
+        query: &str,
+        variables: Value,
+        timeout: Duration,
+    ) -> Result<Value, FenixFailure> {
+        let client = self.client().await.map_err(FenixFailure::Unavailable)?;
         let response = client
             .post(self.graphql_url())
             .timeout(timeout)
             .json(&json!({ "query": query, "variables": variables }))
             .send()
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| {
+                if error.is_timeout() {
+                    FenixFailure::Timeout(error.to_string())
+                } else {
+                    FenixFailure::Unavailable(error.to_string())
+                }
+            })?;
         let status = response.status();
-        let body = response.text().await.map_err(|error| error.to_string())?;
+        let body = response
+            .text()
+            .await
+            .map_err(|error| FenixFailure::Unavailable(error.to_string()))?;
         if !status.is_success() {
-            return Err(format!(
+            return Err(FenixFailure::Rejected(format!(
                 "Fenix GraphQL returned HTTP {}: {body}",
                 status.as_u16()
-            ));
+            )));
         }
-        let document: Value = serde_json::from_str(&body)
-            .map_err(|_| "Fenix GraphQL returned an invalid JSON response.".to_owned())?;
+        let document: Value = serde_json::from_str(&body).map_err(|_| {
+            FenixFailure::Rejected("Fenix GraphQL returned an invalid JSON response.".to_owned())
+        })?;
         if let Some(errors) = document.get("errors").and_then(Value::as_array) {
             if !errors.is_empty() {
                 let detail = errors
@@ -244,11 +296,11 @@ impl FenixClient {
                     .filter(|message| !message.trim().is_empty())
                     .collect::<Vec<_>>()
                     .join("; ");
-                return Err(if detail.is_empty() {
+                return Err(FenixFailure::Rejected(if detail.is_empty() {
                     "Fenix GraphQL rejected the request.".to_owned()
                 } else {
                     format!("Fenix GraphQL rejected the request: {detail}")
-                });
+                }));
             }
         }
         Ok(document)
@@ -516,11 +568,23 @@ impl FenixClient {
     /// refuses an aircraft that does not report a capacity between one and
     /// three hundred passengers.
     pub async fn passenger_capacity(&self) -> Result<i32, String> {
-        let document = self.send(PASSENGER_CAPACITY_QUERY, json!({})).await?;
+        self.passenger_capacity_classified()
+            .await
+            .map_err(|failure| failure.message().to_owned())
+    }
+
+    /// Reads the capacity of the cabin of the Fenix aircraft and tells why
+    /// the request failed.
+    pub async fn passenger_capacity_classified(&self) -> Result<i32, FenixFailure> {
+        let document = self
+            .send_classified(PASSENGER_CAPACITY_QUERY, json!({}), Duration::from_secs(15))
+            .await?;
         let values = document
             .get("data")
             .and_then(|data| data.get("dataRef"))
-            .ok_or_else(|| "Fenix did not return passenger capacity data.".to_owned())?;
+            .ok_or_else(|| {
+                FenixFailure::Rejected("Fenix did not return passenger capacity data.".to_owned())
+            })?;
         let capacity = ["z1", "z2", "z3", "z4"]
             .iter()
             .map(|key| {
@@ -533,7 +597,9 @@ impl FenixClient {
             .sum::<f64>();
         let capacity = round_away_from_zero(capacity) as i32;
         if capacity <= 0 || capacity > 300 {
-            return Err("Fenix did not report a valid passenger capacity.".to_owned());
+            return Err(FenixFailure::Rejected(
+                "Fenix did not report a valid passenger capacity.".to_owned(),
+            ));
         }
         Ok(capacity)
     }
@@ -598,6 +664,54 @@ impl FenixClient {
         }
         Ok(())
     }
+
+    /// Reads the seats that the electronic flight bag of the Fenix aircraft
+    /// booked.
+    ///
+    /// The original reads the layout of the booked seats before it starts the
+    /// boarding, so that it does not move a passenger to another seat.
+    pub async fn booked_seat_layout(&self) -> Result<Vec<String>, FenixFailure> {
+        let document = self
+            .send_classified(BOOKED_SEAT_LAYOUT_QUERY, json!({}), Duration::from_secs(15))
+            .await?;
+        let values = document
+            .get("data")
+            .and_then(|data| data.get("dataRef"))
+            .ok_or_else(|| {
+                FenixFailure::Rejected("Fenix did not return its booked-seat layout.".to_owned())
+            })?;
+        Ok(reference_text(values, "booked")
+            .unwrap_or_default()
+            .split(',')
+            .map(|seat| seat.trim().to_owned())
+            .collect())
+    }
+
+    /// Writes the load of the Fenix aircraft.
+    ///
+    /// The original writes the seats of the cabin and the weight of the three
+    /// holds of the aircraft with one mutation. It does not read the answer
+    /// of the write, so the port only reports a failure of the request.
+    pub async fn set_payload(
+        &self,
+        occupied_seats: &str,
+        forward_cargo_kg: f64,
+        aft_cargo_kg: f64,
+        bulk_cargo_kg: f64,
+    ) -> Result<(), FenixFailure> {
+        self.send_classified(
+            SET_PAYLOAD_MUTATION,
+            json!({
+                "occupiedSeats": occupied_seats,
+                "forwardCargoKg": forward_cargo_kg,
+                "aftCargoKg": aft_cargo_kg,
+                "bulkCargoKg": bulk_cargo_kg,
+            }),
+            Duration::from_secs(15),
+        )
+        .await
+        .map(|_| ())
+    }
 }
 
 /// The booking of the cabin of the Fenix aircraft.
@@ -609,6 +723,32 @@ pub struct FenixBookedLoad {
     pub planned_passengers: Option<f64>,
     /// The seats of the cabin, one entry for every seat.
     pub booked_seats: Vec<String>,
+}
+
+/// The failure of a request to the GraphQL service of the Fenix aircraft.
+///
+/// The original answers a request that cannot reach the service with a status
+/// of `503` and a request that times out with a status of `504`. A service
+/// that refuses the request fails the order of the caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FenixFailure {
+    /// The service could not be reached.
+    Unavailable(String),
+    /// The service did not answer in time.
+    Timeout(String),
+    /// The service refused the request.
+    Rejected(String),
+}
+
+impl FenixFailure {
+    /// The message of the failure.
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Unavailable(message) | Self::Timeout(message) | Self::Rejected(message) => {
+                message
+            }
+        }
+    }
 }
 
 /// Rounds a number away from zero.

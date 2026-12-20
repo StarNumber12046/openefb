@@ -195,7 +195,9 @@ wrote.
 
 The route chooses the adapter of the payload with the route that the profile
 of the loaded aircraft names. The four adapters that hand the load to the
-aircraft itself answer with their own fields.
+aircraft itself answer with their own fields, and so do the three adapters
+that write into the stations of the aircraft or through the service of the
+simulator.
 
 ### The absolute zero fuel weight
 
@@ -276,6 +278,65 @@ fields:
 
 The details of the four adapters are in [the adapters of the
 aircraft](aircraft-adapters.md).
+
+### The iniBuilds A380
+
+The route `inibuilds_a380_stations` writes the load of the aircraft into the
+stations three to twelve and answers with these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `route`, `routeLabel` | the adapter |
+| `inputMode` | the mode of the order |
+| `plannedZfwKg` | the zero fuel weight that the order asked for |
+| `appliedZfwKg` | the zero fuel weight that the aircraft reported |
+| `appliedPayloadKg` | the payload that the adapter wrote |
+| `passengerCount` | the number of the passengers of the load |
+| `passengerWeightPerPersonKg` | the weight of one passenger of the load |
+| `passengerWeightKg` | the weight of the passengers of the load |
+| `cargoWeightKg` | the weight of the cargo of the load |
+| `zfwMatched` | always true |
+| `zfwToleranceKg` | one kilogram |
+
+An order that asks for the reset of the aircraft, that names a split of the
+passengers and the cargo and that names no payload, answers with the strategy
+`iniA380EmptyPayloadStations` and the field `payloadStationsCleared` true,
+after the original emptied the ten stations of the aircraft.
+
+### The iFly 737 MAX
+
+The route `ifly_737max_zfw` writes the load of the aircraft into its nine
+stations and answers with the same fields as the A380. Every passenger of the
+aircraft weighs 88 kilograms and the cargo is divided between the forward hold
+and the aft hold.
+
+An order that names no zero fuel weight falls to the generic stations of the
+simulator, exactly like the original.
+
+### The Fenix aircraft
+
+The route `fenix_graphql` writes the load of the aircraft through the GraphQL
+service of the simulator and answers with these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `aircraftTitle` | the title of the loaded aircraft |
+| `route`, `routeLabel`, `matchedBy` | the adapter and the way it was found |
+| `strategy` | `fenixGraphQlLoadedPayload` |
+| `inputMode` | the mode of the order |
+| `plannedZfwKg` | the zero fuel weight that the order asked for |
+| `requestedPassengerCount` | the number of the passengers of the order |
+| `appliedPassengerCount` | the number of the passengers after the clamp |
+| `passengerCapacity` | the capacity of the cabin of the aircraft |
+| `passengerWeightPerPersonKg` | the weight of one passenger of the order |
+| `estimatedPassengerWeightKg` | the weight of the passengers of the load |
+| `cargoWeightKg` | the weight of the cargo of the order |
+| `forwardCargoKg`, `aftCargoKg`, `bulkCargoKg` | the weight of the three holds |
+| `estimatedPayloadKg` | the weight of the passengers plus the cargo |
+| `passengerCountClamped` | whether the aircraft could not hold every passenger |
+
+An order that names no split of the passengers and the cargo falls to the
+generic stations of the simulator, exactly like the original.
 
 ## The payload stations
 

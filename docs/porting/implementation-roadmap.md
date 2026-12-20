@@ -68,9 +68,16 @@ are defined in the [backend specification](backend-spec.md).
         iniBuilds aircraft, the FlyByWire aircraft, the FS Labs aircraft,
         the Fenix aircraft, the PMDG 737, the PMDG 777 and the TFDi MD-11.
   - [x] `POST /efbx/setpayload` writes the load of the TFDi MD-11, the
-        iniBuilds A350, the BlueBird 757 and the PMDG 737, and hands the load
-        to the aircraft itself. The adapters of the iniBuilds A380, of the
-        iFly 737 MAX and of the Fenix aircraft are still missing.
+        iniBuilds A350, the iniBuilds A380, the BlueBird 757, the iFly 737
+        MAX, the Fenix aircraft and the PMDG 737, and hands the load to the
+        aircraft itself.
+    - [x] The iniBuilds A380 writes the load into its stations three to
+          twelve, divides the passengers over its cabins and empties its
+          stations for the reset of the aircraft.
+    - [x] The iFly 737 MAX divides the load over its nine stations with
+          eighty-eight kilograms for every passenger.
+    - [x] The Fenix aircraft writes the seats of its cabin and the weight of
+          its three holds through the GraphQL service of the simulator.
   - [x] `GET /efbx/fenix/fuel/capacity` reads the capacity of the fuel of
         the Fenix aircraft.
   - [x] `POST /efbx/fenix/fuel/planned` writes the planned fuel of the

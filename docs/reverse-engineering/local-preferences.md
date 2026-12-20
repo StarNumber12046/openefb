@@ -248,14 +248,17 @@ original removes the `Access-Control-Allow-Origin` header of the connector.
   "required": {
     "essentialStorage": true,
     "licenceChecks": true,
-    "updateChecks": true,
+    "updateChecks": false,
     "localConnectorCommunication": true
   }
 }
 ```
 
-The four fields of `required` are always true. The two fields of `privacy`
-are false when the file is missing or when the file does not hold them.
+`essentialStorage`, `licenceChecks` and `localConnectorCommunication` of
+`required` are always true, while `updateChecks` defaults to false so that
+auto updates are skipped unless the pilot enables them. The two fields of
+`privacy` are false when the file is missing or when the file does not hold
+them.
 
 `POST` reads the body of the request:
 
@@ -263,12 +266,12 @@ are false when the file is missing or when the file does not hold them.
   `{"success":false,"error":"request_too_large"}`;
 - a malformed body is refused with `400` and
   `{"success":false,"error":"invalid_json"}`;
-- a field `aggregateUsage` or `crashDiagnostics` that is not a boolean is
-  refused with `400` and `{"success":false,"error":"boolean_required","field":"…"}`.
+- a field `aggregateUsage`, `crashDiagnostics` or `updateChecks` that is not a
+  boolean is refused with `400` and `{"success":false,"error":"boolean_required","field":"…"}`.
 
 A successful request stores the consent, adds `privacyConsentVersion` of
-`"1.0"` and `acceptedAtUtc` when they are missing, forces the four fields of
-`required` to true and writes `updatedAtUtc`. The file is written with an
+`"1.0"` and `acceptedAtUtc` when they are missing, keeps `updateChecks` as the
+pilot left it (false by default), forces the other fields of `required` to true and writes `updatedAtUtc`. The file is written with an
 indentation, like the original.
 
 ## `POST /efbx/admin/path/exists` and `POST /efbx/admin/folderpicker`
