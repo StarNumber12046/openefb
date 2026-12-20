@@ -57,7 +57,7 @@ fn main() -> ExitCode {
                 println!("wrote {}", outcome.catalogue_path.display());
                 println!("wrote {}", outcome.store_path.display());
                 println!();
-                println!("the backend serves the catalogue of every account from these documents.");
+                println!("the backend serves the catalogue of each account from its own document.");
                 ExitCode::SUCCESS
             }
             Err(error) => {
@@ -85,6 +85,9 @@ options:
                          (default %LOCALAPPDATA%\\openefb\\efbx-backend)
   --stream <name>        the stream of the catalogue of the account
                          (default public)
+  --user <id>            the user id of the account of the local backend to
+                         write the catalogue for (default derived from the
+                         session of the tool)
   --auth-origin <url>    the origin of the session services of the original
                          backend (default https://api2.efbx.io)
   --php-origin <url>     the origin of the catalogue services of the original
@@ -133,6 +136,12 @@ impl Arguments {
                         .next()
                         .ok_or_else(|| "--stream needs a name".to_owned())?;
                     options.stream = value;
+                }
+                "--user" => {
+                    let value = arguments
+                        .next()
+                        .ok_or_else(|| "--user needs a user id".to_owned())?;
+                    options.user_id = Some(value);
                 }
                 "--auth-origin" => {
                     let value = arguments

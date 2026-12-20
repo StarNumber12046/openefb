@@ -82,10 +82,11 @@ sessions that the backend does not know, the way the original backend does.
 
 ### The catalogue of the applications
 
-The backend serves the catalogue of the applications of every account from the
-document `apps.json` of its data root, and the catalogue of the application
-store from `appstore.json`. Place the documents down and the home screen works
-— no restart is needed, the backend reads them on every request:
+The backend serves the catalogue of the applications of every account from its
+own document `users/<user_id>/apps.json` below the data root, and the catalogue
+of the application store from `appstore.json`, which stays global. Place the
+documents down and the home screen works — no restart is needed, the backend
+reads them on every request:
 
 ```json
 {
@@ -97,21 +98,28 @@ store from `appstore.json`. Place the documents down and the home screen works
 }
 ```
 
-The tool of the crate `openefb-efbx-sync` writes the two documents from the
-account of the original backend:
+The tool of the crate `openefb-efbx-sync` writes the catalogue of the account
+into its own per-user document and the catalogue of the store into the global
+document:
 
 ```powershell
 cargo run -p openefb-efbx-sync
 ```
 
-The tool keeps the session of the original backend in the document `auth.json`
-of the data root, so testing efbX renews the session of
+By default the tool derives the user id of the local account from its own
+session: the refresh token of `auth.json` is matched against `accounts.json` of
+the data root. Use `--user <id>` to write the catalogue for a specific account
+instead. The tool keeps the session of the original backend in the document
+`auth.json` of the data root, so testing efbX renews the session of
 `%APPDATA%\efbX\Settings.json` without taking the session of the tool away.
 The first run seeds `auth.json` from the settings of the installed efbX, the
 tool renews the session when the original backend refuses it, and a refused
-session of the tool falls back to the settings. The tool then places `apps.json`
-and `appstore.json` in `%LOCALAPPDATA%\openefb\efbx-backend`. The applications
-that the pilot adds or removes in the app layer on top of the placed catalogue.
+session of the tool falls back to the settings.
+
+On the first start, the backend migrates a legacy global `apps.json` into the
+per-user document of the account that synced it, so an existing home screen is
+kept. The applications that the pilot adds or removes in the app layer on top
+of the placed catalogue.
 
 ### The cache of the assets
 
