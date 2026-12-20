@@ -60,6 +60,7 @@ mod flight_connections;
 mod flight_recovery;
 mod flight_tracker;
 mod frontend_api;
+mod frontend_bootstrap;
 mod fslabs;
 mod fuel_api;
 mod fuel_core;
@@ -1352,6 +1353,81 @@ impl ServerHandle {
     /// address keeps the order on the disk of the account.
     pub fn set_app_order_origin(&self, origin: Option<String>) {
         self.app_repository.set_order_origin(origin);
+    }
+
+    /// The access token of the social routes of the original.
+    ///
+    /// The original prefers the access token of the verified session.
+    fn social_access_token(&self) -> Option<String> {
+        self.session
+            .read()
+            .ok()
+            .and_then(|session| {
+                session
+                    .as_ref()
+                    .map(|session| session.access_token.trim().to_owned())
+            })
+            .filter(|token| !token.is_empty())
+    }
+
+    /// Ensures that the local login page exists.
+    ///
+    /// The original writes a small fallback page when `index_login.html` is
+    /// missing, so the shell always has a page to show when signing in is
+    /// unavailable.
+    pub async fn ensure_login_page(&self, root: &std::path::Path) {
+        let _ = frontend_bootstrap::ensure_login_page(root).await;
+    }
+
+    /// Downloads and saves the startup page of the account.
+    ///
+    /// When the account is signed in, the page of the stream of the account
+    /// is saved to `index.html`. Otherwise the invalid page is saved to
+    /// `index_login.html`.
+    pub async fn download_index_page(
+        &self,
+        root: &std::path::Path,
+        stream: Option<&str>,
+        is_valid: bool,
+    ) {
+        let _ = frontend_bootstrap::download_index_page(root, stream, is_valid).await;
+    }
+
+    /// Ensures that the base application folders of the frontend tree exist.
+    ///
+    /// The original refetches the base application folders of the installed
+    /// `efbFiles` tree when they are missing. The port downloads every
+    /// required folder that is absent from the tree from the repository of
+    /// efbX. A failure to download one folder does not stop the refetch of
+    /// the remaining folders.
+    pub async fn ensure_base_apps(&self, root: &std::path::Path, stream: &str) {
+        let Some(token) = self.social_access_token() else {
+            tracing::warn!("The base applications cannot be refetched because no access token is available");
+            return;
+        };
+        let missing = frontend_bootstrap::missing_required_folders(root);
+        if missing.is_empty() {
+            return;
+        }
+        for folder in missing {
+            let folder_for_log = folder.clone();
+            if let Err(error) = self
+                .app_repository
+                .download_package(
+                    &folder,
+                    &folder,
+                    root,
+                    stream,
+                    &token,
+                    &move |percent, stage| {
+                        tracing::info!(folder = %folder_for_log, percent, stage, "refetching base application");
+                    },
+                )
+                .await
+            {
+                tracing::warn!(folder = %folder, %error, "failed to refetch a base application");
+            }
+        }
     }
 
     /// Selects the folder of the cache of the history of VATSIM.
