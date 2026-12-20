@@ -42,7 +42,7 @@ The connector listens on all interfaces at TCP port `35810`. The desktop
 WebView uses `http://localhost:35810` so the frontend and API remain
 same-origin. Set `OPENEFB_FRONTEND_ROOT` to override frontend discovery; the
 shell otherwise checks its sibling `efbFiles` directory and then the installed
-`%ProgramFiles%\efbX\efbFiles` tree. The implemented endpoint families cover
+`%LOCALAPPDATA%\OpenEFB\efbFiles` tree. The implemented endpoint families cover
 health/status, frontend delivery, account and settings persistence, airports
 and navigation, simulator status, installed aircraft, fuel, payload, doors,
 ground equipment, the boot-adjacent store/billing/background/settings-stream

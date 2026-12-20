@@ -771,13 +771,12 @@ pub fn profiles_path(frontend_root: Option<&Path>) -> Option<std::path::PathBuf>
         }
     }
 
-    if let Some(program_files) = std::env::var_os("ProgramFiles") {
-        let candidate = std::path::PathBuf::from(program_files)
-            .join("efbX")
-            .join(PROFILES_FILE_NAME);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
+    let candidate = std::path::PathBuf::from(local_app_data)
+        .join("OpenEFB")
+        .join(PROFILES_FILE_NAME);
+    if candidate.is_file() {
+        return Some(candidate);
     }
 
     None

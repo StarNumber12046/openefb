@@ -167,14 +167,12 @@ fn frontend_root() -> Option<PathBuf> {
         }
     }
 
-    for variable in ["ProgramFiles", "ProgramW6432"] {
-        let Some(program_files) = std::env::var_os(variable) else {
-            continue;
-        };
-        let installed = PathBuf::from(program_files).join("efbX").join("efbFiles");
-        if installed.is_dir() {
-            return Some(installed);
-        }
+    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
+    let installed = PathBuf::from(local_app_data)
+        .join("OpenEFB")
+        .join("efbFiles");
+    if installed.is_dir() {
+        return Some(installed);
     }
 
     None

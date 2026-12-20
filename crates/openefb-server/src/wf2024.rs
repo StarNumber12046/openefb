@@ -467,13 +467,10 @@ pub(crate) fn asset_path(frontend_root: Option<&Path>) -> PathBuf {
             candidates.push(directory.join(DATABASE_FOLDER).join(DATABASE_FILE));
         }
     }
-    for variable in ["ProgramFiles", "ProgramW6432"] {
-        let Some(program_files) = std::env::var_os(variable) else {
-            continue;
-        };
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
         candidates.push(
-            PathBuf::from(program_files)
-                .join("efbX")
+            PathBuf::from(local_app_data)
+                .join("OpenEFB")
                 .join(DATABASE_FOLDER)
                 .join(DATABASE_FILE),
         );
