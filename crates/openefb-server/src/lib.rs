@@ -174,6 +174,11 @@ pub struct ServerConfig {
     /// Root of the installed `efbFiles` tree. It remains external to this
     /// repository because the frontend payload is proprietary.
     pub frontend_root: Option<std::path::PathBuf>,
+    /// The origin of the original efbX backend from which frontend static
+    /// assets and encrypted application archives are fetched when they are
+    /// not available on disk. When set, the server can run without a local
+    /// `efbFiles` tree.
+    pub remote_frontend_origin: Option<String>,
 }
 
 pub struct ServerHandle {
@@ -1726,9 +1731,10 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
 
     let listener = runtime.block_on(tokio::net::TcpListener::bind(config.bind_addr))?;
     let local_addr = listener.local_addr()?;
-    let archives = Arc::new(app_archive::AppArchiveStore::new(
-        config.frontend_root.clone(),
-    ));
+    // Configure the archive store before wrapping it in an Arc, because some
+    // setters need mutable access.
+    let app_data = frontend_api::AppDataPaths::default();
+    let mut archives = app_archive::AppArchiveStore::new(config.frontend_root.clone());
     // The original reads the key of the encrypted application archives from
     // the answer of the validation of the session. The environment may name
     // the key, so that the client app reads the archives that are already
@@ -1747,13 +1753,31 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
             }
         }
     }
+    // The original serves frontend static assets and encrypted application
+    // archives from its own backend. The environment may name that backend,
+    // so that the server can run without a local `efbFiles` tree: it fetches
+    // missing assets and archives from the original backend, decrypts them,
+    // and serves them back.
+    if let Some(origin) = config.remote_frontend_origin.clone() {
+        archives.set_remote_origin(Some(origin.clone()));
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .expect("the HTTP client of the remote asset proxy");
+        archives.set_remote_client(client);
+        info!("remote frontend asset proxy enabled for {origin}");
+    }
+    if let Some(root) = app_data.root() {
+        let cache_dir = root.join("cache").join("assets");
+        archives.set_cache_dir(cache_dir);
+    }
+    let archives = Arc::new(archives);
     let api_access = Arc::new(connector_api::ConnectorApiAccess::new()?);
     let app_catalogue = Arc::new(app_catalogue::AppCatalogue::default());
     let oauth = Arc::new(
         oauth::OAuthService::new(OAuthConfig::default())
             .map_err(|error| std::io::Error::other(error.to_string()))?,
     );
-    let app_data = frontend_api::AppDataPaths::default();
     let device_identity = Arc::new(std::sync::RwLock::new(None));
     let session_authenticated = Arc::new(AtomicBool::new(false));
     let sim_data = Arc::new(frontend_api::SimDataStore::default());

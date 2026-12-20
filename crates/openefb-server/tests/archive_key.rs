@@ -94,6 +94,7 @@ fn reads_the_key_of_the_archives_from_the_environment() {
         app_name: "OpenEFB Archive Key Test",
         app_version: "test-version",
         frontend_root: Some(fixture.root.clone()),
+        remote_frontend_origin: None,
     })
     .expect("start the test server");
     assert_eq!(
@@ -110,6 +111,7 @@ fn reads_the_key_of_the_archives_from_the_environment() {
         app_name: "OpenEFB Archive Key Test",
         app_version: "test-version",
         frontend_root: Some(fixture.root.clone()),
+        remote_frontend_origin: None,
     })
     .expect("start the test server");
     assert_eq!(

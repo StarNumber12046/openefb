@@ -128,6 +128,7 @@ fn start(fixture: &Fixture) -> openefb_server::ServerHandle {
         app_name: "OpenEFB Asset Cache Test",
         app_version: "test-version",
         frontend_root: Some(fixture.root.clone()),
+        remote_frontend_origin: None,
     })
     .expect("start the test server");
     server

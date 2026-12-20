@@ -521,6 +521,7 @@ fn start_server(gsx: &SocketAddr) -> (openefb_server::ServerHandle, Arc<FakeAirc
         app_name: "OpenEFB Test",
         app_version: "test-version",
         frontend_root: Some(root),
+        remote_frontend_origin: None,
     })
     .expect("start the OpenEFB server");
     server.bind_account("12345").expect("bind the test account");
