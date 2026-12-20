@@ -116,13 +116,22 @@ pub(crate) async fn validate(
     };
 
     // The original binds an account to the identity of the installation that
-    // reads it. The backend binds the identity that the request names when
-    // the account has none.
+    // reads it. The backend binds the identity that the request names when the
+    // account has none. The validation of the session does not name an
+    // identity, so ask the connector for the identity of the installation the
+    // way the portal of the account does. Otherwise the answer carries an
+    // empty `macRet`, the connector refuses the session and never receives the
+    // key of the encrypted archives.
     let account = if account.device_identity.is_empty() {
-        let identity = query_value(query.as_deref(), "macEnt")
+        let named_identity = query_value(query.as_deref(), "macEnt")
             .or_else(|| query_value(query.as_deref(), "macent"))
             .or_else(|| query_value(query.as_deref(), "deviceIdentity"))
-            .unwrap_or_default();
+            .map(|identity| identity.trim().to_owned())
+            .filter(|identity| !identity.is_empty());
+        let identity = match named_identity {
+            Some(identity) => identity,
+            None => read_installation_identity(&state).await,
+        };
         state
             .store()
             .bind_device_identity(&code, &identity)

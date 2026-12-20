@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine;
 use openefb_efbx_backend::{ServerConfig as BackendConfig, ServerHandle as BackendHandle};
 use openefb_server::{
     spawn_server, AccountSessionConfig, AccountSessionService, ServerConfig, ServerHandle,
@@ -217,6 +218,20 @@ impl TestFrontend {
             .expect("write the page of the frontend");
         Self { base, root }
     }
+
+    /// Creates a frontend whose `js` application is an encrypted archive.
+    fn with_encrypted_js(key: &[u8]) -> Self {
+        let frontend = Self::create();
+        let source = frontend.base.join("js-source");
+        std::fs::create_dir_all(&source).expect("create the source of the archive");
+        std::fs::write(source.join("common.js"), "archive-common-js")
+            .expect("write the asset of the archive");
+        let archive = openefb_appbin::pack_dir(&source, key).expect("pack the js archive");
+        let app_dir = frontend.root.join("js");
+        std::fs::create_dir_all(&app_dir).expect("create the js application");
+        std::fs::write(app_dir.join("app.bin"), archive).expect("write the encrypted archive");
+        frontend
+    }
 }
 
 impl Drop for TestFrontend {
@@ -268,6 +283,35 @@ fn http_post(address: SocketAddr, path: &str, token: &str, body: &str) -> (u16, 
         .map(|(_, body)| body.to_owned())
         .unwrap_or_default();
     (status, body)
+}
+
+/// Reads an asset of the frontend, the way the browser does.
+fn http_get(address: SocketAddr, path: &str) -> (u16, Vec<u8>) {
+    use std::io::{Read, Write};
+
+    let mut stream = std::net::TcpStream::connect(address).expect("connect to the connector");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("set the read timeout");
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("write the request");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).expect("read the answer");
+
+    let header_end = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|position| position + 4)
+        .unwrap_or(response.len());
+    let status = String::from_utf8_lossy(&response[..header_end])
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    (status, response[header_end..].to_vec())
 }
 
 /// The token of the shell of the connector.
@@ -337,6 +381,56 @@ fn restores_the_session_of_the_account_from_the_local_backend() {
     )
     .expect("parse the device identity");
     assert_eq!(identity["identity"], INSTALLATION);
+}
+
+#[test]
+fn serves_the_encrypted_assets_of_a_backend_token_without_a_bound_identity() {
+    let runtime = runtime();
+    let key = [0x42_u8; 32];
+    let archive_key = base64::engine::general_purpose::STANDARD.encode(key);
+    let frontend = TestFrontend::with_encrypted_js(&key);
+    let mut connector = start_connector(&frontend);
+
+    // The connector has not published an identity yet, so the account that
+    // the backend issues has none bound to it.
+    connector.set_device_identity("");
+    let backend = runtime.block_on(Backend::start_with_config(BackendConfig {
+        bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        data_root: PathBuf::new(),
+        public_base: String::new(),
+        connector_origin: format!("http://{}", connector.local_addr),
+        aes_code: Some(archive_key.clone()),
+        adopt_sessions: true,
+    }));
+    let (access, refresh) = runtime.block_on(backend.register_with_identity(None));
+
+    // The connector now knows the identity of the installation. The client
+    // validates the token without naming an identity, as it does at startup.
+    connector.set_device_identity(INSTALLATION);
+    let directory = TestDirectory::create();
+    directory.write_settings(&json!({
+        "root": {
+            "accessCode": access,
+            "refreshToken": refresh,
+        }
+    }));
+    let service = AccountSessionService::new(session_config(&directory, backend.address))
+        .expect("the service of the session");
+    let session = runtime
+        .block_on(service.restore())
+        .expect("restore the session of the backend token");
+    assert_eq!(session.device_identity, INSTALLATION);
+    connector
+        .apply_session(&session, &[])
+        .expect("apply the restored session");
+
+    // The key of the session unlocks the archive, so the browser reads the
+    // script instead of receiving a 404 for every asset of the frontend.
+    let (status, body) = http_get(connector.local_addr, "/js/common.js");
+    assert_eq!(status, 200);
+    assert_eq!(body, b"archive-common-js");
+
+    connector.shutdown();
 }
 
 #[test]
