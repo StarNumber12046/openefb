@@ -15064,12 +15064,11 @@ fn serves_the_consent_of_the_privacy() {
     assert_eq!(consent["aggregateUsage"], serde_json::json!(true));
     assert_eq!(consent["essentialStorage"], serde_json::json!(true));
     assert_eq!(consent["licenceChecks"], serde_json::json!(true));
-    assert_eq!(
-        consent
+    assert!(
+        !consent
             .get("updateChecks")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
-        false,
         "update checks are skipped by default"
     );
     assert_eq!(
