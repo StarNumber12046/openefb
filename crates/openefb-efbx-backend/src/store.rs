@@ -69,6 +69,10 @@ pub struct Account {
     pub device_identity: String,
     /// The refresh token of the account.
     pub refresh_token: String,
+    /// The salt used to hash the account password.
+    pub password_salt: String,
+    /// The SHA-256 hash of `salt + password` for login verification.
+    pub password_hash: String,
 }
 
 impl Account {
@@ -98,6 +102,8 @@ impl Account {
             user_group: map.get("userGroup").and_then(Value::as_i64).unwrap_or(0),
             device_identity: read("deviceIdentity"),
             refresh_token: read("refreshToken"),
+            password_salt: read("passwordSalt"),
+            password_hash: read("passwordHash"),
         })
     }
 
@@ -129,6 +135,14 @@ impl Account {
         map.insert(
             "refreshToken".to_owned(),
             Value::String(self.refresh_token.clone()),
+        );
+        map.insert(
+            "passwordSalt".to_owned(),
+            Value::String(self.password_salt.clone()),
+        );
+        map.insert(
+            "passwordHash".to_owned(),
+            Value::String(self.password_hash.clone()),
         );
         Value::Object(map)
     }
@@ -294,6 +308,20 @@ impl Store {
             accounts
                 .values()
                 .find(|account| account.user_id == user_id)
+                .cloned()
+        })
+    }
+
+    /// The account that owns the email address.
+    pub fn account_by_email(&self, email: &str) -> Option<Account> {
+        let email = email.trim().to_ascii_lowercase();
+        if email.is_empty() {
+            return None;
+        }
+        self.accounts.read().ok().and_then(|accounts| {
+            accounts
+                .values()
+                .find(|account| account.email.to_ascii_lowercase() == email)
                 .cloned()
         })
     }
