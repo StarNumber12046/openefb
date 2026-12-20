@@ -7857,7 +7857,10 @@ async fn skips_the_update_check_when_update_checks_are_disabled() {
     assert!(!report.update_required);
     assert_eq!(report.source, "update_checks_disabled");
     let requests = backend.requests();
-    assert!(requests.is_empty(), "the version check was not skipped: {requests:?}");
+    assert!(
+        requests.is_empty(),
+        "the version check was not skipped: {requests:?}"
+    );
 }
 
 /// Opens a response that the connector keeps open.
