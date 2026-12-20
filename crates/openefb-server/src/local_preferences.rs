@@ -692,6 +692,17 @@ fn read_privacy_consent(path: Option<&Path>) -> Map<String, Value> {
     }
 }
 
+/// Whether update checks are enabled, read from the consent of the privacy.
+///
+/// A missing or unreadable consent means updates are skipped, so the pilot is
+/// not nagged about an update they did not ask for.
+pub fn update_checks_enabled(path: Option<&Path>) -> bool {
+    read_privacy_consent(path)
+        .get("updateChecks")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// The response of the routes of the privacy.
 fn privacy_response(status: StatusCode, value: Value) -> Response {
     let body = serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec());

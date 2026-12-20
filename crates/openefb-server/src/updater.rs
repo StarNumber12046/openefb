@@ -15,7 +15,7 @@
 //! The source is the decompiled `Program.cs` of the launcher under
 //! `tools/work/decompiled/launcher/efbXLauncher/`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::Client;
@@ -88,12 +88,24 @@ impl UpdateReport {
 /// and repeats it while the backend cannot be reached. The port checks the
 /// version when it restores the account session, because the check of the
 /// version needs the session of the account.
+///
+/// The check is skipped when update checks are disabled in the consent of
+/// the privacy, so the pilot is not nagged about an update they did not ask
+/// for.
 pub async fn check_update(
     service: &AccountSessionService,
     session: &AuthenticatedSession,
     installed_version: Option<&str>,
+    privacy_consent_path: Option<&Path>,
 ) -> UpdateReport {
     let installed = installed_version.unwrap_or_default().trim().to_owned();
+    if !super::local_preferences::update_checks_enabled(privacy_consent_path) {
+        return UpdateReport::failed(
+            &installed,
+            "update_checks_disabled",
+            "Update checks are skipped; auto updates are disabled by the pilot.",
+        );
+    }
     match service.version_check(session, installed_version).await {
         Ok(body) => parse_version_check(&body, &installed),
         Err(failure) => {

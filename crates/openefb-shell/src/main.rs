@@ -1,5 +1,5 @@
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -200,7 +200,10 @@ struct RestoredSession {
     installer: Option<std::path::PathBuf>,
 }
 
-fn restore_session(installed_version: Option<&str>) -> Option<RestoredSession> {
+fn restore_session(
+    installed_version: Option<&str>,
+    privacy_consent_path: Option<&Path>,
+) -> Option<RestoredSession> {
     let service = match AccountSessionService::new(AccountSessionConfig::default()) {
         Ok(service) => Arc::new(service),
         Err(error) => {
@@ -251,7 +254,13 @@ fn restore_session(installed_version: Option<&str>) -> Option<RestoredSession> {
         // starts it and installs the update when the backend publishes a
         // newer version. The port reports the update instead, because the
         // installer of efbX replaces the installed application of the vendor.
-        let update = openefb_server::check_update(&service, &session, installed_version).await;
+        let update = openefb_server::check_update(
+            &service,
+            &session,
+            installed_version,
+            privacy_consent_path,
+        )
+        .await;
         if update.update_required {
             warn!(
                 installed = %update.installed_version,
@@ -473,7 +482,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let bootstrap_root: Option<PathBuf>;
     let mut bootstrap_stream: Option<String> = None;
     let mut bootstrap_valid = false;
-    match restore_session(installed_version.as_deref()) {
+    let privacy_consent_path = app_data_root.join("PrivacyConsent.json");
+    match restore_session(installed_version.as_deref(), Some(&privacy_consent_path)) {
         Some(restored) => {
             let service = Arc::clone(&restored.service);
             bootstrap_stream = service.app_stream();

@@ -285,7 +285,10 @@ The Rust connector keeps the routes of the installation in
 `crates/openefb-server/src/updater.rs`. The shell of the port calls the check
 of the version when it restores the account session, downloads the installer
 of the update, verifies it and hands it over to the coordinator of the update.
-The coordinator of the update lives in `crates/openefb-shell/src/update.rs`.
+The check is skipped when update checks are disabled in the consent of the
+privacy (`updateChecks` is false), so the pilot is not nagged about an update
+they did not ask for. The coordinator of the update lives in
+`crates/openefb-shell/src/update.rs`.
 
 The port keeps the validation chain of the install, the state of the
 installation, the local removal of an application and the validation of the

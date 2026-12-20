@@ -7748,9 +7748,24 @@ async fn reports_the_update_of_the_backend() {
     )]);
     let service = mock_session_service(backend.address);
 
+    // Update checks are enabled in the consent of the privacy, so the update
+    // of the backend is reported.
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("PrivacyConsent.json"),
+        br#"{"updateChecks":true}"#,
+    )
+    .expect("write the privacy consent");
+
     // The original compares the installed version with the version that the
     // backend publishes and starts the coordinator when they differ.
-    let report = openefb_server::check_update(&service, &test_session(), Some("1.1.0")).await;
+    let report = openefb_server::check_update(
+        &service,
+        &test_session(),
+        Some("1.1.0"),
+        Some(&app_data.join("PrivacyConsent.json")),
+    )
+    .await;
     assert_eq!(report.installed_version, "1.1.0");
     assert_eq!(report.latest_version.as_deref(), Some("1.2.0"));
     assert!(report.update_required);
@@ -7786,13 +7801,60 @@ async fn reports_the_device_that_has_to_sign_in_for_the_update() {
     )]);
     let service = mock_session_service(backend.address);
 
+    // Update checks are enabled in the consent of the privacy, so the device
+    // that has to sign in is still reported.
+    let app_data = test_app_data();
+    fs::write(
+        app_data.join("PrivacyConsent.json"),
+        br#"{"updateChecks":true}"#,
+    )
+    .expect("write the privacy consent");
+
     // The original starts without the update when the backend does not know
     // the device.
-    let report = openefb_server::check_update(&service, &test_session(), Some("1.1.0")).await;
+    let report = openefb_server::check_update(
+        &service,
+        &test_session(),
+        Some("1.1.0"),
+        Some(&app_data.join("PrivacyConsent.json")),
+    )
+    .await;
     assert!(!report.update_required);
     assert!(report.requires_device_sign_in);
     assert_eq!(report.device_known, Some(false));
     assert_eq!(report.source, "device_sign_in_required");
+}
+
+#[tokio::test]
+async fn skips_the_update_check_when_update_checks_are_disabled() {
+    let backend = MockBackend::start(vec![(
+        "POST /version/checkVersion.php".to_owned(),
+        serde_json::json!({
+            "success": true,
+            "deviceKnown": true,
+            "latestVersion": "1.2.0",
+            "autoDownload": "https://api2.efbx.io/update/efbX_Updater_1.2.0.exe",
+            "updaterSha256": "a".repeat(64),
+            "updaterSizeBytes": 1234
+        })
+        .to_string(),
+    )]);
+    let service = mock_session_service(backend.address);
+
+    // Update checks are not enabled in the consent of the privacy, so the
+    // update is skipped and the backend is never asked.
+    let app_data = test_app_data();
+    let report = openefb_server::check_update(
+        &service,
+        &test_session(),
+        Some("1.1.0"),
+        Some(&app_data.join("PrivacyConsent.json")),
+    )
+    .await;
+    assert!(!report.update_required);
+    assert_eq!(report.source, "update_checks_disabled");
+    let requests = backend.requests();
+    assert!(requests.is_empty(), "the version check was not skipped: {requests:?}");
 }
 
 /// Opens a response that the connector keeps open.
