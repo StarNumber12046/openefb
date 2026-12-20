@@ -170,6 +170,7 @@ impl TestRun {
             php_origin: original.origin(),
             stream: "public".to_owned(),
             data_root: target.data_root(),
+            user_id: None,
             persist_renewal: true,
         }
     }
@@ -184,15 +185,25 @@ async fn writes_the_catalogue_of_the_original_backend_down() {
 
     let test = TestRun::create(&access, &refresh);
     let target = Backend::start().await;
+    // The account must exist in the target backend so that the tool can
+    // derive the local user id from the refresh token of its session.
+    let token = target.adopt(&refresh).await;
 
     let outcome = run(&test.options(&original, &target))
         .await
         .expect("the tool runs");
 
     assert!(!outcome.renewed);
+    assert_eq!(outcome.user_id, "1");
     assert_eq!(outcome.apps, 2);
     assert_eq!(outcome.order, 2);
-    assert!(target.data_root().join("apps.json").is_file());
+    // The catalogue is written into the per-user document of the account.
+    assert!(target
+        .data_root()
+        .join("users")
+        .join("1")
+        .join("apps.json")
+        .is_file());
     assert!(target.data_root().join("appstore.json").is_file());
 
     // The tool keeps the session in its own document, and the settings of the
@@ -203,12 +214,50 @@ async fn writes_the_catalogue_of_the_original_backend_down() {
             .expect("parse the settings");
     assert_eq!(settings["root"]["accessCode"], json!(access));
 
-    // The backend serves the catalogue of every account from the documents.
-    let token = target.adopt(&refresh).await;
+    // The backend serves the catalogue of the account from its own document.
     let catalogue = target.catalogue(&token).await;
     assert_eq!(catalogue["apps"]["42"]["folderName"], json!("42"));
     assert_eq!(catalogue["apps"]["7"]["folderName"], json!("7"));
     assert_eq!(catalogue["appOrder"], json!(["42", "7"]));
+}
+
+#[tokio::test]
+async fn writes_the_catalogue_of_each_account_to_its_own_document() {
+    let first_original = Backend::start().await;
+    let (first_access, first_refresh) = first_original.register().await;
+    first_original.add_app(&first_access, "42").await;
+
+    let second_original = Backend::start().await;
+    let (second_access, second_refresh) = second_original.register().await;
+    second_original.add_app(&second_access, "7").await;
+
+    let target = Backend::start().await;
+    let first_token = target.adopt(&first_refresh).await;
+    let second_token = target.adopt(&second_refresh).await;
+
+    let test = TestRun::create(&first_access, &first_refresh);
+    run(&test.options(&first_original, &target))
+        .await
+        .expect("the tool runs");
+    let test = TestRun::create(&second_access, &second_refresh);
+    run(&test.options(&second_original, &target))
+        .await
+        .expect("the tool runs");
+
+    // Each account is served its own catalogue from its own document.
+    let first = target.catalogue(&first_token).await;
+    assert_eq!(first["apps"]["42"]["folderName"], json!("42"));
+    assert!(!first["apps"]
+        .as_object()
+        .expect("the applications")
+        .contains_key("7"));
+
+    let second = target.catalogue(&second_token).await;
+    assert_eq!(second["apps"]["7"]["folderName"], json!("7"));
+    assert!(!second["apps"]
+        .as_object()
+        .expect("the applications")
+        .contains_key("42"));
 }
 
 #[tokio::test]
@@ -219,6 +268,7 @@ async fn renews_the_session_that_the_original_refuses() {
 
     let test = TestRun::create("the-access-code-that-was-renewed-away", &refresh);
     let target = Backend::start().await;
+    let token = target.adopt(&refresh).await;
 
     let outcome = run(&test.options(&original, &target))
         .await
@@ -227,7 +277,7 @@ async fn renews_the_session_that_the_original_refuses() {
     // The tool renewed the session and kept the renewed tokens in its own
     // document.
     assert!(outcome.renewed);
-    assert_ne!(outcome.user_id, "");
+    assert_eq!(outcome.user_id, "1");
     let session: Value = serde_json::from_slice(
         &std::fs::read(test.settings.path().join("auth.json")).expect("read the session"),
     )
@@ -244,12 +294,16 @@ async fn renews_the_session_that_the_original_refuses() {
         json!("the-access-code-that-was-renewed-away")
     );
 
-    // The catalogue of the account reached the documents anyway.
+    // The catalogue of the account reached the per-user document anyway.
     assert_eq!(outcome.apps, 1);
-    assert!(target.data_root().join("apps.json").is_file());
+    assert!(target
+        .data_root()
+        .join("users")
+        .join("1")
+        .join("apps.json")
+        .is_file());
 
-    // The backend serves the placed catalogue of every account.
-    let token = target.adopt(&refresh).await;
+    // The backend serves the placed catalogue of the account.
     let catalogue = target.catalogue(&token).await;
     assert_eq!(catalogue["apps"]["42"]["folderName"], json!("42"));
 }

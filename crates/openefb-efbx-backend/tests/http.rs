@@ -5,7 +5,7 @@
 //! same methods, the same headers and the same shapes of the answers.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use openefb_efbx_backend::{ServerConfig, ServerHandle};
 use serde_json::{json, Value};
@@ -103,6 +103,39 @@ impl Backend {
             .send()
             .await
             .expect("the request of the test")
+    }
+
+    /// The data root of the backend.
+    fn data_root(&self) -> &Path {
+        self._directory.path()
+    }
+
+    /// The user id of the account that the access code names.
+    async fn user_id(&self, token: &str) -> String {
+        let response = self
+            .client
+            .get(self.url(&format!("/auth/validate.php?code={token}&timeZone=UTC")))
+            .send()
+            .await
+            .expect("the request of the validation");
+        document(response).await["userId"]
+            .as_str()
+            .expect("the user id of the account")
+            .to_owned()
+    }
+
+    /// Writes the per-user catalogue document of an account, creating the
+    /// account folder if needed.
+    fn write_user_catalogue(&self, user_id: &str, content: &str) {
+        let path = self
+            .data_root()
+            .join("users")
+            .join(user_id)
+            .join(openefb_efbx_backend::CATALOGUE_FILE_NAME);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&path, content).expect("write the catalogue");
     }
 }
 
@@ -1038,7 +1071,7 @@ async fn refuses_the_session_of_an_installation_when_the_adoption_is_off() {
 }
 
 #[tokio::test]
-async fn serves_the_catalogue_that_the_operator_placed_down() {
+async fn serves_the_catalogue_of_the_account_from_its_own_document() {
     let directory = tempfile::tempdir().expect("the folder of the test");
     let key = "bWVhcy1hcmUtbm90LWEtcmVhbC1rZXktZm9yLWVmYng=";
     std::fs::write(
@@ -1048,22 +1081,6 @@ async fn serves_the_catalogue_that_the_operator_placed_down() {
         format!("{key}\n"),
     )
     .expect("write the key of the archives");
-    // The document that the operator placed down carries the members of the
-    // answer of `getUserApps.php`.
-    std::fs::write(
-        directory
-            .path()
-            .join(openefb_efbx_backend::CATALOGUE_FILE_NAME),
-        r#"{
-            "apps": {
-                "42": { "folderName": "42", "appName": "Route manual" },
-                "7": { "folderName": "7", "appName": "Moving map" }
-            },
-            "appOrder": ["7", "42"],
-            "orderRevision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-        }"#,
-    )
-    .expect("write the catalogue");
 
     let config = ServerConfig {
         bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -1075,6 +1092,21 @@ async fn serves_the_catalogue_that_the_operator_placed_down() {
     };
     let backend = Backend::start_with(config, directory).await;
     let token = backend.register().await;
+    let user_id = backend.user_id(&token).await;
+
+    // The catalogue of the account lives in its own document, not in a global
+    // one shared by every account.
+    backend.write_user_catalogue(
+        &user_id,
+        r#"{
+            "apps": {
+                "42": { "folderName": "42", "appName": "Route manual" },
+                "7": { "folderName": "7", "appName": "Moving map" }
+            },
+            "appOrder": ["7", "42"],
+            "orderRevision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }"#,
+    );
 
     let response = backend
         .client
@@ -1095,21 +1127,90 @@ async fn serves_the_catalogue_that_the_operator_placed_down() {
     assert_eq!(answer["apps"]["7"]["appName"], json!("Moving map"));
     assert_eq!(answer["appOrder"], json!(["7", "42"]));
 
-    // The revision of the order of the operator travels in the header that
+    // The revision of the order of the account travels in the header that
     // the client app reads.
     assert_eq!(revision.len(), 64);
 }
 
 #[tokio::test]
-async fn layers_the_applications_of_the_account_over_the_placed_catalogue() {
+async fn serves_a_different_catalogue_to_each_account() {
     let directory = tempfile::tempdir().expect("the folder of the test");
-    std::fs::write(
-        directory
-            .path()
-            .join(openefb_efbx_backend::CATALOGUE_FILE_NAME),
+    let config = ServerConfig {
+        bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        data_root: PathBuf::from(directory.path()),
+        public_base: String::new(),
+        connector_origin: "http://localhost:35810".to_owned(),
+        aes_code: None,
+        adopt_sessions: true,
+    };
+    let backend = Backend::start_with(config, directory).await;
+
+    // Two accounts, each with its own catalogue document.
+    let first_token = backend.register().await;
+    let first_user_id = backend.user_id(&first_token).await;
+    backend.write_user_catalogue(
+        &first_user_id,
         r#"{ "apps": { "42": { "folderName": "42" } }, "appOrder": ["42"] }"#,
+    );
+
+    let second_token = backend.register().await;
+    let second_user_id = backend.user_id(&second_token).await;
+    backend.write_user_catalogue(
+        &second_user_id,
+        r#"{ "apps": { "7": { "folderName": "7" } }, "appOrder": ["7"] }"#,
+    );
+
+    let response = backend
+        .client
+        .get(backend.url("/php/getUserApps.php?dataUserID=1&stream=public"))
+        .bearer_auth(&first_token)
+        .send()
+        .await
+        .expect("the request of the catalogue");
+    let first = document(response).await;
+    assert_eq!(
+        first["apps"].as_object().expect("the applications").len(),
+        1
+    );
+    assert_eq!(first["apps"]["42"]["folderName"], json!("42"));
+    assert_eq!(first["appOrder"], json!(["42"]));
+
+    let response = backend
+        .client
+        .get(backend.url("/php/getUserApps.php?dataUserID=1&stream=public"))
+        .bearer_auth(&second_token)
+        .send()
+        .await
+        .expect("the request of the catalogue");
+    let second = document(response).await;
+    assert_eq!(
+        second["apps"].as_object().expect("the applications").len(),
+        1
+    );
+    assert_eq!(second["apps"]["7"]["folderName"], json!("7"));
+    assert_eq!(second["appOrder"], json!(["7"]));
+}
+
+#[tokio::test]
+async fn migrates_the_legacy_global_catalogue_into_the_account_document() {
+    let directory = tempfile::tempdir().expect("the folder of the test");
+    // The legacy global catalogue and the session of the sync tool.
+    std::fs::write(
+        directory.path().join(openefb_efbx_backend::CATALOGUE_FILE_NAME),
+        r#"{ "apps": { "42": { "folderName": "42", "appName": "Route manual" } }, "appOrder": ["42"] }"#,
     )
-    .expect("write the catalogue");
+    .expect("write the global catalogue");
+    std::fs::write(
+        directory.path().join("auth.json"),
+        r#"{ "accessCode": "my-code", "refreshToken": "refresh-1" }"#,
+    )
+    .expect("write the session");
+    // The account that the session belongs to.
+    std::fs::write(
+        directory.path().join("accounts.json"),
+        r#"{ "my-code": { "userId": "7", "username": "Pilot", "refreshToken": "refresh-1" } }"#,
+    )
+    .expect("write the accounts");
 
     let config = ServerConfig {
         bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -1120,7 +1221,43 @@ async fn layers_the_applications_of_the_account_over_the_placed_catalogue() {
         adopt_sessions: true,
     };
     let backend = Backend::start_with(config, directory).await;
+
+    // The migration ran on startup and the catalogue is served to the account
+    // that the session belongs to, so the pilot does not lose their home screen.
+    let response = backend
+        .client
+        .get(backend.url("/php/getUserApps.php?dataUserID=1&stream=public"))
+        .bearer_auth("my-code")
+        .send()
+        .await
+        .expect("the request of the catalogue");
+    assert_eq!(response.status(), 200);
+    let answer = document(response).await;
+    assert_eq!(answer["apps"]["42"]["folderName"], json!("42"));
+    assert_eq!(answer["apps"]["42"]["appName"], json!("Route manual"));
+    assert_eq!(answer["appOrder"], json!(["42"]));
+}
+
+#[tokio::test]
+async fn layers_the_applications_of_the_account_over_its_own_catalogue() {
+    let directory = tempfile::tempdir().expect("the folder of the test");
+    let config = ServerConfig {
+        bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        data_root: PathBuf::from(directory.path()),
+        public_base: String::new(),
+        connector_origin: "http://localhost:35810".to_owned(),
+        aes_code: None,
+        adopt_sessions: true,
+    };
+    let backend = Backend::start_with(config, directory).await;
     let token = backend.register().await;
+    let user_id = backend.user_id(&token).await;
+
+    // The placed catalogue of the account lives in its own document.
+    backend.write_user_catalogue(
+        &user_id,
+        r#"{ "apps": { "42": { "folderName": "42" } }, "appOrder": ["42"] }"#,
+    );
 
     // The pilot adds an application in the app.
     let response = backend
@@ -1143,7 +1280,7 @@ async fn layers_the_applications_of_the_account_over_the_placed_catalogue() {
     let answer = document(response).await;
     assert_eq!(answer["apps"]["42"]["folderName"], json!("42"));
     assert_eq!(answer["apps"]["13"]["folderName"], json!("13"));
-    assert_eq!(answer["appOrder"], json!(["13", "42"]));
+    assert_eq!(answer["appOrder"], json!(["42", "13"]));
 
     // The pilot removes the application of the placed catalogue, and the
     // removal is kept.

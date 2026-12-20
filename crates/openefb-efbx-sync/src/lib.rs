@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use openefb_efbx_backend::{APP_STORE_FILE_NAME, CATALOGUE_FILE_NAME};
+use openefb_efbx_backend::{store::user_catalogue_path, APP_STORE_FILE_NAME, CATALOGUE_FILE_NAME};
 use serde_json::{Map, Value};
 
 /// The name of the document that holds the session of the tool.
@@ -41,6 +41,13 @@ pub struct Options {
     pub stream: String,
     /// The data root of the local backend.
     pub data_root: PathBuf,
+    /// The user id of the account of the local backend to write the
+    /// catalogue for.
+    ///
+    /// When it is not named, the tool derives the user id from the session of
+    /// the tool: the refresh token of `auth.json` is matched against
+    /// `accounts.json` of the data root. The option overrides the derivation.
+    pub user_id: Option<String>,
     /// Whether the renewed tokens are written back into the session document.
     pub persist_renewal: bool,
 }
@@ -54,6 +61,7 @@ impl Default for Options {
             php_origin: "https://efbx.io".to_owned(),
             stream: "public".to_owned(),
             data_root: openefb_efbx_backend::default_data_root(),
+            user_id: None,
             persist_renewal: true,
         }
     }
@@ -76,7 +84,8 @@ pub fn default_auth_path(data_root: &Path) -> PathBuf {
 /// What the tool did.
 #[derive(Debug, Clone)]
 pub struct Outcome {
-    /// The user id of the account of the original backend.
+    /// The user id of the account of the local backend the catalogue was
+    /// written for.
     pub user_id: String,
     /// The number of the applications of the catalogue.
     pub apps: usize,
@@ -166,7 +175,7 @@ pub async fn run(options: &Options) -> Result<Outcome, SyncError> {
         Some(path) => path.clone(),
         None => default_auth_path(&options.data_root),
     };
-    let session_file = SessionFile::at(auth_path);
+    let session_file = SessionFile::at(auth_path.clone());
     if !session_file.exists() {
         let settings = SessionFile::at(options.settings_path.clone());
         if let Some(session) = settings.read()? {
@@ -196,6 +205,15 @@ pub async fn run(options: &Options) -> Result<Outcome, SyncError> {
     }
 
     let user_id = validated_user_id(&client, &options.auth_origin, &session.access_code).await?;
+
+    // The catalogue is written for the account of the local backend, not for
+    // the account of the original backend. The user id of the local account is
+    // derived from the session of the tool (the refresh token of `auth.json`
+    // matched against `accounts.json`), or overridden with `--user`.
+    let local_user_id = options
+        .user_id
+        .clone()
+        .or_else(|| local_user_id(&options.data_root, &auth_path));
 
     // The catalogue of the account of the original backend.
     let catalogue = client
@@ -248,7 +266,13 @@ pub async fn run(options: &Options) -> Result<Outcome, SyncError> {
         session_file.write(&session)?;
     }
 
-    write_catalogue(&options.data_root, &document, revision)?;
+    // The catalogue of the account is written into the per-user document of
+    // the local account. The catalogue of the store stays global.
+    let catalogue_path = local_user_id
+        .as_deref()
+        .map(|user_id| user_catalogue_path(&options.data_root, user_id))
+        .unwrap_or_else(|| options.data_root.join(CATALOGUE_FILE_NAME));
+    write_catalogue(&catalogue_path, &document, revision)?;
     write_document(
         &options.data_root.join(APP_STORE_FILE_NAME),
         &store_document,
@@ -272,13 +296,13 @@ pub async fn run(options: &Options) -> Result<Outcome, SyncError> {
         .unwrap_or(0);
 
     Ok(Outcome {
-        user_id,
+        user_id: local_user_id.clone().unwrap_or_else(|| user_id.clone()),
         apps,
         order,
         store_apps,
         renewed,
         session_path: session_file.path,
-        catalogue_path: options.data_root.join(CATALOGUE_FILE_NAME),
+        catalogue_path,
         store_path: options.data_root.join(APP_STORE_FILE_NAME),
     })
 }
@@ -506,9 +530,10 @@ async fn validated_user_id(
     Ok(user_id)
 }
 
-/// Writes the document of the catalogue of the account.
+/// Writes the document of the catalogue of the account into the per-user
+/// document that the caller named.
 fn write_catalogue(
-    data_root: &Path,
+    path: &Path,
     document: &Value,
     revision: Option<String>,
 ) -> Result<(), SyncError> {
@@ -530,10 +555,39 @@ fn write_catalogue(
     if let Some(revision) = revision {
         catalogue.insert("orderRevision".to_owned(), Value::String(revision));
     }
-    write_atomically(
-        &data_root.join(CATALOGUE_FILE_NAME),
-        &Value::Object(catalogue),
-    )
+    write_atomically(path, &Value::Object(catalogue))
+}
+
+/// The user id of the account of the local backend to write the catalogue
+/// for.
+///
+/// The refresh token of the session of the tool (`auth.json`) is matched
+/// against the accounts of `accounts.json` of the data root. When several
+/// accounts share the refresh token, the first match wins.
+fn local_user_id(data_root: &Path, auth_path: &Path) -> Option<String> {
+    let session = match SessionFile::at(auth_path.to_path_buf()).read() {
+        Ok(Some(session)) => session,
+        _ => return None,
+    };
+    let refresh_token = session.refresh_token.trim();
+    if refresh_token.is_empty() {
+        return None;
+    }
+    let text = std::fs::read_to_string(data_root.join("accounts.json")).ok()?;
+    let accounts: Value = serde_json::from_str(&text).ok()?;
+    let map = accounts.as_object()?;
+    for (_code, account) in map {
+        let account = account.as_object()?;
+        if account.get("refreshToken").and_then(Value::as_str) == Some(refresh_token) {
+            return account
+                .get("userId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|user_id| !user_id.is_empty())
+                .map(str::to_owned);
+        }
+    }
+    None
 }
 
 /// Writes a JSON document through a temporary file and an atomic rename.
