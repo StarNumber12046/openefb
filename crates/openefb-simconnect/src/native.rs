@@ -1077,13 +1077,12 @@ pub fn find_library() -> Option<PathBuf> {
         }
     }
 
-    if let Some(program_files) = std::env::var_os("ProgramFiles") {
-        let candidate = PathBuf::from(program_files)
-            .join("efbX")
-            .join("SimConnect.dll");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
+    let candidate = PathBuf::from(local_app_data)
+        .join("OpenEFB")
+        .join("SimConnect.dll");
+    if candidate.is_file() {
+        return Some(candidate);
     }
 
     None

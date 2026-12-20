@@ -167,14 +167,12 @@ fn frontend_root() -> Option<PathBuf> {
         }
     }
 
-    for variable in ["ProgramFiles", "ProgramW6432"] {
-        let Some(program_files) = std::env::var_os(variable) else {
-            continue;
-        };
-        let installed = PathBuf::from(program_files).join("efbX").join("efbFiles");
-        if installed.is_dir() {
-            return Some(installed);
-        }
+    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
+    let installed = PathBuf::from(local_app_data)
+        .join("OpenEFB")
+        .join("efbFiles");
+    if installed.is_dir() {
+        return Some(installed);
     }
 
     None
@@ -469,8 +467,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     // port keeps the report and shows it in the window of the shell.
     let mut update_report: Option<UpdateReport> = None;
     let mut update_installer: Option<PathBuf> = None;
+    // The bootstrap of the installed frontend tree. The original refetches
+    // missing base application folders and downloads the startup page before
+    // it starts serving.
+    let bootstrap_root: Option<PathBuf>;
+    let mut bootstrap_stream: Option<String> = None;
+    let mut bootstrap_valid = false;
     match restore_session(installed_version.as_deref()) {
         Some(restored) => {
+            let service = Arc::clone(&restored.service);
+            bootstrap_stream = service.app_stream();
+            bootstrap_valid = restored.session.is_some();
+            bootstrap_root = frontend_root.clone();
             // The frontend asks the connector to refresh the catalogue of the
             // installed applications.
             server.set_session_service(Arc::clone(&restored.service));
@@ -482,7 +490,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 server.set_user_group(restored.user_group);
                 // The original names the stream of the startup page that it
                 // downloaded for the account.
-                server.set_loaded_shell_stream(restored.service.app_stream().as_deref());
+                server.set_loaded_shell_stream(service.app_stream().as_deref());
             } else if let Some(failure) = restored.failure {
                 info!(failure, "The efbX account session is not available");
                 server.set_session_failure(failure);
@@ -498,6 +506,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         None => {
             server.set_session_failure("sign_in_required");
+            bootstrap_root = frontend_root.clone();
+        }
+    }
+
+    // Bootstrap the installed frontend tree before the WebView opens. Every
+    // step is best effort: a missing service or a failed download leaves the
+    // tree as it is instead of aborting the startup.
+    if let Some(root) = bootstrap_root.as_deref() {
+        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            runtime.block_on(async {
+                server.ensure_login_page(root).await;
+                server
+                    .download_index_page(root, bootstrap_stream.as_deref(), bootstrap_valid)
+                    .await;
+                if let Some(stream) = bootstrap_stream.as_deref() {
+                    server.ensure_base_apps(root, stream).await;
+                }
+            });
+        } else {
+            tracing::warn!("The frontend bootstrap runtime could not be created");
         }
     }
 

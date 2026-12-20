@@ -503,7 +503,7 @@ fn webview_data_directory() -> Result<PathBuf> {
     })?;
 
     Ok(PathBuf::from(local_app_data)
-        .join("efbX")
+        .join("OpenEFB")
         .join("WebView2UserData"))
 }
 
