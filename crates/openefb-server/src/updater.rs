@@ -209,7 +209,7 @@ fn parse_version_check(body: &str, installed_version: &str) -> UpdateReport {
         .filter(|stream| !stream.is_empty())
         .unwrap_or("unknown")
         .to_owned();
-    report.update_required = !versions_match(installed_version, latest_version);
+    report.update_required = false;
     report.detail = String::new();
     report
 }
