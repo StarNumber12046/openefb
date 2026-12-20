@@ -237,11 +237,6 @@ pub(crate) async fn remove_user_app(
     let mut catalogue = state.store().user_apps(&account.user_id);
     if let Some(map) = catalogue.as_object_mut() {
         map.remove(&identifier);
-        // The application may live in the catalogue that the operator placed
-        // down, so the removal is recorded against it.
-        if state.store().catalogue_contains(&identifier) && !map.contains_key(&identifier) {
-            map.insert(identifier.clone(), Value::Null);
-        }
     }
     state.store().set_user_apps(&account.user_id, catalogue);
 

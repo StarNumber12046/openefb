@@ -11,18 +11,32 @@ use std::sync::RwLock;
 
 use serde_json::{Map, Value};
 
-/// The name of the file of the data root that holds the catalogue of the
+/// The name of the per-user document that holds the catalogue of the
 /// applications.
 ///
-/// The operator places the document down, and the backend serves it as the
-/// catalogue of every account. The document carries the members of the answer
-/// of `getUserApps.php`: `apps`, `appOrder` and, when the order has one,
-/// `orderRevision`.
+/// Every account owns its own document below the `users` folder of the data
+/// root, for example `users/<user_id>/apps.json`. The document carries the
+/// members of the answer of `getUserApps.php`: `apps`, `appOrder` and, when
+/// the order has one, `orderRevision`. The document is read on every request,
+/// so it may change while the backend runs.
 pub const CATALOGUE_FILE_NAME: &str = "apps.json";
 
 /// The name of the file of the data root that holds the catalogue of the
 /// application store.
 pub const APP_STORE_FILE_NAME: &str = "appstore.json";
+
+/// The name of the document that holds the session of the sync tool.
+///
+/// The backend reads it only to migrate a legacy global catalogue into the
+/// per-user document of the account that synced it.
+const AUTH_FILE_NAME: &str = "auth.json";
+
+/// The path of the per-user catalogue document of one account.
+pub fn user_catalogue_path(root: &Path, user_id: &str) -> PathBuf {
+    root.join("users")
+        .join(sanitize_identifier(user_id))
+        .join(CATALOGUE_FILE_NAME)
+}
 
 /// The account of one pilot.
 #[derive(Debug, Clone, Default)]
@@ -130,10 +144,6 @@ pub struct Store {
     app_store: RwLock<Value>,
     /// The developer keys of the backend.
     developer_keys: RwLock<Vec<String>>,
-    /// The order of the applications of every account.
-    app_order: RwLock<BTreeMap<String, Vec<String>>>,
-    /// The catalogue of the applications of every account.
-    user_apps: RwLock<BTreeMap<String, Value>>,
     /// The billing record of every account.
     billing: RwLock<BTreeMap<String, Value>>,
     /// The social state of every account.
@@ -144,8 +154,6 @@ pub struct Store {
     raven: RwLock<BTreeMap<String, Value>>,
     /// The score of every account in the game of the bird that flies.
     flappybird: RwLock<BTreeMap<String, i64>>,
-    /// The revision of the order of the applications of every account.
-    order_revision: RwLock<BTreeMap<String, String>>,
     /// The tickets that the backend gave to the pictures of Discord.
     tickets: RwLock<BTreeMap<String, String>>,
 }
@@ -158,14 +166,11 @@ impl Store {
             accounts: RwLock::new(BTreeMap::new()),
             app_store: RwLock::new(Value::Object(Map::new())),
             developer_keys: RwLock::new(Vec::new()),
-            app_order: RwLock::new(BTreeMap::new()),
-            user_apps: RwLock::new(BTreeMap::new()),
             billing: RwLock::new(BTreeMap::new()),
             social: RwLock::new(BTreeMap::new()),
             discord: RwLock::new(BTreeMap::new()),
             raven: RwLock::new(BTreeMap::new()),
             flappybird: RwLock::new(BTreeMap::new()),
-            order_revision: RwLock::new(BTreeMap::new()),
             tickets: RwLock::new(BTreeMap::new()),
             root,
         };
@@ -208,13 +213,11 @@ impl Store {
             }
         }
         for (name, slot) in [
-            ("app-order.json", 0usize),
-            ("billing.json", 1),
-            ("social.json", 2),
-            ("discord.json", 3),
-            ("raven.json", 4),
-            ("flappybird.json", 5),
-            ("order-revision.json", 6),
+            ("billing.json", 0usize),
+            ("social.json", 1),
+            ("discord.json", 2),
+            ("raven.json", 3),
+            ("flappybird.json", 4),
         ] {
             let Some(value) = read_json(&self.root.join(name)) else {
                 continue;
@@ -227,30 +230,11 @@ impl Store {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
             match slot {
-                0 => {
-                    let mut converted = BTreeMap::new();
-                    for (key, value) in entries {
-                        let order = value
-                            .as_array()
-                            .map(|items| {
-                                items
-                                    .iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_owned)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        converted.insert(key, order);
-                    }
-                    if let Ok(mut stored) = self.app_order.write() {
-                        *stored = converted;
-                    }
-                }
-                1 => self.set_map(&self.billing, entries),
-                2 => self.set_map(&self.social, entries),
-                3 => self.set_map(&self.discord, entries),
-                4 => self.set_map(&self.raven, entries),
-                5 => {
+                0 => self.set_map(&self.billing, entries),
+                1 => self.set_map(&self.social, entries),
+                2 => self.set_map(&self.discord, entries),
+                3 => self.set_map(&self.raven, entries),
+                _ => {
                     let mut converted = BTreeMap::new();
                     for (key, value) in entries {
                         if let Some(score) = value.as_i64() {
@@ -261,19 +245,10 @@ impl Store {
                         *stored = converted;
                     }
                 }
-                _ => {
-                    let mut converted = BTreeMap::new();
-                    for (key, value) in entries {
-                        if let Some(text) = value.as_str() {
-                            converted.insert(key, text.to_owned());
-                        }
-                    }
-                    if let Ok(mut stored) = self.order_revision.write() {
-                        *stored = converted;
-                    }
-                }
             }
         }
+
+        self.migrate_legacy_catalogue();
     }
 
     /// Replaces the content of a map slot.
@@ -409,77 +384,52 @@ impl Store {
     /// The catalogue of the applications of an account.
     ///
     /// The keys of the catalogue are the identifiers of the applications and
-    /// every member carries the folder name of the application.
+    /// every member carries the folder name of the application. The document
+    /// of the account lives at `users/<user_id>/apps.json`.
     pub fn user_apps(&self, user_id: &str) -> Value {
-        self.read_slot(&self.user_apps, user_id, "apps")
+        self.user_catalogue_document(user_id)
+            .get("apps")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Map::new()))
     }
 
     /// Replaces the catalogue of the applications of an account.
-    pub fn set_user_apps(&self, user_id: &str, value: Value) {
-        self.write_slot(&self.user_apps, user_id, "apps", value);
-    }
-
-    /// The document of the catalogue that the operator placed down.
     ///
-    /// The document is read on every request, so that the operator places it
-    /// down while the backend runs.
-    fn catalogue_document(&self) -> Option<Value> {
-        read_json(&self.root.join(CATALOGUE_FILE_NAME))
+    /// The `apps` member of the per-user document is replaced while the
+    /// order and the order revision of the document are preserved.
+    pub fn set_user_apps(&self, user_id: &str, value: Value) {
+        let mut document = self.user_catalogue_document(user_id);
+        if !document.is_object() {
+            document = Value::Object(Map::new());
+        }
+        let map = document.as_object_mut().expect("the document is an object");
+        map.insert("apps".to_owned(), value);
+        write_json(
+            &self.user_folder(user_id).join(CATALOGUE_FILE_NAME),
+            &document,
+        );
     }
 
-    /// Whether the catalogue of the operator names an application.
-    pub fn catalogue_contains(&self, identifier: &str) -> bool {
-        self.catalogue_document()
-            .map(|document| {
-                catalogue_of_document(&document)
-                    .apps
-                    .contains_key(identifier)
-            })
-            .unwrap_or(false)
+    /// The per-user catalogue document of an account.
+    ///
+    /// The document lives at `users/<user_id>/apps.json` and holds the
+    /// complete catalogue of the account: its applications, their order and
+    /// the order revision.
+    fn user_catalogue_document(&self, user_id: &str) -> Value {
+        read_json(&self.user_folder(user_id).join(CATALOGUE_FILE_NAME))
+            .unwrap_or_else(|| Value::Object(Map::new()))
     }
 
     /// The catalogue of the applications that the backend serves to an
     /// account.
     ///
-    /// The catalogue that the operator placed down is the baseline, and the
-    /// applications that the pilot adds or removes in the app layer on top of
-    /// it. A removal of an application of the baseline is recorded as a
-    /// `null` member of the account, and the merge drops it.
+    /// The per-user document of the account is the catalogue. It is read on
+    /// every request, so it may change while the backend runs. The
+    /// applications that the pilot adds or removes are kept in the same
+    /// document: an added application overrides the catalogue and a removal
+    /// of a catalogue application stays removed.
     pub fn catalogue_of(&self, user_id: &str) -> Catalogue {
-        let document = self.catalogue_document().unwrap_or_default();
-        let file = catalogue_of_document(&document);
-
-        let mut apps = file.apps;
-        let mut order = file.order;
-        let mut revision = file.revision;
-
-        if let Some(entries) = self.user_apps(user_id).as_object() {
-            for (identifier, entry) in entries {
-                if entry.is_null() {
-                    apps.remove(identifier);
-                    order.retain(|named| !named.eq_ignore_ascii_case(identifier));
-                    continue;
-                }
-                apps.insert(identifier.clone(), entry.clone());
-            }
-        }
-
-        let mut merged = self.app_order(user_id);
-        for named in &merged {
-            order.retain(|named_file| !named_file.eq_ignore_ascii_case(named));
-        }
-        merged.extend(order);
-        order = merged;
-
-        if let Some(account_revision) = self.order_revision(user_id) {
-            revision = Some(account_revision);
-        }
-
-        Catalogue {
-            apps,
-            order,
-            revision,
-        }
+        catalogue_of_document(&self.user_catalogue_document(user_id))
     }
 
     /// The catalogue of the application store.
@@ -650,62 +600,67 @@ impl Store {
     }
 
     /// The order of the applications of an account.
+    ///
+    /// The order travels in the `appOrder` member of the per-user catalogue
+    /// document of the account.
     pub fn app_order(&self, user_id: &str) -> Vec<String> {
-        self.app_order
-            .read()
-            .ok()
-            .and_then(|orders| orders.get(user_id).cloned())
+        self.user_catalogue_document(user_id)
+            .get("appOrder")
+            .and_then(Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
     /// Replaces the order of the applications of an account.
+    ///
+    /// The `appOrder` member of the per-user catalogue document is replaced
+    /// while the applications and the order revision are preserved.
     pub fn set_app_order(&self, user_id: &str, order: Vec<String>) {
-        if let Ok(mut orders) = self.app_order.write() {
-            orders.insert(user_id.to_owned(), order);
+        let mut document = self.user_catalogue_document(user_id);
+        if !document.is_object() {
+            document = Value::Object(Map::new());
         }
-        let entries = self
-            .app_order
-            .read()
-            .map(|orders| {
-                orders
-                    .iter()
-                    .map(|(key, value)| {
-                        (
-                            key.clone(),
-                            Value::Array(value.iter().cloned().map(Value::String).collect()),
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.save_map("app-order.json", &entries);
+        let map = document.as_object_mut().expect("the document is an object");
+        map.insert(
+            "appOrder".to_owned(),
+            Value::Array(order.iter().cloned().map(Value::String).collect()),
+        );
+        write_json(
+            &self.user_folder(user_id).join(CATALOGUE_FILE_NAME),
+            &document,
+        );
     }
 
     /// The revision of the order of the applications of an account.
+    ///
+    /// The revision travels in the `orderRevision` member of the per-user
+    /// catalogue document of the account.
     pub fn order_revision(&self, user_id: &str) -> Option<String> {
-        self.order_revision
-            .read()
-            .ok()
-            .and_then(|revisions| revisions.get(user_id).cloned())
+        self.user_catalogue_document(user_id)
+            .get("orderRevision")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|revision| !revision.is_empty())
+            .map(str::to_owned)
     }
 
     /// Replaces the revision of the order of the applications of an account.
     pub fn set_order_revision(&self, user_id: &str, revision: String) {
-        if let Ok(mut revisions) = self.order_revision.write() {
-            revisions.insert(user_id.to_owned(), revision);
+        let mut document = self.user_catalogue_document(user_id);
+        if !document.is_object() {
+            document = Value::Object(Map::new());
         }
-        self.save_map(
-            "order-revision.json",
-            &self
-                .order_revision
-                .read()
-                .map(|revisions| {
-                    revisions
-                        .iter()
-                        .map(|(key, value)| (key.clone(), Value::String(value.clone())))
-                        .collect()
-                })
-                .unwrap_or_default(),
+        let map = document.as_object_mut().expect("the document is an object");
+        map.insert("orderRevision".to_owned(), Value::String(revision));
+        write_json(
+            &self.user_folder(user_id).join(CATALOGUE_FILE_NAME),
+            &document,
         );
     }
 
@@ -818,6 +773,57 @@ impl Store {
     /// The folder that holds the documents of one account.
     fn user_folder(&self, user_id: &str) -> PathBuf {
         self.root.join("users").join(sanitize_identifier(user_id))
+    }
+
+    /// Migrates the legacy global catalogue document into the per-user
+    /// document of the account that the sync tool synced.
+    ///
+    /// The backend used to serve one global `apps.json` to every account. The
+    /// document is moved into `users/<user_id>/apps.json` of the local
+    /// account, derived from the refresh token of the sync tool session
+    /// matched against `accounts.json`, so that the pilot does not lose their
+    /// home screen. The migration only runs when the per-user document does
+    /// not exist yet, so a previously migrated catalogue is never
+    /// overwritten by the stale global document.
+    fn migrate_legacy_catalogue(&self) {
+        let global = self.root.join(CATALOGUE_FILE_NAME);
+        let Some(document) = read_json(&global) else {
+            return;
+        };
+        let Some(user_id) = self.local_user_id_from_session() else {
+            return;
+        };
+        let target = user_catalogue_path(&self.root, &user_id);
+        if target.is_file() {
+            return;
+        }
+        write_json(&target, &document);
+    }
+
+    /// The local user id of the account that the sync tool synced.
+    ///
+    /// The refresh token of the sync tool session (`auth.json`) is matched
+    /// against the accounts of `accounts.json` (the same semantics as
+    /// `account_by_refresh_token`). When several accounts share the refresh
+    /// token, the first match wins, which is the account that synced the
+    /// catalogue.
+    fn local_user_id_from_session(&self) -> Option<String> {
+        let session = read_json(&self.root.join(AUTH_FILE_NAME))?;
+        let refresh_token = session
+            .get("refreshToken")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|token| !token.is_empty())?;
+        let accounts = read_json(&self.root.join("accounts.json"))?;
+        let map = accounts.as_object()?;
+        for (_code, account) in map {
+            if let Some(account) = Account::from_value(account) {
+                if account.refresh_token == refresh_token {
+                    return Some(account.user_id);
+                }
+            }
+        }
+        None
     }
 
     /// Writes a map of documents to a file of the root.
@@ -934,7 +940,8 @@ fn sanitize_identifier(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{sanitize_identifier, Account};
+    use super::{read_json, sanitize_identifier, Account, Store};
+    use serde_json::json;
 
     #[test]
     fn reads_and_writes_an_account() {
@@ -956,5 +963,68 @@ mod tests {
         assert_eq!(sanitize_identifier("../etc"), "___etc");
         assert_eq!(sanitize_identifier(""), "unknown");
         assert_eq!(sanitize_identifier("ok-name_1"), "ok-name_1");
+    }
+
+    #[test]
+    fn migrates_the_legacy_catalogue_into_the_per_user_document() {
+        let directory = tempfile::tempdir().expect("the folder of the test");
+        let root = directory.path();
+        std::fs::write(
+            root.join("apps.json"),
+            r#"{ "apps": { "42": { "folderName": "42" } }, "appOrder": ["42"] }"#,
+        )
+        .expect("write the global catalogue");
+        std::fs::write(
+            root.join("auth.json"),
+            r#"{ "accessCode": "abc", "refreshToken": "refresh-1" }"#,
+        )
+        .expect("write the session");
+        std::fs::write(
+            root.join("accounts.json"),
+            r#"{ "code-1": { "userId": "7", "refreshToken": "refresh-1" } }"#,
+        )
+        .expect("write the accounts");
+
+        let _store = Store::open(root.to_path_buf()).expect("open the store");
+
+        let migrated = root.join("users").join("7").join("apps.json");
+        assert!(migrated.is_file(), "the legacy catalogue is migrated");
+        let document = read_json(&migrated).expect("read the migrated catalogue");
+        assert_eq!(document["apps"]["42"]["folderName"], json!("42"));
+        assert_eq!(document["appOrder"], json!(["42"]));
+    }
+
+    #[test]
+    fn does_not_overwrite_an_existing_per_user_catalogue() {
+        let directory = tempfile::tempdir().expect("the folder of the test");
+        let root = directory.path();
+        std::fs::write(
+            root.join("apps.json"),
+            r#"{ "apps": { "99": { "folderName": "99" } } }"#,
+        )
+        .expect("write the global catalogue");
+        std::fs::write(root.join("auth.json"), r#"{ "refreshToken": "refresh-1" }"#)
+            .expect("write the session");
+        std::fs::write(
+            root.join("accounts.json"),
+            r#"{ "code-1": { "userId": "7", "refreshToken": "refresh-1" } }"#,
+        )
+        .expect("write the accounts");
+        std::fs::create_dir_all(root.join("users").join("7")).expect("create the users folder");
+        std::fs::write(
+            root.join("users").join("7").join("apps.json"),
+            r#"{ "apps": { "42": { "folderName": "42" } } }"#,
+        )
+        .expect("write the per-user catalogue");
+
+        let _store = Store::open(root.to_path_buf()).expect("open the store");
+
+        let document = read_json(&root.join("users").join("7").join("apps.json"))
+            .expect("read the per-user catalogue");
+        assert_eq!(document["apps"]["42"]["folderName"], json!("42"));
+        assert!(
+            document["apps"].get("99").is_none(),
+            "the legacy catalogue is not merged"
+        );
     }
 }
