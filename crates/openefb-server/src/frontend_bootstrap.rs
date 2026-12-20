@@ -15,7 +15,14 @@ use std::path::Path;
 /// The base application folders that the installed frontend tree always
 /// needs.
 pub(crate) const REQUIRED_FOLDERS: &[&str] = &[
-    "css", "js", "json", "audio", "img", "pdfviewer", "fonts", "notPrem",
+    "css",
+    "js",
+    "json",
+    "audio",
+    "img",
+    "pdfviewer",
+    "fonts",
+    "notPrem",
 ];
 
 /// The address of the service that publishes the initial files of the shell.
@@ -63,7 +70,11 @@ pub(crate) async fn download_index_page(
     } else {
         REPO_INIT_FILES
     };
-    let name = if is_valid { "index.html" } else { "index_inval.html" };
+    let name = if is_valid {
+        "index.html"
+    } else {
+        "index_inval.html"
+    };
     let url = format!("{base}{name}");
     let client = reqwest::Client::new();
     let response = client
@@ -87,7 +98,11 @@ pub(crate) async fn download_index_page(
             "The downloaded startup page was empty.",
         ));
     }
-    let output = root.join(if is_valid { "index.html" } else { "index_login.html" });
+    let output = root.join(if is_valid {
+        "index.html"
+    } else {
+        "index_login.html"
+    });
     let file_name = output
         .file_name()
         .unwrap_or_default()
@@ -116,27 +131,26 @@ mod tests {
 
     #[test]
     fn reports_all_required_folders_when_the_tree_is_empty() {
-        let root = std::env::temp_dir().join(format!(
-            "openefb-bootstrap-empty-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("openefb-bootstrap-empty-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("create the empty root");
 
         let missing = missing_required_folders(&root);
         assert_eq!(
             missing,
-            REQUIRED_FOLDERS.iter().map(|folder| folder.to_string()).collect::<Vec<_>>()
+            REQUIRED_FOLDERS
+                .iter()
+                .map(|folder| folder.to_string())
+                .collect::<Vec<_>>()
         );
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn reports_only_the_folders_that_are_missing() {
-        let root = std::env::temp_dir().join(format!(
-            "openefb-bootstrap-partial-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("openefb-bootstrap-partial-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("create the empty root");
         std::fs::create_dir_all(root.join("js")).expect("create the js folder");
@@ -152,19 +166,21 @@ mod tests {
 
     #[tokio::test]
     async fn writes_the_login_page_when_it_is_missing() {
-        let root = std::env::temp_dir().join(format!(
-            "openefb-bootstrap-login-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("openefb-bootstrap-login-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("create the empty root");
 
         assert!(!root.join("index_login.html").is_file());
-        ensure_login_page(&root).await.expect("write the login page");
+        ensure_login_page(&root)
+            .await
+            .expect("write the login page");
         assert!(root.join("index_login.html").is_file());
 
         // The page is already present, so a second call is a no-op.
-        ensure_login_page(&root).await.expect("repeat the login page write");
+        ensure_login_page(&root)
+            .await
+            .expect("repeat the login page write");
         assert!(root.join("index_login.html").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }

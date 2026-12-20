@@ -1402,7 +1402,9 @@ impl ServerHandle {
     /// the remaining folders.
     pub async fn ensure_base_apps(&self, root: &std::path::Path, stream: &str) {
         let Some(token) = self.social_access_token() else {
-            tracing::warn!("The base applications cannot be refetched because no access token is available");
+            tracing::warn!(
+                "The base applications cannot be refetched because no access token is available"
+            );
             return;
         };
         let missing = frontend_bootstrap::missing_required_folders(root);
