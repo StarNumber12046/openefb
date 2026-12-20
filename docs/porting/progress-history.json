@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-20T16:04:18+01:00",
+  "generated_at": "2026-12-20T18:45:50+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -3006,10 +3006,10 @@
       "delta_total": 0
     },
     {
-      "commit": "2c0fa4b92d6feb11e0256c1286f061b69cad5399",
-      "short": "2c0fa4b",
-      "date": "2026-12-18T19:41:27+01:00",
-      "subject": "feat(efbx-backend): add local efbx.io backend crate",
+      "commit": "5f24c7a076665ee37cc29e9839df5d3d967c4ffd",
+      "short": "5f24c7a",
+      "date": "2026-12-20T17:09:00+01:00",
+      "subject": "Refetch missing base frontend apps and the startup page at startup",
       "done": 230,
       "total": 230,
       "percent": 100.0,
@@ -3044,13 +3044,13 @@
       "delta_total": 0
     },
     {
-      "commit": "a4a314f3d3597cffa06a0177c56b11dec4cb92d0",
-      "short": "a4a314f",
-      "date": "2026-12-18T20:40:25+01:00",
-      "subject": "feat(efbx-backend): switch every efbx.io service to one local address",
-      "done": 255,
-      "total": 256,
-      "percent": 99.6,
+      "commit": "57997f93ee2405e2c1a4d1f13563de1c8205c63c",
+      "short": "57997f9",
+      "date": "2026-12-20T17:11:18+01:00",
+      "subject": "Fix formatting of the frontend bootstrap module",
+      "done": 230,
+      "total": 230,
+      "percent": 100.0,
       "phases": {
         "Phase 1 — shell and server foundation": {
           "done": 9,
@@ -3067,6 +3067,234 @@
         "Phase 4 — aircraft and GSX integration": {
           "done": 17,
           "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "26071ffb7658727b9707fa93c1cb610a7c6a9557",
+      "short": "26071ff",
+      "date": "2026-12-20T17:20:28+01:00",
+      "subject": "Use LOCALAPPDATA/OpenEFB instead of ProgramFiles/efbX",
+      "done": 230,
+      "total": 230,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "29119f057b71e0703c6e19fb5e2b84573ffeeaf0",
+      "short": "29119f0",
+      "date": "2026-12-20T17:26:03+01:00",
+      "subject": "Merge pull request #11 from StarNumber12046/t3/15917273",
+      "done": 230,
+      "total": 230,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "0706078cab88411dc48c4f09eec9f4843d306e46",
+      "short": "0706078",
+      "date": "2026-12-20T17:57:00+01:00",
+      "subject": "Skip auto updates by default",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": true,
+      "delta_done": 3,
+      "delta_total": 3
+    },
+    {
+      "commit": "3cd18ff7f9890bc93eab83eca5a98ea3b5dc63c2",
+      "short": "3cd18ff",
+      "date": "2026-12-20T18:05:57+01:00",
+      "subject": "Skip the update check when updates are disabled",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "cd2b65f743d8396531e00b6a28d73f86564052f8",
+      "short": "cd2b65f",
+      "date": "2026-12-18T19:41:27+01:00",
+      "subject": "feat(efbx-backend): add local efbx.io backend crate",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "995ae651dbce2a62b48b409619576570f63e81dd",
+      "short": "995ae65",
+      "date": "2026-12-18T20:40:25+01:00",
+      "subject": "feat(efbx-backend): switch every efbx.io service to one local address",
+      "done": 258,
+      "total": 259,
+      "percent": 99.6,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
         },
         "Phase 5 — account and lifecycle": {
           "done": 25,
@@ -3086,136 +3314,10 @@
       "delta_total": 26
     },
     {
-      "commit": "13301a3ee5aa360780812e85883715e45138963e",
-      "short": "13301a3",
+      "commit": "3659c9dd4ee9199e3f0522a8f2659d3026f60e41",
+      "short": "3659c9d",
       "date": "2026-12-18T20:40:48+01:00",
       "subject": "Refresh the chart of the progress of the port",
-      "done": 255,
-      "total": 256,
-      "percent": 99.6,
-      "phases": {
-        "Phase 1 — shell and server foundation": {
-          "done": 9,
-          "total": 9
-        },
-        "Phase 2 — web shell compatibility": {
-          "done": 16,
-          "total": 16
-        },
-        "Phase 3 — simulator connection": {
-          "done": 5,
-          "total": 5
-        },
-        "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
-        },
-        "Phase 5 — account and lifecycle": {
-          "done": 25,
-          "total": 25
-        },
-        "Phase 6 — feature parity": {
-          "done": 158,
-          "total": 158
-        },
-        "Phase 7 — local efbx.io backend": {
-          "done": 25,
-          "total": 26
-        }
-      },
-      "changed": false,
-      "delta_done": 0,
-      "delta_total": 0
-    },
-    {
-      "commit": "0f6791e03aa0eddc8209b61c16c44af4781b466e",
-      "short": "0f6791e",
-      "date": "2026-12-18T21:01:33+01:00",
-      "subject": "fix(efbx-backend): bind the account to the installation of the connector",
-      "done": 255,
-      "total": 256,
-      "percent": 99.6,
-      "phases": {
-        "Phase 1 — shell and server foundation": {
-          "done": 9,
-          "total": 9
-        },
-        "Phase 2 — web shell compatibility": {
-          "done": 16,
-          "total": 16
-        },
-        "Phase 3 — simulator connection": {
-          "done": 5,
-          "total": 5
-        },
-        "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
-        },
-        "Phase 5 — account and lifecycle": {
-          "done": 25,
-          "total": 25
-        },
-        "Phase 6 — feature parity": {
-          "done": 158,
-          "total": 158
-        },
-        "Phase 7 — local efbx.io backend": {
-          "done": 25,
-          "total": 26
-        }
-      },
-      "changed": false,
-      "delta_done": 0,
-      "delta_total": 0
-    },
-    {
-      "commit": "c41a91d2f6dc1828b2f33e217ee2c5d9009ebdaa",
-      "short": "c41a91d",
-      "date": "2026-12-18T21:01:44+01:00",
-      "subject": "Refresh the chart of the progress of the port",
-      "done": 255,
-      "total": 256,
-      "percent": 99.6,
-      "phases": {
-        "Phase 1 — shell and server foundation": {
-          "done": 9,
-          "total": 9
-        },
-        "Phase 2 — web shell compatibility": {
-          "done": 16,
-          "total": 16
-        },
-        "Phase 3 — simulator connection": {
-          "done": 5,
-          "total": 5
-        },
-        "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
-        },
-        "Phase 5 — account and lifecycle": {
-          "done": 25,
-          "total": 25
-        },
-        "Phase 6 — feature parity": {
-          "done": 158,
-          "total": 158
-        },
-        "Phase 7 — local efbx.io backend": {
-          "done": 25,
-          "total": 26
-        }
-      },
-      "changed": false,
-      "delta_done": 0,
-      "delta_total": 0
-    },
-    {
-      "commit": "f2eee5c2ceb6e83ccebc7e33bba00c5e96ea39fe",
-      "short": "f2eee5c",
-      "date": "2026-12-18T22:36:10+01:00",
-      "subject": "feat(efbx-backend): serve the archives of the installed efbX",
       "done": 258,
       "total": 259,
       "percent": 99.6,
@@ -3233,8 +3335,134 @@
           "total": 5
         },
         "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        },
+        "Phase 7 — local efbx.io backend": {
+          "done": 25,
+          "total": 26
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "406588d2be8e6a65448770e57b74b94d68ca4ebb",
+      "short": "406588d",
+      "date": "2026-12-18T21:01:33+01:00",
+      "subject": "fix(efbx-backend): bind the account to the installation of the connector",
+      "done": 258,
+      "total": 259,
+      "percent": 99.6,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        },
+        "Phase 7 — local efbx.io backend": {
+          "done": 25,
+          "total": 26
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "0212220b7395c225a7a4ecb28cd64e581332e817",
+      "short": "0212220",
+      "date": "2026-12-18T21:01:44+01:00",
+      "subject": "Refresh the chart of the progress of the port",
+      "done": 258,
+      "total": 259,
+      "percent": 99.6,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        },
+        "Phase 7 — local efbx.io backend": {
+          "done": 25,
+          "total": 26
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "06b1a725fb65d988fe384b29d4c0ad79a1220973",
+      "short": "06b1a72",
+      "date": "2026-12-18T22:36:10+01:00",
+      "subject": "feat(efbx-backend): serve the archives of the installed efbX",
+      "done": 261,
+      "total": 262,
+      "percent": 99.6,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
         },
         "Phase 5 — account and lifecycle": {
           "done": 25,
@@ -3254,12 +3482,12 @@
       "delta_total": 3
     },
     {
-      "commit": "0febcbad1ab22fc7b0204a8dfc92b52eaa68704b",
-      "short": "0febcba",
+      "commit": "c6e1ed4fd5addb46bd493ef155a7449df7a10790",
+      "short": "c6e1ed4",
       "date": "2026-12-18T22:37:59+01:00",
       "subject": "Refresh the chart of the progress of the port",
-      "done": 258,
-      "total": 259,
+      "done": 261,
+      "total": 262,
       "percent": 99.6,
       "phases": {
         "Phase 1 — shell and server foundation": {
@@ -3275,8 +3503,8 @@
           "total": 5
         },
         "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
+          "done": 20,
+          "total": 20
         },
         "Phase 5 — account and lifecycle": {
           "done": 25,
@@ -3296,12 +3524,12 @@
       "delta_total": 0
     },
     {
-      "commit": "981e3220c28eb48d95e9a5608f967bfd068b145d",
-      "short": "981e322",
+      "commit": "7d8effb07a57e338be830f41a248c14d5b0d3bb9",
+      "short": "7d8effb",
       "date": "2026-12-19T00:33:12+01:00",
       "subject": "feat(efbx-backend): adopt the session of the installation",
-      "done": 260,
-      "total": 261,
+      "done": 263,
+      "total": 264,
       "percent": 99.6,
       "phases": {
         "Phase 1 — shell and server foundation": {
@@ -3317,8 +3545,8 @@
           "total": 5
         },
         "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
+          "done": 20,
+          "total": 20
         },
         "Phase 5 — account and lifecycle": {
           "done": 25,
@@ -3338,12 +3566,12 @@
       "delta_total": 2
     },
     {
-      "commit": "2ad04ba54c2f1d8fd78aad84991c007140b3315d",
-      "short": "2ad04ba",
+      "commit": "b813e8c05e564db0479c5c30f23f851213de3e05",
+      "short": "b813e8c",
       "date": "2026-12-19T00:34:17+01:00",
       "subject": "Refresh the chart of the progress of the port",
-      "done": 260,
-      "total": 261,
+      "done": 263,
+      "total": 264,
       "percent": 99.6,
       "phases": {
         "Phase 1 — shell and server foundation": {
@@ -3359,8 +3587,8 @@
           "total": 5
         },
         "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
+          "done": 20,
+          "total": 20
         },
         "Phase 5 — account and lifecycle": {
           "done": 25,
@@ -3380,12 +3608,12 @@
       "delta_total": 0
     },
     {
-      "commit": "14346aa69ff02a2e6fe4df84f5039200e1018da6",
-      "short": "14346aa",
+      "commit": "9ad5b30d0d37b13d5f3835015843c0111e080741",
+      "short": "9ad5b30",
       "date": "2026-12-19T18:19:51+01:00",
       "subject": "feat(efbx-sync): make the catalogue of the applications local",
-      "done": 264,
-      "total": 265,
+      "done": 267,
+      "total": 268,
       "percent": 99.6,
       "phases": {
         "Phase 1 — shell and server foundation": {
@@ -3401,8 +3629,8 @@
           "total": 5
         },
         "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
+          "done": 20,
+          "total": 20
         },
         "Phase 5 — account and lifecycle": {
           "done": 25,
@@ -3422,12 +3650,12 @@
       "delta_total": 4
     },
     {
-      "commit": "5a5b54a2564b35b0df3ee9531c4afdc25b15bff2",
-      "short": "5a5b54a",
+      "commit": "bb996dfd78105fd92537c66431fd93f3bb81a122",
+      "short": "bb996df",
       "date": "2026-12-19T18:22:44+01:00",
       "subject": "Refresh the chart of the progress of the port",
-      "done": 264,
-      "total": 265,
+      "done": 267,
+      "total": 268,
       "percent": 99.6,
       "phases": {
         "Phase 1 — shell and server foundation": {
@@ -3443,8 +3671,8 @@
           "total": 5
         },
         "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
+          "done": 20,
+          "total": 20
         },
         "Phase 5 — account and lifecycle": {
           "done": 25,
@@ -3464,12 +3692,12 @@
       "delta_total": 0
     },
     {
-      "commit": "2e4028cbdff3918edb2deb11195893ee236d3479",
-      "short": "2e4028c",
+      "commit": "931cc308c9df984591455ec5527b5f1021724d4c",
+      "short": "931cc30",
       "date": "2026-12-19T20:45:04+01:00",
       "subject": "feat(efbx-sync): keep the session of the tool in its own document",
-      "done": 264,
-      "total": 265,
+      "done": 267,
+      "total": 268,
       "percent": 99.6,
       "phases": {
         "Phase 1 — shell and server foundation": {
@@ -3485,8 +3713,8 @@
           "total": 5
         },
         "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
+          "done": 20,
+          "total": 20
         },
         "Phase 5 — account and lifecycle": {
           "done": 25,
@@ -3506,12 +3734,12 @@
       "delta_total": 0
     },
     {
-      "commit": "5ad5a1e6ad531b397483e5e2cd11ba44a7670497",
-      "short": "5ad5a1e",
+      "commit": "f9041f7c36ec9d0dbb578b52ecc09a983e53930d",
+      "short": "f9041f7",
       "date": "2026-12-19T22:29:40+01:00",
       "subject": "feat(efbx-server): keep the assets of the frontend in the cache of the client",
-      "done": 269,
-      "total": 270,
+      "done": 272,
+      "total": 273,
       "percent": 99.6,
       "phases": {
         "Phase 1 — shell and server foundation": {
@@ -3527,8 +3755,8 @@
           "total": 5
         },
         "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
+          "done": 20,
+          "total": 20
         },
         "Phase 5 — account and lifecycle": {
           "done": 25,
@@ -3548,12 +3776,12 @@
       "delta_total": 5
     },
     {
-      "commit": "c8475674b3261e8aedf844c656b056ab3a1b80e3",
-      "short": "c847567",
+      "commit": "6b394e1413bd5af7f1cbd7ab90e1bd074fe30662",
+      "short": "6b394e1",
       "date": "2026-12-19T22:32:01+01:00",
       "subject": "Refresh the chart of the progress of the port",
-      "done": 269,
-      "total": 270,
+      "done": 272,
+      "total": 273,
       "percent": 99.6,
       "phases": {
         "Phase 1 — shell and server foundation": {
@@ -3569,8 +3797,8 @@
           "total": 5
         },
         "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
+          "done": 20,
+          "total": 20
         },
         "Phase 5 — account and lifecycle": {
           "done": 25,
@@ -3590,12 +3818,12 @@
       "delta_total": 0
     },
     {
-      "commit": "41468ea93f9511498ab172a298de112feb41c61d",
-      "short": "41468ea",
+      "commit": "5148a540a7c1af71d21d818aaabcf40e185d563e",
+      "short": "5148a54",
       "date": "2026-12-19T23:25:15+01:00",
       "subject": "Format the crates of the workspace",
-      "done": 269,
-      "total": 270,
+      "done": 272,
+      "total": 273,
       "percent": 99.6,
       "phases": {
         "Phase 1 — shell and server foundation": {
@@ -3611,8 +3839,8 @@
           "total": 5
         },
         "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
+          "done": 20,
+          "total": 20
         },
         "Phase 5 — account and lifecycle": {
           "done": 25,
@@ -3632,12 +3860,12 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-20T16:04:18+01:00",
-      "subject": "Uncommitted roadmap changes",
-      "done": 270,
-      "total": 271,
+      "commit": "a96661347c69d56c1593725477d1d9fb59b02664",
+      "short": "a966613",
+      "date": "2026-12-20T16:07:07+01:00",
+      "subject": "feat(efbx-backend): serve the application catalogue per user",
+      "done": 273,
+      "total": 274,
       "percent": 99.6,
       "phases": {
         "Phase 1 — shell and server foundation": {
@@ -3653,8 +3881,8 @@
           "total": 5
         },
         "Phase 4 — aircraft and GSX integration": {
-          "done": 17,
-          "total": 17
+          "done": 20,
+          "total": 20
         },
         "Phase 5 — account and lifecycle": {
           "done": 25,

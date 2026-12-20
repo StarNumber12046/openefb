@@ -175,6 +175,18 @@ fn frontend_root() -> Option<PathBuf> {
         return Some(installed);
     }
 
+    // Fall back to the classic machine-wide efbX installation, so the shell
+    // works without moving the frontend tree out of Program Files.
+    for variable in ["ProgramFiles", "ProgramW6432"] {
+        let Some(program_files) = std::env::var_os(variable) else {
+            continue;
+        };
+        let installed = PathBuf::from(program_files).join("efbX").join("efbFiles");
+        if installed.is_dir() {
+            return Some(installed);
+        }
+    }
+
     None
 }
 
