@@ -32,6 +32,7 @@ use axum::{
     routing::get,
     Router,
 };
+use reqwest::Client;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -108,6 +109,13 @@ pub struct ServerConfig {
     /// working when the client app switches to the backend. The opt-out keeps
     /// the refusal of the original.
     pub adopt_sessions: bool,
+    /// The origin of the original efbX backend used to refresh session
+    /// tokens.
+    ///
+    /// When the backend holds a refresh token for an account, it uses this
+    /// origin to call `auth/refreshTokens.php` and keep the access code
+    /// current without requiring the pilot to sign in again.
+    pub auth_origin: String,
 }
 
 impl Default for ServerConfig {
@@ -119,6 +127,7 @@ impl Default for ServerConfig {
             connector_origin: default_connector_origin(),
             aes_code: default_aes_code(),
             adopt_sessions: default_adopt_sessions(),
+            auth_origin: default_auth_origin(),
         }
     }
 }
@@ -192,6 +201,12 @@ pub fn default_data_root() -> std::path::PathBuf {
         .join("efbx-backend")
 }
 
+/// The default origin of the original efbX backend used to refresh session
+/// tokens.
+pub fn default_auth_origin() -> String {
+    std::env::var("OPENEFB_AUTH_ORIGIN").unwrap_or_else(|_| "https://api2.efbx.io".to_owned())
+}
+
 /// A handle to a running efbx.io backend server.
 pub struct ServerHandle {
     /// The address that the server listens on.
@@ -217,6 +232,9 @@ pub struct AppState {
     /// Whether the backend adopts the session of an installation that it does
     /// not know yet.
     pub adopt_sessions: bool,
+    /// The origin of the original efbX backend used to refresh session
+    /// tokens.
+    pub auth_origin: String,
 }
 
 impl std::fmt::Debug for AppState {
@@ -264,7 +282,7 @@ impl ServerHandle {
     /// that the program that starts it keeps its own runtime for its own
     /// work.
     pub async fn start(config: ServerConfig) -> Result<Self, std::io::Error> {
-        let store = store::Store::open(config.data_root.clone())?;
+        let store = Arc::new(store::Store::open(config.data_root.clone())?);
         // The key of the archives may live in the data root of the backend, so
         // that the operator configures it without the environment.
         let aes_code = config
@@ -272,12 +290,34 @@ impl ServerHandle {
             .clone()
             .or_else(|| archive_key_file(&config.data_root));
         let app = build_router(Arc::new(AppState {
-            store: Arc::new(store),
+            store: Arc::clone(&store),
             public_base: config.public_base.clone(),
             connector_origin: config.connector_origin.clone(),
             aes_code,
             adopt_sessions: config.adopt_sessions,
+            auth_origin: config.auth_origin.clone(),
         }));
+
+        // Start a background task that periodically refreshes session tokens
+        // so the backend keeps access codes current without requiring the
+        // pilot to sign in again.
+        let store_for_refresh = Arc::clone(&store);
+        let auth_origin_for_refresh = config.auth_origin.clone();
+        std::thread::spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    error!(%error, "the refresh runtime could not be built");
+                    return;
+                }
+            };
+            runtime.block_on(async {
+                refresh_tokens_periodically(store_for_refresh, auth_origin_for_refresh).await;
+            });
+        });
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let (address_tx, address_rx) =
@@ -651,6 +691,31 @@ pub(crate) fn text_response(status: StatusCode, text: &str) -> Response {
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
     response
+}
+
+/// Periodically refreshes session tokens for all accounts that have a
+/// refresh token, so the backend keeps access codes current without
+/// requiring the pilot to sign in again.
+///
+/// Every 30 minutes, it calls `refreshTokens.php` on the original efbX
+/// backend for each account that has a stored refresh token, and updates
+/// the account's access code with the new one.
+async fn refresh_tokens_periodically(store: Arc<store::Store>, auth_origin: String) {
+    let client = match Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            error!(%error, "the refresh HTTP client could not be built");
+            return;
+        }
+    };
+
+    loop {
+        tokio::time::sleep(tokio::time::Duration::from_secs(30 * 60)).await;
+        store.refresh_all_access_codes(&client, &auth_origin).await;
+    }
 }
 
 /// Reads the access token of the bearer header of a request.

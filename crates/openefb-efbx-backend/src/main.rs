@@ -10,6 +10,7 @@
 //! The address of the backend is `http://127.0.0.1:35811/` by default. The
 //! client app reads it from the environment variable `OPENEFB_ORIGIN_EFBX`.
 
+use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,6 +19,10 @@ use openefb_efbx_backend::{ServerConfig, ServerHandle};
 
 /// The program that runs the backend of efbX.
 fn main() -> ExitCode {
+    // Load environment variables from a .env file so the operator does not
+    // need to set them on every command line.
+    load_env_file();
+
     let arguments = Arguments::parse(std::env::args().skip(1));
     let arguments = match arguments {
         Ok(arguments) => arguments,
@@ -199,5 +204,53 @@ impl Arguments {
         }
 
         Ok(parsed)
+    }
+}
+
+/// Loads environment variables from a `.env` file so the operator does not
+/// need to set them on every command line.
+///
+/// The file is a simple `KEY=VALUE` format, one per line. Lines starting with
+/// `#` are comments. Empty lines are ignored. Values may be quoted with
+/// single or double quotes.
+///
+/// The file is searched for in the following order:
+///   1. `.env` in the current working directory
+///   2. `.env` next to the executable
+///
+/// Environment variables that are already set are not overwritten.
+fn load_env_file() {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(dir) = std::env::current_dir() {
+        candidates.push(dir.join(".env"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(".env"));
+        }
+    }
+    // Also check next to the data root if we can guess it (fallback below).
+    candidates.push(
+        std::env::current_dir()
+            .unwrap_or_default()
+            .join("openefb.conf"),
+    );
+
+    for path in candidates {
+        if let Ok(text) = fs::read_to_string(&path) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                if let Some((key, value)) = line.split_once('=') {
+                    let key = key.trim();
+                    let value = value.trim().trim_matches('"').trim_matches('\'');
+                    if !key.is_empty() && std::env::var(key).is_err() {
+                        std::env::set_var(key, value);
+                    }
+                }
+            }
+        }
     }
 }

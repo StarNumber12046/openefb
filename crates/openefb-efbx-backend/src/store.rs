@@ -5,11 +5,13 @@
 //! below one data root and is written atomically, so that a crash never
 //! leaves a half-written document behind.
 
+use reqwest::Client;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use serde_json::{Map, Value};
+use tracing::{error, info};
 
 /// The name of the per-user document that holds the catalogue of the
 /// applications.
@@ -303,7 +305,7 @@ impl Store {
         if let Ok(mut accounts) = self.accounts.write() {
             accounts.insert(code, account);
         }
-        self.save_accounts();
+        let _ = self.save_accounts();
     }
 
     /// Binds the identity of an installation to an account.
@@ -352,16 +354,104 @@ impl Store {
         Some(account)
     }
 
-    /// Writes the accounts of the backend.
-    fn save_accounts(&self) {
-        let Ok(accounts) = self.accounts.read() else {
-            return;
+    /// Refreshes the access codes of all accounts that have a refresh token,
+    /// by calling `refreshTokens.php` on the original efbX backend.
+    ///
+    /// This keeps the backend's access codes current without requiring the
+    /// pilot to sign in again. Accounts whose refresh token has expired are
+    /// left unchanged.
+    pub async fn refresh_all_access_codes(&self, client: &Client, auth_origin: &str) {
+        let accounts: Vec<(String, Account)> = {
+            let guard = match self.accounts.read() {
+                Ok(g) => g.clone(),
+                Err(_) => return,
+            };
+            guard
+                .iter()
+                .map(|(code, acc)| (code.clone(), acc.clone()))
+                .collect()
         };
+
+        for (old_code, mut account) in accounts {
+            let refresh_token = account.refresh_token.trim().to_owned();
+            if refresh_token.is_empty() {
+                continue;
+            }
+
+            let url = format!(
+                "{}/auth/refreshTokens.php",
+                auth_origin.trim_end_matches('/')
+            );
+            let response = match client
+                .post(&url)
+                .form(&[("refresh_token", &refresh_token)])
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+            if !response.status().is_success() {
+                continue;
+            }
+            let body = match response.text().await {
+                Ok(b) => b,
+                Err(_) => continue,
+            };
+            if body.trim() == "invalid" {
+                continue;
+            }
+            let document: Value = match serde_json::from_str(&body) {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
+            let Some(new_access_code) = document
+                .get("token")
+                .and_then(Value::as_str)
+                .map(|t| t.trim().to_owned())
+            else {
+                continue;
+            };
+            let new_refresh_token = document
+                .get("refresh_token")
+                .and_then(Value::as_str)
+                .map(|t| t.trim().to_owned())
+                .unwrap_or(refresh_token.clone());
+
+            account.refresh_token = new_refresh_token;
+
+            if let Ok(mut guard) = self.accounts.write() {
+                guard.remove(&old_code);
+                guard.insert(new_access_code.clone(), account);
+            }
+            if let Err(error) = self.save_accounts() {
+                error!(%error, "failed to persist refreshed account");
+            } else {
+                info!(
+                    old_code = %old_code,
+                    new_code = %new_access_code,
+                    "refreshed access code for account"
+                );
+            }
+        }
+    }
+
+    /// Writes the accounts of the backend.
+    fn save_accounts(&self) -> std::io::Result<()> {
+        let accounts = self
+            .accounts
+            .read()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         let mut map = Map::new();
         for (code, account) in accounts.iter() {
             map.insert(code.clone(), account.to_value());
         }
-        write_json(&self.root.join("accounts.json"), &Value::Object(map));
+        let value = Value::Object(map);
+        let text = serde_json::to_vec_pretty(&value)?;
+        let temporary = self.root.join("accounts.json.tmp");
+        std::fs::write(&temporary, &text)?;
+        std::fs::rename(&temporary, self.root.join("accounts.json"))?;
+        Ok(())
     }
 
     /// The number of the accounts of the backend.
