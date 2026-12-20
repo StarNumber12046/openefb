@@ -17,7 +17,6 @@ use axum::{
     response::Response,
 };
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tracing::info;
 
@@ -300,65 +299,6 @@ pub(crate) fn random_aes_code() -> String {
         }
     }
     BASE64.encode(bytes)
-}
-
-/// Hashes a password with a random salt using SHA-256.
-///
-/// Returns `(salt, hash)` where both are hex-encoded strings. The salt is
-/// sixteen random bytes; the hash is `SHA-256(salt || password)`.
-pub(crate) fn hash_password(password: &str) -> (String, String) {
-    let mut salt = [0u8; 16];
-    if getrandom::fill(&mut salt).is_err() {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos() as u64)
-            .unwrap_or_default();
-        let mut state = seed ^ (std::process::id() as u64).rotate_left(17);
-        for byte in salt.iter_mut() {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            *byte = (state >> 33) as u8;
-        }
-    }
-    let salt_hex = salt.iter().map(|b| format!("{b:02x}")).collect::<String>();
-
-    let mut hasher = Sha256::new();
-    hasher.update(salt);
-    hasher.update(password.as_bytes());
-    let hash = hasher.finalize();
-    let hash_hex = hash.iter().map(|b| format!("{b:02x}")).collect::<String>();
-
-    (salt_hex, hash_hex)
-}
-
-/// Verifies a password against a stored salt and hash.
-///
-/// Returns `true` when `SHA-256(salt || password) == hash`.
-pub(crate) fn verify_password(password: &str, salt_hex: &str, hash_hex: &str) -> bool {
-    let Some(salt) = parse_hex(salt_hex) else {
-        return false;
-    };
-    let mut hasher = Sha256::new();
-    hasher.update(salt);
-    hasher.update(password.as_bytes());
-    let computed = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    computed == hash_hex
-}
-
-/// Decodes a hex-encoded string into bytes.
-fn parse_hex(hex: &str) -> Option<Vec<u8>> {
-    if !hex.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
-        .collect()
 }
 
 /// Reads the access code of a request.

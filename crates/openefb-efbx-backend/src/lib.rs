@@ -575,7 +575,6 @@ fn build_router(state: Arc<AppState>) -> Router {
             "/account/register",
             axum::routing::post(account_portal::register),
         )
-        .route("/account/login", axum::routing::post(account_portal::login))
         .fallback(not_found)
         .with_state(state)
 }
