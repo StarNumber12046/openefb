@@ -64,9 +64,10 @@ while the frontend and API remain same-origin. The archive key and installed
 app catalogue are accepted through mutable server session boundaries so
 authentication can rotate them without restarting the listener.
 
-The backend's target interfaces, state ownership, security rules, and
-implementation order are specified in
-[`backend-spec.md`](backend-spec.md).
+The connector's target interfaces, state ownership, security rules, and
+implementation order are maintained in the
+[reverse-engineering findings](../reverse-engineering/README.md) and the
+[implementation roadmap](implementation-roadmap.md).
 
 ### `openefb-shell`
 
@@ -97,6 +98,6 @@ Win32 host can replace this adapter without changing the HTTP/API contract.
 - Elevation and installer work stay in a separate update coordinator so that
   the request-handling backend does not execute privileged installers.
 
-The detailed backend target is maintained in
-[`backend-spec.md`](backend-spec.md), and delivery order is maintained in
-[`implementation-roadmap.md`](implementation-roadmap.md).
+Delivery order is maintained in
+[`implementation-roadmap.md`](implementation-roadmap.md); the detailed
+compatibility evidence lives under `../reverse-engineering/`.

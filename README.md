@@ -49,8 +49,8 @@ ground equipment, the boot-adjacent store/billing/background/settings-stream
 routes, the vPilot bridge, the logbook of the account and its repair, the
 manuals of the account, the local chart routes, the public weather relays, and
 the in-progress GSX routes. The compatibility baseline
-and backend target are documented in the
-[backend specification](docs/porting/backend-spec.md).
+is documented in the
+[reverse-engineering findings](docs/reverse-engineering/README.md).
 
 ## Documentation
 
@@ -94,7 +94,7 @@ and backend target are documented in the
 - [The scenery that is installed](docs/reverse-engineering/scenery.md)
 - [The navigation of the flight](docs/reverse-engineering/navigation.md)
 - [The addresses of the services of efbX](docs/reverse-engineering/origins.md)
-- [Backend specification](docs/porting/backend-spec.md)
+- [Reverse-engineering index](docs/reverse-engineering/README.md)
 - [Rust monorepo architecture](docs/porting/monorepo-architecture.md)
 - [Implementation roadmap](docs/porting/implementation-roadmap.md)
 - [Porting progress chart](docs/porting/progress-chart.html) — checklist completion

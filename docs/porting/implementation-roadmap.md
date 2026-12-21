@@ -5,7 +5,8 @@ frontend remains the primary UI; feature work ports the connector behavior
 behind it.
 
 The target interfaces, invariants, and acceptance gates for the connector
-are defined in the [backend specification](backend-spec.md).
+are derived from the
+[reverse-engineering findings](../reverse-engineering/README.md).
 
 ## Phase 1 — shell and server foundation
 
