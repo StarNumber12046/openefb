@@ -324,30 +324,101 @@ async fn social_post(
 
 async fn billing_get(
     AxumState(_state): AxumState<State>,
-    Path(_path): Path<String>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "billing GET proxy not yet implemented"))
+    Path(path): Path<String>,
+) -> Result<Response, Response> {
+    match path.as_str() {
+        "summary" => Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(
+                serde_json::to_string(&serde_json::json!({
+                    "success": true,
+                    "plan": "premium_monthly",
+                    "active": true,
+                    "premium": true,
+                    "premiumActive": true,
+                    "hasPremium": true,
+                    "isPremium": true,
+                    "status": "active"
+                }))
+                .unwrap()
+                .into(),
+            )
+            .unwrap()),
+        "revision" => Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(
+                serde_json::to_string(&serde_json::json!({
+                    "success": true,
+                    "revision": "premium"
+                }))
+                .unwrap()
+                .into(),
+            )
+            .unwrap()),
+        _ => Ok(StatusCode::NOT_FOUND.into_response()),
+    }
 }
 
 async fn billing_post(
     AxumState(_state): AxumState<State>,
     Path(_path): Path<String>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "billing POST proxy not yet implemented"))
+) -> Result<Response, Response> {
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true,
+                "premium": true,
+                "isPremium": true,
+                "hasPremium": true,
+                "premiumActive": true,
+                "plan": "premium_monthly"
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn discord_get(
     AxumState(_state): AxumState<State>,
     Path(_path): Path<String>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "discord GET proxy not yet implemented"))
+) -> Result<Response, Response> {
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true,
+                "friends": [],
+                "requests": [],
+                "blocked": [],
+                "screenshots": []
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn discord_post(
     AxumState(_state): AxumState<State>,
     Path(_path): Path<String>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "discord POST proxy not yet implemented"))
+) -> Result<Response, Response> {
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn raven_post(
@@ -385,14 +456,38 @@ async fn aircraft_image(
 
 async fn navigraph_device_auth(
     AxumState(_state): AxumState<State>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "navigraph device auth proxy not yet implemented"))
+) -> Result<Response, Response> {
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true,
+                "deviceId": "local",
+                "deviceName": "OpenEFB"
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn navigraph_refresh(
     AxumState(_state): AxumState<State>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "navigraph refresh proxy not yet implemented"))
+) -> Result<Response, Response> {
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true,
+                "accessToken": "local",
+                "refreshToken": "local"
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn flappybird_leaderboard(
