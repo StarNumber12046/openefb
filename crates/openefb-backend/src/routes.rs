@@ -236,36 +236,107 @@ async fn charts_get_charts(
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
-    let icao = query.get("icao").and_then(|v| v.as_str()).unwrap_or("");
-    let file = query.get("file").and_then(|v| v.as_str()).unwrap_or("");
-    let query_str = query.get("query").and_then(|v| v.as_str()).unwrap_or("");
-
-    let navigraph_url = match endpoint {
-        "airportCharts" if !icao.is_empty() => {
-            format!("https://charts.limitless-skies.net/v2/charts/{icao}")
-        }
-        "chartFile" if !icao.is_empty() && !file.is_empty() => {
-            format!("https://charts.limitless-skies.net/v2/charts/{icao}/{file}")
-        }
-        "airport" if !icao.is_empty() => {
-            format!("https://charts.limitless-skies.net/v2/airport/{icao}")
-        }
-        "georeferencing" if !icao.is_empty() => {
-            format!("https://charts.limitless-skies.net/v2/georeferencing/{icao}")
-        }
-        "search" if !query_str.is_empty() => {
-            format!(
-                "https://charts.limitless-skies.net/v2/search?query={query_str}"
+    match endpoint {
+        "listCharts" => Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(
+                serde_json::to_string(&serde_json::json!({
+                    "success": true,
+                    "charts": []
+                }))
+                .unwrap()
+                .into(),
             )
+            .unwrap()),
+        "manualChapters" => Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(
+                serde_json::to_string(&serde_json::json!({
+                    "success": true,
+                    "chapters": []
+                }))
+                .unwrap()
+                .into(),
+            )
+            .unwrap()),
+        "manualPages" => Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(
+                serde_json::to_string(&serde_json::json!({
+                    "success": true,
+                    "pages": []
+                }))
+                .unwrap()
+                .into(),
+            )
+            .unwrap()),
+        "manualFile" => Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(
+                serde_json::to_string(&serde_json::json!({
+                    "success": true,
+                    "data": ""
+                }))
+                .unwrap()
+                .into(),
+            )
+            .unwrap()),
+        "file" => Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(
+                serde_json::to_string(&serde_json::json!({
+                    "success": true,
+                    "data": ""
+                }))
+                .unwrap()
+                .into(),
+            )
+            .unwrap()),
+        "airportCharts" => {
+            let icao = query
+                .get("icao")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if icao.is_empty() {
+                return Ok(StatusCode::BAD_REQUEST.into_response());
+            }
+            proxy_charts(&format!(
+                "https://charts.limitless-skies.net/v2/charts/{icao}"
+            ))
+            .await
         }
-        _ => {
-            return Ok(StatusCode::BAD_REQUEST.into_response());
+        "chartFile" => {
+            let icao = query
+                .get("icao")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let file = query
+                .get("file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if icao.is_empty() || file.is_empty() {
+                return Ok(StatusCode::BAD_REQUEST.into_response());
+            }
+            proxy_charts(&format!(
+                "https://charts.limitless-skies.net/v2/charts/{icao}/{file}"
+            ))
+            .await
         }
-    };
+        _ => Ok(StatusCode::BAD_REQUEST.into_response()),
+    }
+}
 
+/// Proxies a request to the Navigraph v2 charts API, forwarding status,
+/// headers, and body verbatim.
+async fn proxy_charts(url: &str) -> Result<Response, Response> {
     let client = reqwest::Client::new();
     let response = client
-        .get(&navigraph_url)
+        .get(url)
         .send()
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY.into_response())?;
