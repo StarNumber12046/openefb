@@ -3960,6 +3960,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "openefb-backend"
+version = "0.0.1"
+dependencies = [
+ "axum",
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "openefb-core"
 version = "0.0.1"
 dependencies = [
