@@ -495,8 +495,40 @@ async fn discord_post(
 async fn raven_post(
     AxumState(_state): AxumState<State>,
     Path(_path): Path<String>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "raven proxy not yet implemented"))
+    axum::extract::Json(body): axum::extract::Json<serde_json::Value>,
+) -> Result<Response, Response> {
+    // Raven is reimplemented locally; no efbX proxying.
+    let action = body
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    let response = match action {
+        "link" => serde_json::json!({
+            "success": true,
+            "configured": false,
+            "message": "Raven link not configured"
+        }),
+        "unlink" => serde_json::json!({
+            "success": true,
+            "configured": false
+        }),
+        "status" => serde_json::json!({
+            "success": true,
+            "configured": false,
+            "linked": false
+        }),
+        _ => serde_json::json!({
+            "success": false,
+            "error": "invalid_action"
+        }),
+    };
+
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(serde_json::to_string(&response).unwrap().into())
+        .unwrap())
 }
 
 async fn history_proxy(
