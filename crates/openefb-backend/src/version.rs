@@ -8,6 +8,7 @@ use crate::State;
 use axum::extract::{Query, State as AxumState};
 use axum::response::{IntoResponse, Response};
 use axum::http::StatusCode;
+use http_body_util::BodyExt;
 use serde::Deserialize;
 
 /// Query parameters of `checkVersion.php`.
@@ -28,24 +29,33 @@ pub struct CheckVersionBody {
 pub async fn check_version(
     AxumState(_state): AxumState<State>,
     Query(query): Query<CheckVersionQuery>,
-    axum::extract::Json(body): axum::extract::Json<Option<CheckVersionBody>>,
+    request: axum::extract::Request,
 ) -> Result<impl IntoResponse, Response> {
     let _ = query; // mac_ent is the device identity; for local accounts we trust it.
 
+    // Read the raw body to debug what we receive
+    let body_bytes = request
+        .into_body()
+        .collect()
+        .await
+        .ok()
+        .map(|b| b.to_bytes().to_vec())
+        .unwrap_or_default();
+
+    let _body_str = String::from_utf8_lossy(&body_bytes);
+
     // Echo back the installed version as latestVersion so the Connector
-    // reports no update required. Provide a dummy autoDownload URL so the
-    // parser accepts the response; it won't be used because no update is
-    // reported as required.
-    let latest_version = body
-        .and_then(|b| b.current_version.clone())
-        .unwrap_or_else(|| "1.0.0".to_owned());
+    // reports no update required. We always report 1.0.0 as the latest
+    // version; if the Connector reports the same version, no update is shown.
+    let latest_version = "1.0.0".to_owned();
 
     let response = serde_json::json!({
         "success": true,
         "deviceKnown": true,
         "userGroup": 0,
-        "autoDownload": "http://127.0.0.1:9876/update/placeholder.exe",
-        "latestVersion": latest_version
+        "autoDownload": "http://127.0.0.1:9877/update/placeholder.exe",
+        "latestVersion": latest_version,
+        "debug_received": _body_str
     });
 
     Ok((
