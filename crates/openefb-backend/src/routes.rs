@@ -561,8 +561,20 @@ async fn history_proxy(
 async fn airspaces_proxy(
     AxumState(_state): AxumState<State>,
     Path(_path): Path<String>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "airspaces proxy not yet implemented"))
+) -> Result<Response, Response> {
+    // Airspaces are reimplemented locally; no efbX proxying.
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "type": "FeatureCollection",
+                "features": []
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn airline_logo(
