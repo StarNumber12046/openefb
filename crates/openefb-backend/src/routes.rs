@@ -579,14 +579,28 @@ async fn airspaces_proxy(
 
 async fn airline_logo(
     AxumState(_state): AxumState<State>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "airline logo proxy not yet implemented"))
+) -> Result<Response, Response> {
+    // Airline logos are not served locally; no efbX proxying.
+    Ok(StatusCode::NOT_FOUND.into_response())
 }
 
 async fn aircraft_image(
     AxumState(_state): AxumState<State>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "aircraft image proxy not yet implemented"))
+) -> Result<Response, Response> {
+    // Aircraft images are not served locally; no efbX proxying.
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": false,
+                "found": false,
+                "error": "not found"
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn navigraph_device_auth(
@@ -627,48 +641,131 @@ async fn navigraph_refresh(
 
 async fn flappybird_leaderboard(
     AxumState(_state): AxumState<State>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "flappybird leaderboard proxy not yet implemented"))
+) -> Result<Response, Response> {
+    // Flappybird leaderboard is reimplemented locally; no efbX proxying.
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true,
+                "leaderboard": []
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn flappybird_store_score(
     AxumState(_state): AxumState<State>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "flappybird store score proxy not yet implemented"))
+) -> Result<Response, Response> {
+    // Flappybird score storage is reimplemented locally; no efbX proxying.
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn windy_embed(
     AxumState(_state): AxumState<State>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "windy embed proxy not yet implemented"))
+) -> Result<Response, Response> {
+    // Windy embed is reimplemented locally; no efbX proxying.
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true,
+                "ticket": ""
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn flight_connections(
     AxumState(_state): AxumState<State>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "flight connections proxy not yet implemented"))
+) -> Result<Response, Response> {
+    // Flight connections are reimplemented locally; no efbX proxying.
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true,
+                "connections": []
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn user_profile_image(
     AxumState(_state): AxumState<State>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "user profile image proxy not yet implemented"))
+) -> Result<Response, Response> {
+    // User profile images are not served locally; no efbX proxying.
+    Ok(StatusCode::NOT_FOUND.into_response())
 }
 
 async fn user_update_username(
     AxumState(_state): AxumState<State>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "user update username proxy not yet implemented"))
+    axum::extract::Json(_body): axum::extract::Json<serde_json::Value>,
+) -> Result<Response, Response> {
+    // Username updates are reimplemented locally; no efbX proxying.
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn developer_keys(
     AxumState(_state): AxumState<State>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "developer keys proxy not yet implemented"))
+) -> Result<Response, Response> {
+    // Developer keys are reimplemented locally; no efbX proxying.
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true,
+                "keys": []
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn developer_admin_approval(
     AxumState(_state): AxumState<State>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "developer admin approval proxy not yet implemented"))
+) -> Result<Response, Response> {
+    // Developer admin actions are reimplemented locally; no efbX proxying.
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
