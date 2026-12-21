@@ -11,6 +11,8 @@
 mod auth;
 mod catalogue;
 mod db;
+mod assets;
+mod ingestion;
 mod routes;
 mod version;
 
@@ -30,6 +32,10 @@ pub struct Config {
     pub database_path: PathBuf,
     /// The path to the operator credential file, if any.
     pub operator_credential: Option<PathBuf>,
+    /// The efbX validate URL used by the operator for ingestion.
+    pub operator_validate_url: String,
+    /// The efbX refresh URL used by the operator for ingestion.
+    pub operator_refresh_url: String,
 }
 
 /// The shared state of the backend, held by every route handler.
@@ -39,6 +45,7 @@ pub struct Config {
 #[derive(Clone)]
 pub struct State {
     pub db: Arc<Mutex<rusqlite::Connection>>,
+    pub ingestion: Arc<ingestion::IngestionService>,
     pub config: Config,
 }
 
@@ -53,6 +60,7 @@ impl State {
         db::migrate(&db)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
+            ingestion: Arc::new(ingestion::IngestionService::new()),
             config,
         })
     }

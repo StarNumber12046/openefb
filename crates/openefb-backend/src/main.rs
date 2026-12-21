@@ -25,10 +25,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let operator_credential = std::env::var_os("OPENEFB_BACKEND_OPERATOR_CREDENTIAL")
         .map(std::path::PathBuf::from);
 
+    let operator_validate_url = std::env::var("OPENEFB_BACKEND_VALIDATE_URL")
+        .unwrap_or_else(|_| "https://api2.efbx.io/auth/validate.php".to_owned());
+
+    let operator_refresh_url = std::env::var("OPENEFB_BACKEND_REFRESH_URL")
+        .unwrap_or_else(|_| "https://api2.efbx.io/auth/refreshTokens.php".to_owned());
+
     let config = Config {
         bind_address,
         database_path,
         operator_credential,
+        operator_validate_url,
+        operator_refresh_url,
     };
 
     run(config).await
