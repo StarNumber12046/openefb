@@ -58,9 +58,10 @@ impl State {
         let db = rusqlite::Connection::open(&config.database_path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db::migrate(&db)?;
+        let db = Arc::new(Mutex::new(db));
         Ok(Self {
-            db: Arc::new(Mutex::new(db)),
-            ingestion: Arc::new(ingestion::IngestionService::new()),
+            db: db.clone(),
+            ingestion: Arc::new(ingestion::IngestionService::new(db.clone())),
             config,
         })
     }
@@ -82,3 +83,11 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error + Send 
     axum::serve(listener, app(state)).await?;
     Ok(())
 }
+
+// Temporary check: verify State is Send + Sync for axum's with_state().
+fn _assert_state_send_sync() {
+    fn _assert_send_sync<T: Send + Sync>() {}
+    _assert_send_sync::<State>();
+}
+
+

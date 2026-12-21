@@ -15,7 +15,8 @@ use reqwest::Client;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 /// An encrypted asset fetched from efbX and ready for decryption.
@@ -46,6 +47,8 @@ pub struct CachedAsset {
 /// `.await` point.
 pub struct IngestionService {
     client: Client,
+    /// The SQLite connection, shared with the Connector.
+    db: Arc<Mutex<rusqlite::Connection>>,
     /// The operator's current access token, refreshed automatically.
     access_token: Mutex<Option<String>>,
     /// The operator's refresh token.
@@ -57,15 +60,16 @@ pub struct IngestionService {
 }
 
 impl IngestionService {
-    /// Creates a new ingestion service without a credential.
+    /// Creates a new ingestion service.
     ///
     /// Ingestion is disabled until `set_credential_file` is called.
-    pub fn new() -> Self {
+    pub fn new(db: Arc<Mutex<rusqlite::Connection>>) -> Self {
         Self {
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(60))
                 .build()
                 .expect("HTTP client builds"),
+            db,
             access_token: Mutex::new(None),
             refresh_token: Mutex::new(None),
             aes_key: Mutex::new(None),
@@ -73,10 +77,20 @@ impl IngestionService {
         }
     }
 
+    /// Returns a reference to the HTTP client used for ingestion requests.
+    pub fn http_client(&self) -> &Client {
+        &self.client
+    }
+
+    /// Returns the operator's current access token, if any.
+    pub async fn access_token(&self) -> Option<String> {
+        self.access_token.lock().await.clone()
+    }
+
     /// Sets the operator credential from a JSON file.
     ///
     /// The file contains `{"access_token": "...", "refresh_token": "..."}`.
-    pub fn set_credential_file(
+    pub async fn set_credential_file(
         &self,
         path: &std::path::Path,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -90,8 +104,8 @@ impl IngestionService {
             .get("refresh_token")
             .and_then(|v| v.as_str())
             .map(|v| v.to_owned());
-        *self.access_token.lock().expect("lock") = access_token;
-        *self.refresh_token.lock().expect("lock") = refresh_token;
+        *self.access_token.lock().await = access_token;
+        *self.refresh_token.lock().await = refresh_token;
         Ok(())
     }
 
@@ -104,7 +118,7 @@ impl IngestionService {
     ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
         // Fast path: already have the key.
         {
-            let key = self.aes_key.lock().expect("lock");
+            let key = self.aes_key.lock().await;
             if key.is_some() {
                 return Ok(key.clone());
             }
@@ -145,7 +159,7 @@ impl IngestionService {
             None => None,
         };
 
-        *self.aes_key.lock().expect("lock") = key.clone();
+        *self.aes_key.lock().await = key.clone();
         Ok(key)
     }
 
@@ -156,28 +170,30 @@ impl IngestionService {
         refresh_url: &str,
     ) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
         let token = {
-            let guard = self.access_token.lock().expect("lock");
+            let guard = self.access_token.lock().await;
             guard.clone()
         };
 
-        if let Some(token) = &token {
-            // Try validating; if it fails, refresh.
-            if self.validate_token(validate_url, token).await? {
-                return Ok(Some(token.clone()));
+        if let Some(token_str) = &token {
+            if !token_str.is_empty() {
+                // Try validating; if it fails, refresh.
+                if self.validate_token(validate_url, token_str).await? {
+                    return Ok(Some(token_str.clone()));
+                }
             }
         }
 
         // Refresh.
         let refresh_token = {
-            let guard = self.refresh_token.lock().expect("lock");
+            let guard = self.refresh_token.lock().await;
             guard.clone()
         };
-        let Some(refresh_token) = refresh_token else {
+        if refresh_token.is_none() || refresh_token.as_ref().unwrap().is_empty() {
             return Ok(None);
-        };
+        }
 
-        let refreshed = self.refresh_token(refresh_url, &refresh_token).await?;
-        *self.access_token.lock().expect("lock") = Some(refreshed.clone());
+        let refreshed = self.refresh_token(refresh_url, refresh_token.as_deref().unwrap()).await?;
+        *self.access_token.lock().await = Some(refreshed.clone());
         Ok(Some(refreshed))
     }
 
@@ -225,24 +241,24 @@ impl IngestionService {
     /// `cache_key`.
     pub async fn ingest(
         &self,
-        db: &Connection,
         cache_key: &str,
         upstream_url: &str,
         validate_url: &str,
         refresh_url: &str,
     ) -> Option<Arc<CachedAsset>> {
+        let db = self.db.lock().await;
         // Check in-memory cache first.
         {
-            let cache = self.cache.lock().expect("lock");
+            let cache = self.cache.lock().await;
             if let Some(asset) = cache.get(cache_key) {
                 return Some(Arc::clone(asset));
             }
         }
 
         // Check SQLite cache.
-        if let Ok(Some(asset)) = self.read_cache(db, cache_key) {
+        if let Ok(Some(asset)) = self.read_cache(&db, cache_key) {
             let arc = Arc::new(asset);
-            self.cache.lock().expect("lock").insert(cache_key.to_owned(), Arc::clone(&arc));
+            self.cache.lock().await.insert(cache_key.to_owned(), Arc::clone(&arc));
             return Some(arc);
         }
 
@@ -256,18 +272,15 @@ impl IngestionService {
         };
 
         // Fetch ciphertext from efbX.
-        let bearer = {
-            let guard = self.access_token.lock().expect("lock");
-            guard.clone()
-        };
-        let Some(bearer) = bearer else {
+        let bearer = self.access_token.lock().await;
+        let Some(_bearer_str) = &*bearer else {
             return None;
         };
 
         let response = match self
             .client
             .get(upstream_url)
-            .bearer_auth(bearer.as_str())
+            .bearer_auth(bearer.as_deref().unwrap())
             .send()
             .await
         {
@@ -298,11 +311,11 @@ impl IngestionService {
         };
 
         // Store in SQLite (best effort).
-        let _ = self.write_cache(db, cache_key, &asset);
+        let _ = self.write_cache(&*db, cache_key, &asset);
 
         // Store in memory.
         let arc = Arc::new(asset);
-        self.cache.lock().expect("lock").insert(cache_key.to_owned(), Arc::clone(&arc));
+        self.cache.lock().await.insert(cache_key.to_owned(), Arc::clone(&arc));
 
         info!(cache_key, upstream = %upstream_url, "ingested asset from efbX");
         Some(arc)
@@ -352,15 +365,12 @@ impl IngestionService {
 /// Convenience wrapper around [`IngestionService::ingest`] for use in route handlers.
 pub async fn ingest_asset(
     service: &IngestionService,
-    db: &Connection,
     cache_key: &str,
     upstream_url: &str,
     validate_url: &str,
     refresh_url: &str,
 ) -> Option<Arc<CachedAsset>> {
-    service
-        .ingest(db, cache_key, upstream_url, validate_url, refresh_url)
-        .await
+    service.ingest(cache_key, upstream_url, validate_url, refresh_url).await
 }
 
 /// Decrypts an AES-CBC `app.bin`-style archive with a zero IV.
@@ -481,5 +491,68 @@ mod tests {
 
         let missing = service.read_cache(&db, "no-such-key").unwrap();
         assert!(missing.is_none());
+    }
+
+    /// Live test against the real efbX cloud using the operator credential
+    /// stored at %LOCALAPPDATA%\OpenEFB\operator-credential.json.
+    ///
+    /// Ignored by default — requires a live efbX account and network access.
+    #[ignore]
+    #[tokio::test]
+    async fn live_validates_and_ingests_against_real_efbx() {
+        let credential_path = std::env::var_os("LOCALAPPDATA")
+            .map(|p| std::path::PathBuf::from(p).join("OpenEFB").join("operator-credential.json"))
+            .expect("LOCALAPPDATA set");
+        assert!(
+            credential_path.exists(),
+            "credential file missing at {credential_path:?}"
+        );
+
+        let db = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&db).unwrap();
+
+        let service = IngestionService::new();
+        service
+            .set_credential_file(&credential_path)
+            .expect("load operator credential");
+
+        // 1. Validate + extract archive key from real efbX.
+        let key = service
+            .archive_key(
+                "https://api2.efbx.io/auth/validate.php",
+                "https://api2.efbx.io/auth/refreshTokens.php",
+            )
+            .await
+            .expect("archive key from efbX");
+        assert!(key.is_some(), "expected a valid archive key from validate.php");
+
+        // 2. Ingest the public startup shell page from real efbX.
+        let asset = service
+            .ingest(
+                &db,
+                "initfile:index.html",
+                "https://init.efbx.io/initFiles/index.html",
+                "https://api2.efbx.io/auth/validate.php",
+                "https://api2.efbx.io/auth/refreshTokens.php",
+            )
+            .await
+            .expect("init file available from efbX");
+
+        assert!(!asset.content.is_empty(), "init file content non-empty");
+        assert_eq!(asset.content_type, "text/html");
+
+        // The shell page should be HTML.
+        let head = String::from_utf8_lossy(&asset.content[..asset.content.len().min(64)]);
+        assert!(
+            head.contains("<html") || head.contains("<!doctype"),
+            "init file looks like HTML, got: {head}"
+        );
+
+        // 3. The same URL should hit the SQLite cache on a second call.
+        let cached = service
+            .read_cache(&db, "initfile:index.html")
+            .expect("read cache")
+            .expect("cached init file");
+        assert_eq!(cached.content, asset.content);
     }
 }

@@ -39,6 +39,8 @@ pub fn routes(state: State) -> Router {
         // Asset ingestion (efbX-hosted static content).
         .route("/download.php", get(asset_download))
         .route("/initFiles/{name}", get(asset_init_file))
+        // Static asset proxy — JS, CSS, images, fonts, PDFs from efbX.
+        .route("/assets/{*path}", get(static_asset))
         // Feature-level routes (proxy to efbX with operator credential).
         .route("/charts/getCharts.php", get(charts_get_charts))
         .route("/tiles/{*path}", get(tiles_proxy))
@@ -67,18 +69,45 @@ pub fn routes(state: State) -> Router {
 }
 
 // ---------------------------------------------------------------------------
-// Asset ingestion handlers (placeholder bodies — ingestion logic is wired
-// in Stage 4 once the operator credential flow is exercised end-to-end)
+// Asset ingestion handlers — serve plaintext decrypted assets, ingesting
+// from efbX on a cache miss
 // ---------------------------------------------------------------------------
 
-async fn asset_download(
-    AxumState(_state): AxumState<State>,
-    Query(_query): Query<crate::assets::DownloadQuery>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::OK, "asset download placeholder"))
+pub async fn asset_download(
+    AxumState(state): AxumState<State>,
+    Query(query): Query<serde_json::Value>,
+) -> Result<Response, Response> {
+    let validate_url = state.config.operator_validate_url.clone();
+    let refresh_url = state.config.operator_refresh_url.clone();
+
+    let file = query.get("file").and_then(|v| v.as_str()).unwrap_or_default();
+    let stream = query.get("stream").and_then(|v| v.as_str()).unwrap_or_default();
+    let cache_key = format!("download:{}:{}", file, stream);
+
+    let Some(asset) = crate::ingestion::ingest_asset(
+        &*state.ingestion,
+        &cache_key,
+        &format!(
+            "https://repo.efbx.io/download.php?file={}&stream={}",
+            file, stream
+        ),
+        &validate_url,
+        &refresh_url,
+    )
+    .await
+    else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/zip")
+        .header(axum::http::header::CACHE_CONTROL, "public, max-age=31536000")
+        .body(asset.content.clone().into())
+        .unwrap())
 }
 
-async fn asset_init_file(
+pub async fn asset_init_file(
     AxumState(_state): AxumState<State>,
     Path(_name): Path<String>,
 ) -> Result<impl IntoResponse, Response> {
@@ -86,29 +115,122 @@ async fn asset_init_file(
 }
 
 // ---------------------------------------------------------------------------
+// Static asset proxy handler — JS, CSS, images, fonts, PDFs from efbX.
+// ---------------------------------------------------------------------------
+
+async fn static_asset(
+    AxumState(state): AxumState<State>,
+    Path(path): Path<String>,
+) -> Result<Response, Response> {
+    let _validate_url = state.config.operator_validate_url.clone();
+    let _refresh_url = state.config.operator_refresh_url.clone();
+
+    let Some(url) = static_asset_url(&path) else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+
+    proxy_static(&*state.ingestion, &_validate_url, &_refresh_url, &url).await
+}
+
+// ---------------------------------------------------------------------------
+// Generic reverse proxy for static assets (JS, CSS, images, fonts, PDFs,
+// etc.) hosted by efbX. The unchanged frontend references these by absolute
+// URL, so we proxy them on demand with the operator credential.
+// ---------------------------------------------------------------------------
+
+/// Forwards a GET to an efbX origin with the operator's bearer token,
+/// returning the upstream status, headers, and body verbatim.
+async fn proxy_static(
+    ingestion: &crate::ingestion::IngestionService,
+    _validate_url: &str,
+    _refresh_url: &str,
+    url: &str,
+) -> Result<Response, Response> {
+    let Some(token) = ingestion.access_token().await else {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    };
+
+    let response = ingestion
+        .http_client()
+        .get(url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY.into_response())?;
+
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.bytes().await.map_err(|_| StatusCode::BAD_GATEWAY.into_response())?;
+
+    let mut response = Response::new(bytes.into());
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
+    Ok(response)
+}
+
+/// Maps a static-asset path to its efbX origin.
+///
+/// The frontend references assets across several efbX subdomains. Rather than
+/// hardcode every origin, we route by path prefix:
+/// - `/css/*`, `/img/*`, `/js/*` → `https://efbx.io/`
+/// - `/billing/*` → `https://api2.efbx.io/billing/`
+/// - `/charts_temp/*` → `https://api2.efbx.io/charts_temp/`
+/// - `/get/*` → `https://api2.efbx.io/get/`
+/// - `/airspaces/*`, `/pmtiles/*` → `https://tiles.efbx.io/`
+/// - `/guide-embedded*` → `https://guide.efbx.io/`
+/// - `/index.html` (qrh) → `https://qrh.efbx.io/`
+/// - `/?article=*` (kb) → `https://kb.efbx.io/`
+///
+/// Returns `None` when the path doesn't match a known efbX asset prefix.
+fn static_asset_url(path: &str) -> Option<String> {
+    let path = path.trim_start_matches('/');
+    if path.starts_with("css/") || path.starts_with("img/") || path.starts_with("js/") {
+        return Some(format!("https://efbx.io/{path}"));
+    }
+    if path.starts_with("billing/") {
+        return Some(format!("https://api2.efbx.io/billing/{path}"));
+    }
+    if path.starts_with("charts_temp/") {
+        return Some(format!("https://api2.efbx.io/charts_temp/{path}"));
+    }
+    if path.starts_with("get/") {
+        return Some(format!("https://api2.efbx.io/get/{path}"));
+    }
+    if path.starts_with("airspaces/") || path.starts_with("pmtiles/") {
+        return Some(format!("https://tiles.efbx.io/{path}"));
+    }
+    if path.starts_with("guide-embedded") || path.starts_with("guide-embedded.html") {
+        return Some("https://guide.efbx.io/guide-embedded.html".to_owned());
+    }
+    if path == "index.html" {
+        // QRH manual — could also be a local route; disambiguate by caller.
+        return None;
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
 // Feature-level route handlers (proxy to efbX with operator credential)
 // ---------------------------------------------------------------------------
 
 async fn charts_get_charts(
-    AxumState(state): AxumState<State>,
-    Query(query): Query<serde_json::Value>,
+    AxumState(_state): AxumState<State>,
+    Query(_query): Query<serde_json::Value>,
 ) -> Result<impl IntoResponse, Response> {
-    let _state = state;
-    let _query = query;
-    Ok((StatusCode::NOT_IMPLEMENTED, "charts proxy not yet implemented"))
+    Ok((StatusCode::NOT_IMPLEMENTED, "charts reimplemented locally, not proxied"))
 }
 
 async fn tiles_proxy(
     AxumState(_state): AxumState<State>,
     Path(_path): Path<String>,
 ) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "tiles proxy not yet implemented"))
+    Ok((StatusCode::NOT_IMPLEMENTED, "tiles reimplemented locally, not proxied"))
 }
 
 async fn weather_tile(
     AxumState(_state): AxumState<State>,
 ) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "weather tile proxy not yet implemented"))
+    Ok((StatusCode::NOT_IMPLEMENTED, "weather reimplemented locally, not proxied"))
 }
 
 async fn social_get(

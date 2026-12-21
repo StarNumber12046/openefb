@@ -21,16 +21,14 @@ pub struct DownloadQuery {
 pub async fn download(
     AxumState(state): AxumState<State>,
     Query(query): Query<DownloadQuery>,
-) -> Result<impl IntoResponse, Response> {
+) -> Result<Response, Response> {
     let validate_url = state.config.operator_validate_url.clone();
     let refresh_url = state.config.operator_refresh_url.clone();
-    let db = state.db.lock().await;
 
     let cache_key = format!("download:{}:{}", query.file, query.stream);
 
     let _ = crate::ingestion::ingest_asset(
         &*state.ingestion,
-        &*db,
         &cache_key,
         &format!(
             "https://repo.efbx.io/download.php?file={}&stream={}",
@@ -41,7 +39,7 @@ pub async fn download(
     )
     .await;
 
-    Ok((StatusCode::OK, "placeholder"))
+    Ok(StatusCode::OK.into_response())
 }
 
 /// GET /initFiles/{name} — serves a startup shell page, ingesting from efbX
@@ -50,5 +48,5 @@ pub async fn init_file(
     AxumState(_state): AxumState<State>,
     Path(_name): Path<String>,
 ) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::OK, "placeholder"))
+    Ok(StatusCode::OK.into_response())
 }
