@@ -3968,6 +3968,7 @@ dependencies = [
  "base64 0.22.1",
  "cbc 0.1.2",
  "hex",
+ "http-body-util",
  "reqwest",
  "rusqlite",
  "serde",

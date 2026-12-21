@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
+use http_body_util::BodyExt;
 
 use crate::State;
 
@@ -138,22 +139,24 @@ async fn static_asset(
 // URL, so we proxy them on demand with the operator credential.
 // ---------------------------------------------------------------------------
 
-/// Forwards a GET to an efbX origin with the operator's bearer token,
+/// Forwards a request to an efbX origin with the operator's bearer token,
 /// returning the upstream status, headers, and body verbatim.
-async fn proxy_static(
+async fn proxy_request(
     ingestion: &crate::ingestion::IngestionService,
-    _validate_url: &str,
-    _refresh_url: &str,
+    method: axum::http::Method,
     url: &str,
+    body: Option<Vec<u8>>,
 ) -> Result<Response, Response> {
     let Some(token) = ingestion.access_token().await else {
         return Ok(StatusCode::UNAUTHORIZED.into_response());
     };
 
-    let response = ingestion
-        .http_client()
-        .get(url)
-        .bearer_auth(&token)
+    let mut request = ingestion.http_client().request(method, url).bearer_auth(&token);
+    if let Some(body) = body {
+        request = request.body(body);
+    }
+
+    let response = request
         .send()
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY.into_response())?;
@@ -166,6 +169,17 @@ async fn proxy_static(
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     Ok(response)
+}
+
+/// Forwards a GET to an efbX origin with the operator's bearer token,
+/// returning the upstream status, headers, and body verbatim.
+async fn proxy_static(
+    ingestion: &crate::ingestion::IngestionService,
+    _validate_url: &str,
+    _refresh_url: &str,
+    url: &str,
+) -> Result<Response, Response> {
+    proxy_request(ingestion, axum::http::Method::GET, url, None).await
 }
 
 /// Maps a static-asset path to its efbX origin.
@@ -234,17 +248,32 @@ async fn weather_tile(
 }
 
 async fn social_get(
-    AxumState(_state): AxumState<State>,
-    Path(_path): Path<String>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "social GET proxy not yet implemented"))
+    AxumState(state): AxumState<State>,
+    Path(path): Path<String>,
+) -> Result<Response, Response> {
+    let url = format!("https://api2.efbx.io/social/{path}");
+    proxy_static(&*state.ingestion, &state.config.operator_validate_url, &state.config.operator_refresh_url, &url).await
 }
 
 async fn social_post(
-    AxumState(_state): AxumState<State>,
-    Path(_path): Path<String>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "social POST proxy not yet implemented"))
+    AxumState(state): AxumState<State>,
+    Path(path): Path<String>,
+    request: axum::extract::Request,
+) -> Result<Response, Response> {
+    let url = format!("https://api2.efbx.io/social/{path}");
+    let bytes = request
+        .into_body()
+        .collect()
+        .await
+        .ok()
+        .map(|b| b.to_bytes().to_vec());
+    proxy_request(
+        &*state.ingestion,
+        axum::http::Method::POST,
+        &url,
+        bytes,
+    )
+    .await
 }
 
 async fn billing_get(
