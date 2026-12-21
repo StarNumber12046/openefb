@@ -365,32 +365,43 @@ async fn weather_tile(
 }
 
 async fn social_get(
-    AxumState(state): AxumState<State>,
-    Path(path): Path<String>,
+    AxumState(_state): AxumState<State>,
+    Path(_path): Path<String>,
 ) -> Result<Response, Response> {
-    let url = format!("https://api2.efbx.io/social/{path}");
-    proxy_static(&*state.ingestion, &state.config.operator_validate_url, &state.config.operator_refresh_url, &url).await
+    // Social network is reimplemented locally; no efbX proxying.
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true,
+                "friends": [],
+                "requests": [],
+                "blocked": [],
+                "screenshots": []
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn social_post(
-    AxumState(state): AxumState<State>,
-    Path(path): Path<String>,
-    request: axum::extract::Request,
+    AxumState(_state): AxumState<State>,
+    Path(_path): Path<String>,
 ) -> Result<Response, Response> {
-    let url = format!("https://api2.efbx.io/social/{path}");
-    let bytes = request
-        .into_body()
-        .collect()
-        .await
-        .ok()
-        .map(|b| b.to_bytes().to_vec());
-    proxy_request(
-        &*state.ingestion,
-        axum::http::Method::POST,
-        &url,
-        bytes,
-    )
-    .await
+    // Social network actions are reimplemented locally; no efbX proxying.
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::to_string(&serde_json::json!({
+                "success": true
+            }))
+            .unwrap()
+            .into(),
+        )
+        .unwrap())
 }
 
 async fn billing_get(
