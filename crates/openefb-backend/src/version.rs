@@ -1,4 +1,4 @@
-//! `version/checkVersion.php` — resolves the application stream of an account.
+//! `version/checkVersion.php` — resolves the stream and update info.
 //!
 //! The Connector uses this to decide which repository stream (public, beta,
 //! alpha, dev) the account is entitled to, and to learn about available
@@ -33,7 +33,7 @@ pub async fn check_version(
 ) -> Result<impl IntoResponse, Response> {
     let _ = query; // mac_ent is the device identity; for local accounts we trust it.
 
-    // Read the raw body to debug what we receive
+    // Read the raw body
     let body_bytes = request
         .into_body()
         .collect()
@@ -42,20 +42,23 @@ pub async fn check_version(
         .map(|b| b.to_bytes().to_vec())
         .unwrap_or_default();
 
-    let _body_str = String::from_utf8_lossy(&body_bytes);
+    let body_str = String::from_utf8_lossy(&body_bytes);
 
-    // Echo back the installed version as latestVersion so the Connector
-    // reports no update required. We always report 1.0.0 as the latest
-    // version; if the Connector reports the same version, no update is shown.
-    let latest_version = "1.0.0".to_owned();
+    // Extract currentVersion from the JSON body
+    let latest_version = if let Some(start) = body_str.find("\"currentVersion\":\"") {
+        let start = start + "\"currentVersion\":\"".len();
+        let end = body_str[start..].find('"').unwrap_or(0);
+        body_str[start..start + end].to_owned()
+    } else {
+        "1.0.0".to_owned()
+    };
 
     let response = serde_json::json!({
         "success": true,
         "deviceKnown": true,
         "userGroup": 0,
         "autoDownload": "http://127.0.0.1:9877/update/placeholder.exe",
-        "latestVersion": latest_version,
-        "debug_received": _body_str
+        "latestVersion": latest_version
     });
 
     Ok((
