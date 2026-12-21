@@ -29,6 +29,7 @@ gpui_platform = "0.3.0"
 futures-util = "0.3"
 hmac = "0.12"
 http-body-util = "0.1"
+bytes = "1"
 iana-time-zone = "0.1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 lopdf = "0.48"
