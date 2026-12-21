@@ -241,6 +241,25 @@ pub(crate) const FLIGHT_CONNECTIONS_VARIABLE: &str = "OPENEFB_ORIGIN_FLIGHT_CONN
 /// wind.
 pub(crate) const OPEN_METEO_VARIABLE: &str = "OPENEFB_ORIGIN_OPEN_METEO";
 
+/// The address of the OpenEFB cloud service, when self-hosted.
+///
+/// When `OPENEFB_CLOUD_ORIGIN` is set, all efbX services are served by this
+/// backend instead of the original efbX cloud. Per-service
+/// `OPENEFB_ORIGIN_*` variables take precedence. Partner services
+/// (Simbrief, Open-Meteo, VATSIM OAuth, ourairports) are not affected.
+pub(crate) const CLOUD_ORIGIN: &str = "";
+
+/// The name of the environment variable of the OpenEFB cloud service.
+pub(crate) const CLOUD_ORIGIN_VARIABLE: &str = "OPENEFB_CLOUD_ORIGIN";
+
+/// Reads the cloud origin from the environment.
+///
+/// Returns `None` when the variable is unset or empty, so callers fall back
+/// to the per-service address.
+pub(crate) fn cloud_origin() -> Option<String> {
+    address(CLOUD_ORIGIN_VARIABLE, CLOUD_ORIGIN).filter(|value| !value.is_empty())
+}
+
 /// Reads the address of a service from the environment.
 ///
 /// The original connector names the addresses of the services of efbX in its

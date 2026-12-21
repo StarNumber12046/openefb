@@ -90,12 +90,17 @@ impl DeviceIdentityStore {
     /// Accepts the identity registered by the efbX backend.
     ///
     /// Returns `false` when the backend reports a different identity that
-    /// this installation cannot legitimately claim.
+    /// this installation cannot legitimately claim. An empty registered
+    /// identity means the backend does not bind devices (for example a local
+    /// OpenEFB Instance), and is accepted without device binding.
     pub(crate) fn accept(
         &self,
         identity: &mut DeviceIdentity,
         registered: &str,
     ) -> Result<bool, std::io::Error> {
+        if registered.is_empty() {
+            return Ok(true);
+        }
         if !is_device_identity(registered) {
             return Ok(false);
         }
