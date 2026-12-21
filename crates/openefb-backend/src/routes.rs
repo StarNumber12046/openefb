@@ -533,9 +533,29 @@ async fn raven_post(
 
 async fn history_proxy(
     AxumState(_state): AxumState<State>,
-    Path(_path): Path<String>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "history proxy not yet implemented"))
+    Path(path): Path<String>,
+) -> Result<Response, Response> {
+    // VATSIM history is reimplemented locally; no efbX proxying.
+    if path == "manifest.json" {
+        return Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(
+                serde_json::to_string(&serde_json::json!({
+                    "success": true,
+                    "files": []
+                }))
+                .unwrap()
+                .into(),
+            )
+            .unwrap());
+    }
+
+    if path.starts_with("chunks/") {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+
+    Ok(StatusCode::NOT_FOUND.into_response())
 }
 
 async fn airspaces_proxy(
