@@ -30,7 +30,8 @@ pub async fn check_version(
         "success": true,
         "deviceKnown": true,
         "userGroup": 0,
-        "autoDownload": false
+        "autoDownload": false,
+        "latestVersion": "1.0.0"
     });
 
     Ok((
