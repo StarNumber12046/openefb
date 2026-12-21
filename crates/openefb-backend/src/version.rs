@@ -8,7 +8,6 @@ use crate::State;
 use axum::extract::{Query, State as AxumState};
 use axum::response::{IntoResponse, Response};
 use axum::http::StatusCode;
-use http_body_util::BodyExt;
 use serde::Deserialize;
 
 /// Query parameters of `checkVersion.php`.
@@ -29,29 +28,13 @@ pub struct CheckVersionBody {
 pub async fn check_version(
     AxumState(_state): AxumState<State>,
     Query(query): Query<CheckVersionQuery>,
-    request: axum::extract::Request,
+    axum::extract::Json(body): axum::extract::Json<CheckVersionBody>,
 ) -> Result<impl IntoResponse, Response> {
     let _ = query; // mac_ent is the device identity; for local accounts we trust it.
 
-    // Read the raw body
-    let body_bytes = request
-        .into_body()
-        .collect()
-        .await
-        .ok()
-        .map(|b| b.to_bytes().to_vec())
-        .unwrap_or_default();
-
-    let body_str = String::from_utf8_lossy(&body_bytes);
-
-    // Extract currentVersion from the JSON body
-    let latest_version = if let Some(start) = body_str.find("\"currentVersion\":\"") {
-        let start = start + "\"currentVersion\":\"".len();
-        let end = body_str[start..].find('"').unwrap_or(0);
-        body_str[start..start + end].to_owned()
-    } else {
-        "1.0.0".to_owned()
-    };
+    // Echo back the installed version as latestVersion so the Connector
+    // reports no update required.
+    let latest_version = body.current_version.unwrap_or_else(|| "1.0.0".to_owned());
 
     let response = serde_json::json!({
         "success": true,
@@ -61,7 +44,7 @@ pub async fn check_version(
         "latestVersion": latest_version
     });
 
-    Ok((
+    Ok::<_, Response>((
         StatusCode::OK,
         [
             (
@@ -70,6 +53,5 @@ pub async fn check_version(
             ),
         ],
         serde_json::to_string(&response).unwrap(),
-    )
-        .into_response())
+    ))
 }
