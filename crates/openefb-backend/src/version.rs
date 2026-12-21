@@ -44,7 +44,7 @@ pub async fn check_version(
         "latestVersion": latest_version
     });
 
-    Ok::<_, Response>((
+    Ok((
         StatusCode::OK,
         [
             (
@@ -53,5 +53,6 @@ pub async fn check_version(
             ),
         ],
         serde_json::to_string(&response).unwrap(),
-    ))
+    )
+        .into_response())
 }
