@@ -30,6 +30,34 @@ without committing proprietary frontend payloads. The authenticated session
 supplies the Base64 AES key in memory; the key and decrypted assets are not
 written to the repository or persisted.
 
+## Self-hosted cloud service (`openefb-backend`)
+
+The efbX cloud (api2.efbx.io, efbx.io, repo.efbx.io, and related domains) is
+replaced by a self-hostable cloud service in `crates/openefb-backend`. It
+serves the same wire-compatible routes the Connector calls, so OpenEFB users
+no longer depend on efbX accounts. The Connector points at the service with
+`OPENEFB_CLOUD_ORIGIN`; per-service `OPENEFB_ORIGIN_*` variables take
+precedence.
+
+The Instance operator supplies one efbX account for on-demand ingestion of
+efbX-hosted assets (app archives, startup shell pages). That account is never
+seen by OpenEFB users. Credentials are read from a local secret file outside
+the repo (`OPENEFB_BACKEND_OPERATOR_CREDENTIAL`) and refreshed automatically
+through the existing refresh-token flow.
+
+Build and run:
+
+```powershell
+cargo build -p openefb-backend
+OPENEFB_BACKEND_BIND=127.0.0.1:8080 \
+OPENEFB_BACKEND_DATABASE=./openefb-backend.sqlite \
+cargo run -p openefb-backend
+```
+
+A Dockerfile is provided in `crates/openefb-backend/Dockerfile`. The service
+exposes port 8080 and expects `OPENEFB_BACKEND_OPERATOR_CREDENTIAL` to point at
+a JSON file with `access_token` and `refresh_token`.
+
 ## Development
 
 ```powershell
