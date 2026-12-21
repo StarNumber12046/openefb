@@ -229,9 +229,55 @@ fn static_asset_url(path: &str) -> Option<String> {
 
 async fn charts_get_charts(
     AxumState(_state): AxumState<State>,
-    Query(_query): Query<serde_json::Value>,
-) -> Result<impl IntoResponse, Response> {
-    Ok((StatusCode::NOT_IMPLEMENTED, "charts reimplemented locally, not proxied"))
+    Query(query): Query<serde_json::Value>,
+) -> Result<Response, Response> {
+    let endpoint = query
+        .get("endpoint")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    let icao = query.get("icao").and_then(|v| v.as_str()).unwrap_or("");
+    let file = query.get("file").and_then(|v| v.as_str()).unwrap_or("");
+    let query_str = query.get("query").and_then(|v| v.as_str()).unwrap_or("");
+
+    let navigraph_url = match endpoint {
+        "airportCharts" if !icao.is_empty() => {
+            format!("https://charts.limitless-skies.net/v2/charts/{icao}")
+        }
+        "chartFile" if !icao.is_empty() && !file.is_empty() => {
+            format!("https://charts.limitless-skies.net/v2/charts/{icao}/{file}")
+        }
+        "airport" if !icao.is_empty() => {
+            format!("https://charts.limitless-skies.net/v2/airport/{icao}")
+        }
+        "georeferencing" if !icao.is_empty() => {
+            format!("https://charts.limitless-skies.net/v2/georeferencing/{icao}")
+        }
+        "search" if !query_str.is_empty() => {
+            format!(
+                "https://charts.limitless-skies.net/v2/search?query={query_str}"
+            )
+        }
+        _ => {
+            return Ok(StatusCode::BAD_REQUEST.into_response());
+        }
+    };
+
+    let client = reqwest::Client::new();
+    let response = client
+        .get(&navigraph_url)
+        .send()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY.into_response())?;
+
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.bytes().await.map_err(|_| StatusCode::BAD_GATEWAY.into_response())?;
+
+    let mut response = Response::new(bytes.into());
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
+    Ok(response)
 }
 
 async fn tiles_proxy(
