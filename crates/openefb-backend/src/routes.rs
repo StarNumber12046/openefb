@@ -66,6 +66,8 @@ pub fn routes(state: State) -> Router {
         .route("/developer/admin-approval.php", post(developer_admin_approval))
         // Health.
         .route("/health", get(|| async { "ok" }))
+        // Catch-all: proxy any remaining path to efbX.
+        .route("/{*path}", get(catch_all_proxy))
         .with_state(state)
 }
 
@@ -779,4 +781,20 @@ async fn developer_admin_approval(
             .into(),
         )
         .unwrap())
+}
+
+/// Catch-all proxy: any path not matched by other routes is proxied to efbX.
+async fn catch_all_proxy(
+    AxumState(state): AxumState<State>,
+    Path(path): Path<String>,
+) -> Result<Response, Response> {
+    let url = format!("https://efbx.io/{path}");
+
+    proxy_request(
+        &*state.ingestion,
+        axum::http::Method::GET,
+        &url,
+        None,
+    )
+    .await
 }
