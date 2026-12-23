@@ -1,79 +1,33 @@
-# The map of the wind of efbX
+# WindyPLUS and Windy's Map Forecast API
 
-The connector of efbX lends the frontend a ticket for the map of the wind and
-answers a redirection to the map of the wind of efbX. The ticket is only given
-to a frame of the frontend of efbX, so that another site may not use the
-account of the pilot.
+WindyPLUS now loads its local `main.html` page inside the Connector. That page
+uses Windy's official Map Forecast JavaScript API from
+`https://api.windy.com/assets/map-forecast/libBoot.js`; it does not open
+`windy.efbx.io` or ask efbX for a ticket.
 
-The source is the decompiled `WebServer.cs` of the connector under
-`tools/work/decompiled/efbX/efbPro_Connector/`, at the line 28129.
+Windy's API requires an API key in the `key` property passed to `windyInit`.
+Configure `windy_api_key` in the OpenEFB backend's `openefb-backend.json`
+(the path selected by `OPENEFB_BACKEND_CONFIG`), or set
+`OPENEFB_BACKEND_WINDY_API_KEY` to override it. The backend's
+`POST /windy/bootstrap` route checks the signed-in account token and returns
+the key. The Connector's same-origin `POST /bootstrap.php` route calls that
+backend endpoint and passes its response to the WindyPLUS page. It reports
+`windy_api_key_not_configured` when the backend has no key configured.
 
 ## `GET /efbx/windy/embed`
 
-The route lends the ticket of the map of the wind and answers a redirection.
+The route checks that the request comes from a same-origin iframe and that a
+pilot is signed in, then redirects to `/windyPRO/main.html`. A valid `v` query
+parameter is preserved for compatibility with the WindyPLUS launcher.
 
-The original only lends the ticket to a frame of its own frontend. The request
-must therefore carry:
+## `POST /bootstrap.php`
 
-- the header `Referer`, whose address must name the same scheme, the same host
-  and the same port as the address of the request;
-- the header `Sec-Fetch-Site`, whose value must be `same-origin`;
-- the header `Sec-Fetch-Dest`, whose value must be `iframe`.
-
-A request that does not come from a frame of the frontend of efbX is refused
-with `403` and
+The route only accepts same-origin requests from a signed-in session. Its
+successful response has this shape:
 
 ```json
-{ "success": false, "error": "efbx_iframe_required" }
+{ "success": true, "key": "<configured Windy API key>" }
 ```
 
-A pilot that is not signed in is refused with `401` and
-
-```json
-{ "success": false, "error": "Not signed in" }
-```
-
-A service of the ticket that the port cannot reach, or a ticket that the
-service does not give, is refused with `503` and
-
-```json
-{ "success": false, "error": "windy_embed_unavailable" }
-```
-
-A service that refuses the ticket is answered with the status of the service
-and with the body of the service.
-
-The port asks the service of the ticket with the access code of the account in
-the header `Authorization` and with the kind of the document in the header
-`Content-Type`. The ticket is the field `ticket` of the answer of the service.
-
-The query may hold the field `v`, which names the version of the map of the
-wind. The version must hold eight digits of a date, a point and digits of the
-build:
-
-```text
-/efbx/windy/embed?v=20261119.2
-```
-
-A version that does not have this shape is ignored, and the port uses the
-version that the original uses by default, `20261119.2`.
-
-A successful request is answered with `302` and with the address of the map of
-the wind in the header `Location`:
-
-```text
-Location: https://windy.efbx.io/?ticket=…&v=20261119.2
-Cache-Control: no-store, no-cache, must-revalidate, max-age=0
-Pragma: no-cache
-```
-
-### The seams of the port
-
-- The route uses `windy::WindyService`, whose two addresses are configurable
-  with `ServerHandle::set_windy_origins`, so that the tests may point the route
-  at a mock service.
-- The address of the service of the ticket is
-  `https://api2.efbx.io/windy/embed-ticket.php` and the variable of the
-  environment is `OPENEFB_ORIGIN_WINDY_TICKET`.
-- The address of the map of the wind is `https://windy.efbx.io/` and the
-  variable of the environment is `OPENEFB_ORIGIN_WINDY_APPLICATION`.
+The response is not cached. The key is necessarily passed to Windy's browser
+API, which requires it to initialize the map.

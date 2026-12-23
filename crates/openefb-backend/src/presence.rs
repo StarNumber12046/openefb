@@ -17,6 +17,24 @@ pub async fn websocket(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
+    if let Some(ticket) = social_ticket_from_protocols(&headers) {
+        let account_id = {
+            let mut tickets = state.social_realtime_tickets.lock().await;
+            let now = std::time::Instant::now();
+            tickets.retain(|_, (_, expires_at)| *expires_at > now);
+            tickets
+                .remove(&ticket)
+                .filter(|(_, expires_at)| *expires_at > now)
+                .map(|(account_id, _)| account_id)
+        };
+        let Some(account_id) = account_id else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        return upgrade
+            .protocols(["efbx-social-v1"])
+            .on_upgrade(move |socket| receive_social_realtime(socket, state, account_id));
+    }
+
     let version = headers
         .get("x-efbx-presence-version")
         .and_then(|value| value.to_str().ok());
@@ -45,6 +63,37 @@ pub async fn websocket(
     };
 
     upgrade.on_upgrade(move |socket| receive_presence(socket, state, account_id))
+}
+
+fn social_ticket_from_protocols(headers: &HeaderMap) -> Option<String> {
+    let protocols = headers.get("sec-websocket-protocol")?.to_str().ok()?;
+    let mut protocols = protocols.split(',').map(str::trim);
+    let has_social_protocol = protocols
+        .by_ref()
+        .any(|protocol| protocol.eq_ignore_ascii_case("efbx-social-v1"));
+    if !has_social_protocol {
+        return None;
+    }
+    protocols
+        .find(|protocol| !protocol.is_empty())
+        .map(str::to_owned)
+}
+
+async fn receive_social_realtime(mut socket: WebSocket, _state: State, _account_id: i64) {
+    // The local social API currently has no mutations to publish. Keep the
+    // authenticated socket available for local event delivery and answer
+    // control pings while the frontend performs its initial REST reconcile.
+    loop {
+        match socket.recv().await {
+            Some(Ok(Message::Ping(payload))) => {
+                if socket.send(Message::Pong(payload)).await.is_err() {
+                    break;
+                }
+            }
+            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+            Some(Ok(_)) => {}
+        }
+    }
 }
 
 async fn receive_presence(mut socket: WebSocket, state: State, account_id: i64) {

@@ -3,7 +3,7 @@
 //! Some efbX packages (notably WindyPLUS `WNDYPR0` and RouteManual `WGE2Y4D`)
 //! are premium-only and return `403` from `repo.efbx.io/download.php` for the
 //! operator's account, so they do not appear in `getUserApps.php` either. The
-//! operator can place their unpacked application folders under
+//! operator can place unpacked application folders or local overrides under
 //! `OPENEFB_BACKEND_LOCAL_APPS` (default `%LOCALAPPDATA%\OpenEFB\local-apps`).
 //! This module injects them into the account catalogue as ordinary apps and
 //! serves them as wire-compatible `.zip` packages with the folder hash the
@@ -35,13 +35,35 @@ pub fn default_dir() -> PathBuf {
 }
 
 /// Returns the folder of a locally provisioned app for `file` (e.g. `WNDYPR0.zip`).
-pub fn folder_for_file(root: &Path, file: &str) -> Option<&'static str> {
+pub fn folder_for_file(root: &Path, file: &str) -> Option<String> {
     let stem = file.strip_suffix(".zip")?;
-    LOCAL_PACKAGES
+    if let Some(folder) = LOCAL_PACKAGES
         .iter()
         .find(|(id, folder, _)| id.eq_ignore_ascii_case(stem) || folder.eq_ignore_ascii_case(stem))
         .map(|(_, folder, _)| *folder)
-        .filter(|folder| root.join(folder).join("index.html").is_file())
+        .filter(|folder| has_local_app(root, folder))
+    {
+        return Some(folder.to_owned());
+    }
+
+    // Installed apps are downloaded by repository ID, while their local
+    // source folder is named by `folderName` in the app catalogue. Resolve the
+    // ID through that catalogue so a locally provided copy can replace the
+    // server package without hard-coding the repository ID here.
+    has_local_app(root, stem).then(|| stem.to_owned())
+}
+
+/// Returns the local source folder named by an application catalogue item.
+pub fn folder_for_catalogue_entry(root: &Path, entry: &Value) -> Option<String> {
+    let folder = entry.get("folderName").and_then(Value::as_str)?;
+    has_local_app(root, folder).then(|| folder.to_owned())
+}
+
+fn has_local_app(root: &Path, folder: &str) -> bool {
+    if folder.is_empty() || folder == "." || folder == ".." || folder.contains(['/', '\\', ':']) {
+        return false;
+    }
+    root.join(folder).join("index.html").is_file()
 }
 
 /// Builds catalogue entries for the local apps that are present on disk.
@@ -80,7 +102,7 @@ pub async fn catalogue_entries(state: &crate::State) -> Vec<(String, Value)> {
             item.insert("appDescription".to_owned(), description.clone());
         }
         item.insert("autoOpen".to_owned(), Value::String("0".to_owned()));
-        if let Ok(hash) = folder_hash(root, folder) {
+        if let Ok((_, hash)) = package_folder(root, folder) {
             item.insert("appHash".to_owned(), Value::String(hash));
         }
         entries.push(((*id).to_owned(), Value::Object(item)));
@@ -122,45 +144,41 @@ pub(crate) async fn store_apps(state: &crate::State) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// Computes the `X-efbX-App-Hash` of an unpacked app folder without zipping it.
-pub fn folder_hash(
-    root: &Path,
-    folder: &str,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let files = folder_files(root, folder)?;
-    let hashed = files
-        .into_iter()
-        .map(|(relative, data)| (relative, Sha256::digest(&data).to_vec()))
-        .collect();
-    Ok(crate::ingestion::hash_relative_files(hashed))
-}
-
-/// Builds a package ZIP and its `X-efbX-App-Hash` from an unpacked app folder.
-///
-/// The hash matches `app_repository::folder_hash`: SHA-256 over the SHA-256
-/// digests of the individual files, sorted by their Windows-style relative
-/// paths. Account-owned navigation data directly in `routemanual` is skipped,
-/// like the original does.
+/// Builds an efbX package ZIP containing a plain ZIP `app.bin` and its
+/// `X-efbX-App-Hash`. The Connector accepts plaintext ZIP app bins, so the
+/// package installs into its normal frontend tree and is recognized on later
+/// launches. Account-owned RouteManual navigation data is excluded.
 pub fn package_folder(
     root: &Path,
     folder: &str,
 ) -> Result<(Vec<u8>, String), Box<dyn std::error::Error + Send + Sync>> {
     let files = folder_files(root, folder)?;
-    let mut hashed_files = Vec::with_capacity(files.len());
-    let mut out = Cursor::new(Vec::new());
+    let mut app_bin = Cursor::new(Vec::new());
     {
-        let mut writer = ZipWriter::new(&mut out);
+        let mut writer = ZipWriter::new(&mut app_bin);
         let options = SimpleFileOptions::default();
         for (relative, data) in files {
-            let entry_name = format!("{folder}/{}", relative.replace('\\', "/"));
+            let entry_name = relative.replace('\\', "/");
             writer.start_file(&entry_name, options)?;
             writer.write_all(&data)?;
-            hashed_files.push((relative, Sha256::digest(&data).to_vec()));
         }
         writer.finish()?;
     }
-    let hash = crate::ingestion::hash_relative_files(hashed_files);
-    Ok((out.into_inner(), hash))
+    let app_bin = app_bin.into_inner();
+
+    let mut package = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut package);
+        writer.start_file(format!("{folder}/app.bin"), SimpleFileOptions::default())?;
+        writer.write_all(&app_bin)?;
+        writer.finish()?;
+    }
+    let package = package.into_inner();
+    let hash = crate::ingestion::hash_relative_files(vec![(
+        "app.bin".to_owned(),
+        Sha256::digest(&app_bin).to_vec(),
+    )]);
+    Ok((package, hash))
 }
 
 /// Collects the files of an app folder, sorted like `app_repository::folder_hash`.

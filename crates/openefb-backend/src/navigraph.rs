@@ -81,26 +81,42 @@ async fn start(state: &State) -> Response {
     let Some(code) = value.get("device_code").and_then(Value::as_str) else {
         return error(StatusCode::BAD_GATEWAY, "invalid_auth_response");
     };
+    let device_code = code.to_owned();
+    let mut session_bytes = [0u8; 16];
+    if getrandom::fill(&mut session_bytes).is_err() {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "auth_unavailable");
+    }
+    let auth_session_id = URL_SAFE_NO_PAD.encode(session_bytes);
     state
         .navigraph_pending
         .lock()
         .await
-        .insert(code.to_owned(), verifier);
+        .insert(auth_session_id.clone(), (device_code, verifier));
+    let mut value = value;
+    let Some(object) = value.as_object_mut() else {
+        return error(StatusCode::BAD_GATEWAY, "invalid_auth_response");
+    };
+    object.remove("device_code");
+    object.insert("status".to_owned(), Value::String("ok".to_owned()));
+    object.insert("auth_session_id".to_owned(), Value::String(auth_session_id));
     json_response(StatusCode::OK, value)
 }
 
 async fn poll(state: &State, fields: &std::collections::HashMap<String, String>) -> Response {
-    let Some(device_code) = fields.get("device_code").filter(|value| !value.is_empty()) else {
+    let Some(auth_session_id) = fields
+        .get("auth_session_id")
+        .filter(|value| !value.is_empty())
+    else {
         return error(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    let Some(verifier) = state
+    let Some((device_code, verifier)) = state
         .navigraph_pending
         .lock()
         .await
-        .get(device_code)
+        .get(auth_session_id)
         .cloned()
     else {
-        return error(StatusCode::BAD_REQUEST, "invalid_device_code");
+        return error(StatusCode::BAD_REQUEST, "invalid_auth_session");
     };
     let Some((client_id, client_secret)) = credentials(state) else {
         return error(StatusCode::BAD_GATEWAY, "auth_unavailable");
@@ -125,11 +141,28 @@ async fn poll(state: &State, fields: &std::collections::HashMap<String, String>)
                 .and_then(Value::as_str)
                 .is_some_and(|e| e != "authorization_pending" && e != "slow_down")
         {
-            state.navigraph_pending.lock().await.remove(device_code);
+            state.navigraph_pending.lock().await.remove(auth_session_id);
         }
     }
     match result {
-        Ok((status, value)) => json_response(status, value),
+        Ok((status, mut value)) => {
+            if status.is_success() {
+                value.as_object_mut().map(|object| {
+                    object.insert("status".to_owned(), Value::String("approved".to_owned()));
+                });
+            } else if value.get("error").and_then(Value::as_str) == Some("authorization_pending")
+                || value.get("error").and_then(Value::as_str) == Some("slow_down")
+            {
+                value = json!({"status": "pending"});
+            } else {
+                let state_name = value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("failed");
+                value = json!({"status": state_name});
+            }
+            json_response(StatusCode::OK, value)
+        }
         Err(response) => response,
     }
 }

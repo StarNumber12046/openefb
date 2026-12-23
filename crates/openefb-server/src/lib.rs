@@ -1135,16 +1135,7 @@ impl ServerHandle {
         self.winds.set_origin(origin);
     }
 
-    /// Selects the addresses of the service of the map of the wind of efbX.
-    ///
-    /// The original asks the backend of efbX for a ticket of the map of the
-    /// wind and it sends the pilot to the map of the wind of efbX. The
-    /// addresses are configurable, because the services of efbX are to be
-    /// replaced.
-    pub fn set_windy_origins(&self, ticket: Option<String>, application: Option<String>) {
-        self.windy.set_origins(ticket, application);
-    }
-
+    /// Sets the key used by Windy's official Map Forecast API.
     /// Selects the address of the service of the connections of the flights.
     ///
     /// The original asks the backend of efbX for the flights that connect with
@@ -1203,6 +1194,11 @@ impl ServerHandle {
     /// mock service and so that the service may be replaced.
     pub fn set_vatsim_history_origin(&self, origin: Option<String>) {
         self.vatsim_history.set_origin(origin);
+    }
+
+    /// Points WindyPLUS key bootstrap at the configured OpenEFB backend.
+    pub fn set_windy_backend_url(&self, url: Option<String>) {
+        self.windy.set_backend_url(url);
     }
 
     /// Selects the address of the service that connects Navigraph.
@@ -1855,8 +1851,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // The original keeps the registration of the live activity of the flight
     // in the program.
     let live_activity = Arc::new(live_activity::LiveActivityService::new());
-    // The original asks the backend of efbX for a ticket of the map of the
-    // wind and it asks the backend for the connections of the flights.
+    // WindyPLUS runs Windy's Map Forecast API from the local application page.
     let windy = Arc::new(windy::WindyService::new());
     let flight_connections = Arc::new(flight_connections::FlightConnectionsService::new());
     // The original asks for an immediate update of the presence when the
@@ -2281,6 +2276,7 @@ async fn dispatch(
         "/efbx/lido/navaids" => lido::navaids(State(state), method).await,
         "/efbx/lido/navaids/status" => lido::navaids_status(State(state), method).await,
         "/efbx/windy/embed" => windy::embed(State(state), method, headers, request).await,
+        "/bootstrap.php" => windy::bootstrap(State(state), method, headers, request).await,
         "/efbx/flight/connections" => {
             flight_connections::connections(State(state), method, request).await
         }

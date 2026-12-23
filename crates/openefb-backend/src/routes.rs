@@ -53,6 +53,8 @@ pub fn routes(state: State) -> Router {
         .route("/signup", post(crate::auth::signup))
         .route("/signin", post(crate::auth::signin))
         .route("/token", post(crate::auth::token))
+        // Windy Map Forecast bootstrap (authenticated local Connector).
+        .route("/windy/bootstrap", post(crate::windy::bootstrap))
         // Asset ingestion (efbX-hosted static content).
         .route("/download.php", get(asset_download))
         .route("/initFiles/{name}", get(asset_init_file))
@@ -62,6 +64,7 @@ pub fn routes(state: State) -> Router {
         // Feature-level routes (proxy to efbX with operator credential).
         .route("/charts/getCharts.php", get(charts_get_charts))
         .route("/tiles/{*path}", get(tiles_proxy))
+        .route("/v1/aviation", get(crate::aviation_weather::aviation))
         .route("/weather/tile.php", get(weather_tile))
         .route("/social/{*path}", get(social_get).post(social_post))
         .route("/billing/{*path}", get(billing_get).post(billing_post))
@@ -81,7 +84,6 @@ pub fn routes(state: State) -> Router {
             "/php/flappybirdStoreScore.php",
             post(flappybird_store_score),
         )
-        .route("/windy/embed-ticket.php", get(windy_embed))
         .route("/flight/connections.php", get(flight_connections))
         .route("/user/updateProfileImage.php", post(user_profile_image))
         .route("/user/updateUsername.php", post(user_update_username))
@@ -127,8 +129,25 @@ pub async fn asset_download(
 
     // Operator-provided local packages bypass the upstream repository, which
     // returns 403 for premium-only apps that the operator cannot download.
-    if let Some(folder) = crate::local_apps::folder_for_file(&state.config.local_apps, file) {
-        return match crate::local_apps::package_folder(&state.config.local_apps, folder) {
+    let local_folder = crate::local_apps::folder_for_file(&state.config.local_apps, file);
+    let local_folder = if local_folder.is_some() {
+        local_folder
+    } else {
+        let id = file.strip_suffix(".zip").unwrap_or(file);
+        crate::local_apps::store_apps(&state)
+            .await
+            .iter()
+            .find(|app| {
+                app.get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|value| value.eq_ignore_ascii_case(id))
+            })
+            .and_then(|app| {
+                crate::local_apps::folder_for_catalogue_entry(&state.config.local_apps, app)
+            })
+    };
+    if let Some(folder) = local_folder {
+        return match crate::local_apps::package_folder(&state.config.local_apps, &folder) {
             Ok((bytes, hash)) => Ok(Response::builder()
                 .status(StatusCode::OK)
                 .header(axum::http::header::CONTENT_TYPE, "application/zip")
@@ -924,10 +943,101 @@ async fn weather_tile(AxumState(_state): AxumState<State>) -> Result<impl IntoRe
 }
 
 async fn social_get(
-    AxumState(_state): AxumState<State>,
-    Path(_path): Path<String>,
+    AxumState(state): AxumState<State>,
+    Path(path): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Response, Response> {
     // Social network is reimplemented locally; no efbX proxying.
+    if path.eq_ignore_ascii_case("realtimeToken.php") {
+        // The efbX frontend accepts a local WebSocket ticket in the same
+        // response shape as its Cloudflare realtime transport.
+        let Some(local_token) = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                axum::Json(serde_json::json!({ "success": false, "error": "not_signed_in" })),
+            )
+                .into_response());
+        };
+        let account_id = {
+            let db = state.db.lock().await;
+            crate::db::find_account_by_access_token(&db, local_token)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
+                .map(|account| account.id)
+        };
+        let Some(account_id) = account_id else {
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                axum::Json(serde_json::json!({ "success": false, "error": "not_signed_in" })),
+            )
+                .into_response());
+        };
+
+        let mut ticket_bytes = [0u8; 32];
+        if getrandom::fill(&mut ticket_bytes).is_err() {
+            return Ok((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(serde_json::json!({
+                    "success": false,
+                    "error": "social_realtime_unavailable"
+                })),
+            )
+                .into_response());
+        }
+        let ticket = hex::encode(ticket_bytes);
+        let expires_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            + 60;
+        {
+            let mut tickets = state.social_realtime_tickets.lock().await;
+            let now = std::time::Instant::now();
+            tickets.retain(|_, (_, expiry)| *expiry > now);
+            tickets.insert(
+                ticket.clone(),
+                (account_id, now + std::time::Duration::from_secs(60)),
+            );
+        }
+        let host = headers
+            .get(axum::http::header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                // The backend's configured address is the browser-reachable
+                // default when a reverse proxy omitted the Host header.
+                state.config.bind_address.to_string()
+            });
+        let forwarded_proto = headers
+            .get("x-forwarded-proto")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .map(str::trim);
+        let secure = forwarded_proto.is_some_and(|value| value.eq_ignore_ascii_case("https"))
+            || headers
+                .get(axum::http::header::ORIGIN)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("https://"));
+        let socket_url = format!("{}://{host}/ws", if secure { "wss" } else { "ws" });
+        let channel = format!("openefb.social.{account_id}");
+        return Ok(axum::Json(serde_json::json!({
+            "success": true,
+            "token": ticket,
+            "channel": channel,
+            "cloudflare": {
+                "url": socket_url,
+                "ticket": ticket,
+                "expiresAt": expires_at
+            }
+        }))
+        .into_response());
+    }
+
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(axum::http::header::CONTENT_TYPE, "application/json")
@@ -1211,22 +1321,6 @@ async fn flappybird_store_score(AxumState(_state): AxumState<State>) -> Result<R
         .body(
             serde_json::to_string(&serde_json::json!({
                 "success": true
-            }))
-            .unwrap()
-            .into(),
-        )
-        .unwrap())
-}
-
-async fn windy_embed(AxumState(_state): AxumState<State>) -> Result<Response, Response> {
-    // Windy embed is reimplemented locally; no efbX proxying.
-    Ok(Response::builder()
-        .status(StatusCode::OK)
-        .header(axum::http::header::CONTENT_TYPE, "application/json")
-        .body(
-            serde_json::to_string(&serde_json::json!({
-                "success": true,
-                "ticket": ""
             }))
             .unwrap()
             .into(),

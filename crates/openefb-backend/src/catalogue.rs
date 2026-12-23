@@ -139,6 +139,20 @@ async fn installed_catalogue(state: &State, headers: &HeaderMap) -> Result<Value
     }
 
     if let Some(apps) = document.get_mut("apps").and_then(Value::as_object_mut) {
+        for entry in apps.values_mut() {
+            let Some(folder) =
+                crate::local_apps::folder_for_catalogue_entry(&state.config.local_apps, entry)
+            else {
+                continue;
+            };
+            if let Ok((_, hash)) =
+                crate::local_apps::package_folder(&state.config.local_apps, &folder)
+            {
+                if let Some(object) = entry.as_object_mut() {
+                    object.insert("appHash".to_owned(), Value::String(hash));
+                }
+            }
+        }
         for (id, entry) in &local {
             apps.entry(id.clone()).or_insert_with(|| entry.clone());
         }
@@ -196,6 +210,21 @@ pub async fn get_app_store_data(
     if document.is_null() {
         document = serde_json::json!({ "apps": [], "access": { "verified": false, "isPremium": false, "hasCharts": false } });
     }
+    // The local auth endpoint grants Premium Apps to every valid local
+    // account. The public store document belongs to the ingestion account and
+    // can report that account's entitlement instead, so it must not overwrite
+    // the entitlement of the account currently using this backend.
+    if account_id(&state, &headers).await.is_some() {
+        if let Some(access) = document.get_mut("access").and_then(Value::as_object_mut) {
+            access.insert("verified".to_owned(), Value::Bool(true));
+            access.insert("isPremium".to_owned(), Value::Bool(true));
+        } else if let Some(document) = document.as_object_mut() {
+            document.insert(
+                "access".to_owned(),
+                serde_json::json!({ "verified": true, "isPremium": true, "hasCharts": false }),
+            );
+        }
+    }
     if let Some(apps) = document.get_mut("apps").and_then(Value::as_array_mut) {
         for app in apps {
             let Some(id) = app.get("id").and_then(Value::as_str) else {
@@ -203,7 +232,9 @@ pub async fn get_app_store_data(
             };
             let local = crate::local_apps::LOCAL_PACKAGES
                 .iter()
-                .any(|(local_id, _, _)| local_id.eq_ignore_ascii_case(id));
+                .any(|(local_id, _, _)| local_id.eq_ignore_ascii_case(id))
+                || crate::local_apps::folder_for_catalogue_entry(&state.config.local_apps, app)
+                    .is_some();
             let installed = is_installed(id);
             if let Some(object) = app.as_object_mut() {
                 object.insert(

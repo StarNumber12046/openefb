@@ -109,11 +109,8 @@ pub(crate) const AIRCRAFT_IMAGE: &str = "https://api2.efbx.io/get/planespottersI
 /// The address of the service of the account of the pilot.
 pub(crate) const USER_PROFILE: &str = "https://api2.efbx.io/user/";
 
-/// The address of the service that gives the ticket of the map of the wind.
-pub(crate) const WINDY_TICKET: &str = "https://api2.efbx.io/windy/embed-ticket.php";
-
-/// The address of the map of the wind of efbX.
-pub(crate) const WINDY_APPLICATION: &str = "https://windy.efbx.io/";
+/// Local page that hosts the Windy Map Forecast API UI for WindyPLUS.
+pub(crate) const WINDY_APPLICATION: &str = "/windyPRO/main.html";
 
 /// The address of the service that holds the connections of the flights.
 pub(crate) const FLIGHT_CONNECTIONS: &str = "https://api2.efbx.io/flight/connections.php";
@@ -226,12 +223,7 @@ pub(crate) const AIRCRAFT_IMAGE_VARIABLE: &str = "OPENEFB_ORIGIN_AIRCRAFT_IMAGE"
 /// pilot.
 pub(crate) const USER_PROFILE_VARIABLE: &str = "OPENEFB_ORIGIN_USER_PROFILE";
 
-/// The name of the environment variable of the service that gives the ticket
-/// of the map of the wind.
-pub(crate) const WINDY_TICKET_VARIABLE: &str = "OPENEFB_ORIGIN_WINDY_TICKET";
-
-/// The name of the environment variable of the map of the wind of efbX.
-pub(crate) const WINDY_APPLICATION_VARIABLE: &str = "OPENEFB_ORIGIN_WINDY_APPLICATION";
+/// The name of the environment variable that holds the Windy Map Forecast API key.
 
 /// The name of the environment variable of the service that holds the
 /// connections of the flights.

@@ -19813,7 +19813,7 @@ fn publishes_the_scenery_that_is_installed() {
 }
 
 #[test]
-fn lends_the_ticket_of_the_map_of_the_wind() {
+fn opens_the_local_windy_map_forecast_page() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
     let app_data = test_app_data();
@@ -19821,18 +19821,7 @@ fn lends_the_ticket_of_the_map_of_the_wind() {
     server.set_app_data_root(Some(app_data.clone()));
     let token = shell_token(&server);
 
-    let service = MockOrigin::start(vec![MockAnswer::json(
-        "POST",
-        "/embed-ticket.php",
-        200,
-        r#"{"ticket":"ticket-of-the-pilot"}"#,
-    )]);
-    server.set_windy_origins(
-        Some(format!("http://{}/embed-ticket.php", service.address)),
-        Some("https://windy.example/".to_owned()),
-    );
-
-    // The original lends the ticket only to a frame of its own frontend.
+    // The map route is restricted to a frame of its own frontend.
     let response = http_request(
         server.local_addr,
         "GET",
@@ -19844,7 +19833,7 @@ fn lends_the_ticket_of_the_map_of_the_wind() {
         serde_json::from_slice(&response.body).expect("valid answer JSON");
     assert_eq!(body["error"], serde_json::json!("efbx_iframe_required"));
 
-    // The original sends the pilot to the map of the wind of efbX.
+    // WindyPLUS opens the locally installed map page.
     let referer = format!("http://{}/", server.local_addr);
     let response = http_request(
         server.local_addr,
@@ -19860,10 +19849,10 @@ fn lends_the_ticket_of_the_map_of_the_wind() {
     assert_eq!(response.status, 302);
     assert_eq!(
         response.header("location"),
-        Some("https://windy.example/?ticket=ticket-of-the-pilot&v=20261119.2")
+        Some("/windyPRO/main.html?v=20261119.2")
     );
 
-    // The original accepts another version of the map of the wind.
+    // The route preserves a valid map build version.
     let response = http_request(
         server.local_addr,
         "GET",
@@ -19878,7 +19867,7 @@ fn lends_the_ticket_of_the_map_of_the_wind() {
     assert_eq!(response.status, 302);
     assert_eq!(
         response.header("location"),
-        Some("https://windy.example/?ticket=ticket-of-the-pilot&v=20260101.7")
+        Some("/windyPRO/main.html?v=20260101.7")
     );
 
     let _ = fs::remove_dir_all(&app_data);
@@ -19886,7 +19875,7 @@ fn lends_the_ticket_of_the_map_of_the_wind() {
 }
 
 #[test]
-fn refuses_the_ticket_of_the_map_of_the_wind_without_an_account() {
+fn refuses_the_local_windy_map_without_an_account() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
     let token = shell_token(&server);
@@ -19908,6 +19897,51 @@ fn refuses_the_ticket_of_the_map_of_the_wind_without_an_account() {
         serde_json::from_slice(&response.body).expect("valid answer JSON");
     assert_eq!(body["error"], serde_json::json!("Not signed in"));
 
+    server.shutdown();
+}
+
+#[test]
+fn bootstraps_windy_map_forecast_from_the_authenticated_backend() {
+    let frontend = TestFrontend::create();
+    let mut server = frontend.start();
+    let app_data = test_app_data();
+    account_settings(&app_data);
+    server.set_app_data_root(Some(app_data.clone()));
+    let token = shell_token(&server);
+    let backend = MockOrigin::start(vec![MockAnswer::json(
+        "POST",
+        "/windy/bootstrap",
+        200,
+        r#"{"success":true,"key":"test-windy-map-key"}"#,
+    )]);
+    server.set_windy_backend_url(Some(format!("http://{}", backend.address)));
+    let origin = format!("http://{}", server.local_addr);
+
+    let response = http_request(
+        server.local_addr,
+        "POST",
+        "/bootstrap.php",
+        &[("Origin", &origin), ("X-EFBX-Access", &token)],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.body).expect("valid answer JSON");
+    assert_eq!(body["success"], true);
+    assert_eq!(body["key"], "test-windy-map-key");
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+
+    let cross_origin = http_request(
+        server.local_addr,
+        "POST",
+        "/bootstrap.php",
+        &[
+            ("Origin", "https://attacker.example"),
+            ("X-EFBX-Access", &token),
+        ],
+    );
+    assert_eq!(cross_origin.status, 403);
+
+    let _ = fs::remove_dir_all(&app_data);
     server.shutdown();
 }
 

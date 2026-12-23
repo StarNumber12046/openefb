@@ -10,6 +10,7 @@
 
 mod assets;
 mod auth;
+mod aviation_weather;
 mod catalogue;
 mod db;
 mod ingestion;
@@ -18,6 +19,7 @@ mod navigraph;
 mod presence;
 mod routes;
 mod version;
+mod windy;
 
 pub use local_apps::default_dir as default_local_apps_dir;
 
@@ -47,6 +49,8 @@ pub struct Config {
     pub navigraph_client_id: Option<String>,
     /// Navigraph OAuth client secret for SimBrief device authorization.
     pub navigraph_client_secret: Option<String>,
+    /// Windy Map Forecast API key delivered to signed-in WindyPLUS users.
+    pub windy_api_key: Option<String>,
 }
 
 /// The shared state of the backend, held by every route handler.
@@ -59,7 +63,12 @@ pub struct State {
     pub ingestion: Arc<ingestion::IngestionService>,
     pub config: Config,
     pub presence: Arc<tokio::sync::RwLock<std::collections::HashMap<i64, serde_json::Value>>>,
-    pub navigraph_pending: Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>>,
+    /// Short-lived one-use tickets for browser clients of the local social
+    /// realtime WebSocket.
+    pub social_realtime_tickets:
+        Arc<tokio::sync::Mutex<std::collections::HashMap<String, (i64, std::time::Instant)>>>,
+    pub navigraph_pending:
+        Arc<tokio::sync::Mutex<std::collections::HashMap<String, (String, String)>>>,
 }
 
 impl State {
@@ -77,6 +86,9 @@ impl State {
             ingestion: Arc::new(ingestion::IngestionService::new(db.clone())),
             config,
             presence: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+            social_realtime_tickets: Arc::new(tokio::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
             navigraph_pending: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         })
     }

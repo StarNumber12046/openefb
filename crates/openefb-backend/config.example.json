@@ -1,0 +1,11 @@
+{
+  "bind_address": "127.0.0.1:9877",
+  "database_path": "%LOCALAPPDATA%/OpenEFB/openefb-backend.sqlite",
+  "operator_credential": "%LOCALAPPDATA%/OpenEFB/operator-credential.json",
+  "operator_validate_url": "https://api2.efbx.io/auth/validate.php",
+  "operator_refresh_url": "https://api2.efbx.io/auth/refreshTokens.php",
+  "local_apps": "%LOCALAPPDATA%/OpenEFB/local-apps",
+  "navigraph_client_id": "",
+  "navigraph_client_secret": "",
+  "windy_api_key": ""
+}
