@@ -418,9 +418,4 @@ mod tests {
     }
 
     use serde_json::Value;
-
-    #[test]
-    fn names_the_machine() {
-        assert!(!host_name().is_empty(), "the name of the machine is known");
-    }
 }

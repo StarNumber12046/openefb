@@ -27,11 +27,24 @@ static STORE_DOCUMENT: tokio::sync::OnceCell<Value> = tokio::sync::OnceCell::con
 
 /// Default directory for operator-provided local application folders.
 pub fn default_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("OpenEFB")
-        .join("local-apps")
+    let data_dir = if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        PathBuf::from(dir).join("OpenEFB")
+    } else if let Some(dir) = std::env::var_os("APPDATA") {
+        PathBuf::from(dir).join("OpenEFB")
+    } else {
+        #[cfg(target_os = "windows")]
+        let dir = PathBuf::from(".").join("OpenEFB");
+        #[cfg(not(target_os = "windows"))]
+        let dir = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+            })
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("openefb");
+        dir
+    };
+    data_dir.join("local-apps")
 }
 
 /// Returns the folder of a locally provisioned app for `file` (e.g. `WNDYPR0.zip`).

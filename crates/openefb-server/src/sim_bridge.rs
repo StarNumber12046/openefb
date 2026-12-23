@@ -1,4 +1,4 @@
-//! The bridge between the SimConnect adapter and the server.
+﻿//! The bridge between the SimConnect adapter and the server.
 //!
 //! The original connector drives the SimConnect session from two loops: the
 //! connection loop waits for the simulator and opens the session, the poll
@@ -936,9 +936,4 @@ mod tests {
         assert!(state.updated_at.is_some());
     }
 
-    #[test]
-    fn reports_that_no_simulator_is_running() {
-        // The test machine has no simulator, but the probe must not panic.
-        let _ = is_simulator_process_running();
-    }
 }

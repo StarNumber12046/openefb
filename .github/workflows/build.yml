@@ -13,7 +13,7 @@ env:
 
 jobs:
   build:
-    name: Build
+    name: Build Windows
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,5 +28,22 @@ jobs:
           path: |
             target/release/openefb.exe
             target/release/openefb-appbin.exe
+          retention-days: 14
+          if-no-files-found: error
+
+  build-backend-linux:
+    name: Build Linux backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-backend-release
+      - run: cargo build -p openefb-backend --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openefb-backend-linux-x86_64
+          path: target/release/openefb-backend
           retention-days: 14
           if-no-files-found: error

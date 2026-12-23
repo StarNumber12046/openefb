@@ -91,6 +91,49 @@ pub fn migrate(db: &Connection) -> Result<(), rusqlite::Error> {
             efbx_user_id    TEXT,
             last_refreshed  TEXT
         );
+
+        CREATE TABLE IF NOT EXISTS social_requests (
+            sender_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            recipient_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (sender_id, recipient_id), CHECK (sender_id <> recipient_id)
+        );
+        CREATE TABLE IF NOT EXISTS social_friends (
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            friend_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (account_id, friend_id), CHECK (account_id <> friend_id)
+        );
+        CREATE TABLE IF NOT EXISTS social_blocks (
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            blocked_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (account_id, blocked_id), CHECK (account_id <> blocked_id)
+        );
+        CREATE TABLE IF NOT EXISTS social_privacy (
+            account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+            presence TEXT NOT NULL DEFAULT 'friends',
+            screenshots TEXT NOT NULL DEFAULT 'friends'
+        );
+        CREATE TABLE IF NOT EXISTS social_screenshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            client_id TEXT NOT NULL,
+            flight_id TEXT NOT NULL DEFAULT '', aircraft TEXT NOT NULL DEFAULT 'Unknown',
+            latitude REAL, longitude REAL, location_mode TEXT NOT NULL DEFAULT 'none',
+            taken_at TEXT NOT NULL DEFAULT '', image BLOB, thumbnail BLOB,
+            share_key TEXT UNIQUE,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(owner_id, client_id)
+        );
+        CREATE TABLE IF NOT EXISTS social_screenshot_uploads (
+            token TEXT PRIMARY KEY,
+            owner_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            client_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('image','thumbnail')),
+            content BLOB,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
     ",
     )?;
     // Upgrade existing databases created before device_identity was added.

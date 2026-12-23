@@ -18,6 +18,7 @@ mod local_apps;
 mod navigraph;
 mod presence;
 mod routes;
+mod social;
 mod version;
 mod windy;
 

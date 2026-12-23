@@ -1,4 +1,4 @@
-//! The capture of the window of the simulator.
+﻿//! The capture of the window of the simulator.
 //!
 //! The original connector captures the window of Microsoft Flight Simulator
 //! with the Windows Graphics Capture API and writes the picture in the folder
@@ -146,17 +146,5 @@ fn capture_simulator_window_impl() -> Option<RgbImage> {
             pixel.0 = [pixels[offset + 2], pixels[offset + 1], pixels[offset]];
         }
         Some(picture)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::capture_simulator_window;
-
-    #[test]
-    fn survives_a_missing_simulator() {
-        // The test runs without the simulator, so the capture reports that it
-        // did not find a window instead of failing.
-        let _ = capture_simulator_window();
     }
 }

@@ -105,11 +105,11 @@ fn env_value(name: &str) -> Option<String> {
 fn expand_local_appdata(value: String) -> String {
     let local_app_data = std::env::var("LOCALAPPDATA")
         .or_else(|_| std::env::var("APPDATA"))
-        .unwrap_or_else(|_| ".".to_owned());
+        .unwrap_or_else(|_| dirs_next_cache_dir().to_string_lossy().into_owned());
     value.replace("%LOCALAPPDATA%", &local_app_data)
 }
 
-/// Falls back to a cache directory when the `dirs` crate is not available.
+/// Returns the platform cache directory used by the backend.
 fn dirs_next_cache_dir() -> std::path::PathBuf {
     if let Ok(dir) = std::env::var("LOCALAPPDATA") {
         return std::path::PathBuf::from(dir).join("OpenEFB");
@@ -117,5 +117,20 @@ fn dirs_next_cache_dir() -> std::path::PathBuf {
     if let Ok(dir) = std::env::var("APPDATA") {
         return std::path::PathBuf::from(dir).join("OpenEFB");
     }
-    std::path::PathBuf::from(".")
+    #[cfg(target_os = "windows")]
+    {
+        return std::path::PathBuf::from(".").join("OpenEFB");
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let cache_dir = std::env::var_os("XDG_CACHE_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .map(|home| home.join(".cache"))
+            })
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        cache_dir.join("openefb")
+    }
 }

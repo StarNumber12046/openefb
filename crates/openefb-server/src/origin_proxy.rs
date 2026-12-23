@@ -234,10 +234,7 @@ impl OriginProxy {
                 super::vendor::WEATHER_TILES_VARIABLE,
                 super::vendor::WEATHER_TILES,
             )),
-            social: RwLock::new(super::vendor::service_address(
-                super::vendor::SOCIAL_VARIABLE,
-                super::vendor::SOCIAL,
-            )),
+            social: RwLock::new(super::vendor::social_service_address()),
             chart_cache: Mutex::new(ChartCache::default()),
         }
     }

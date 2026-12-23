@@ -2,7 +2,7 @@
 //!
 //! The routes mirror the efbX cloud surface wire-compatibly, so the existing
 //! Connector works against this backend with only its origin configuration
-//! changed. Feature-level routes proxy to efbX with the operator credential.
+//! changed. Feature-level routes are local or use the operator credential.
 
 use crate::State;
 use axum::extract::{Path, Query, State as AxumState};
@@ -61,12 +61,17 @@ pub fn routes(state: State) -> Router {
         .route("/imgInit/{*path}", get(init_image_proxy))
         // Static asset proxy — JS, CSS, images, fonts, PDFs from efbX.
         .route("/assets/{*path}", get(static_asset))
-        // Feature-level routes (proxy to efbX with operator credential).
+        // Feature-level routes.
         .route("/charts/getCharts.php", get(charts_get_charts))
         .route("/tiles/{*path}", get(tiles_proxy))
         .route("/v1/aviation", get(crate::aviation_weather::aviation))
         .route("/weather/tile.php", get(weather_tile))
-        .route("/social/{*path}", get(social_get).post(social_post))
+        .route(
+            "/social/{*path}",
+            get(crate::social::get)
+                .post(crate::social::post)
+                .put(crate::social::upload),
+        )
         .route("/billing/{*path}", get(billing_get).post(billing_post))
         .route("/discord/{*path}", get(discord_get).post(discord_post))
         .route("/raven/{*path}", post(raven_post))
@@ -940,137 +945,6 @@ async fn weather_tile(AxumState(_state): AxumState<State>) -> Result<impl IntoRe
         StatusCode::NOT_IMPLEMENTED,
         "weather reimplemented locally, not proxied",
     ))
-}
-
-async fn social_get(
-    AxumState(state): AxumState<State>,
-    Path(path): Path<String>,
-    headers: axum::http::HeaderMap,
-) -> Result<Response, Response> {
-    // Social network is reimplemented locally; no efbX proxying.
-    if path.eq_ignore_ascii_case("realtimeToken.php") {
-        // The efbX frontend accepts a local WebSocket ticket in the same
-        // response shape as its Cloudflare realtime transport.
-        let Some(local_token) = headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return Ok((
-                StatusCode::UNAUTHORIZED,
-                axum::Json(serde_json::json!({ "success": false, "error": "not_signed_in" })),
-            )
-                .into_response());
-        };
-        let account_id = {
-            let db = state.db.lock().await;
-            crate::db::find_account_by_access_token(&db, local_token)
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?
-                .map(|account| account.id)
-        };
-        let Some(account_id) = account_id else {
-            return Ok((
-                StatusCode::UNAUTHORIZED,
-                axum::Json(serde_json::json!({ "success": false, "error": "not_signed_in" })),
-            )
-                .into_response());
-        };
-
-        let mut ticket_bytes = [0u8; 32];
-        if getrandom::fill(&mut ticket_bytes).is_err() {
-            return Ok((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                axum::Json(serde_json::json!({
-                    "success": false,
-                    "error": "social_realtime_unavailable"
-                })),
-            )
-                .into_response());
-        }
-        let ticket = hex::encode(ticket_bytes);
-        let expires_at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            + 60;
-        {
-            let mut tickets = state.social_realtime_tickets.lock().await;
-            let now = std::time::Instant::now();
-            tickets.retain(|_, (_, expiry)| *expiry > now);
-            tickets.insert(
-                ticket.clone(),
-                (account_id, now + std::time::Duration::from_secs(60)),
-            );
-        }
-        let host = headers
-            .get(axum::http::header::HOST)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                // The backend's configured address is the browser-reachable
-                // default when a reverse proxy omitted the Host header.
-                state.config.bind_address.to_string()
-            });
-        let forwarded_proto = headers
-            .get("x-forwarded-proto")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(',').next())
-            .map(str::trim);
-        let secure = forwarded_proto.is_some_and(|value| value.eq_ignore_ascii_case("https"))
-            || headers
-                .get(axum::http::header::ORIGIN)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value.starts_with("https://"));
-        let socket_url = format!("{}://{host}/ws", if secure { "wss" } else { "ws" });
-        let channel = format!("openefb.social.{account_id}");
-        return Ok(axum::Json(serde_json::json!({
-            "success": true,
-            "token": ticket,
-            "channel": channel,
-            "cloudflare": {
-                "url": socket_url,
-                "ticket": ticket,
-                "expiresAt": expires_at
-            }
-        }))
-        .into_response());
-    }
-
-    Ok(Response::builder()
-        .status(StatusCode::OK)
-        .header(axum::http::header::CONTENT_TYPE, "application/json")
-        .body(
-            serde_json::to_string(&serde_json::json!({
-                "success": true,
-                "friends": [],
-                "requests": [],
-                "blocked": [],
-                "screenshots": []
-            }))
-            .unwrap()
-            .into(),
-        )
-        .unwrap())
-}
-
-async fn social_post(
-    AxumState(_state): AxumState<State>,
-    Path(_path): Path<String>,
-) -> Result<Response, Response> {
-    // Social network actions are reimplemented locally; no efbX proxying.
-    Ok(Response::builder()
-        .status(StatusCode::OK)
-        .header(axum::http::header::CONTENT_TYPE, "application/json")
-        .body(
-            serde_json::to_string(&serde_json::json!({
-                "success": true
-            }))
-            .unwrap()
-            .into(),
-        )
-        .unwrap())
 }
 
 async fn billing_get(

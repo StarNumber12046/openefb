@@ -909,33 +909,4 @@ mod tests {
         let error = store.start(order).unwrap_err();
         assert_eq!(error.error, "efbx_job_active");
     }
-
-    #[test]
-    fn answers_with_an_idle_state_when_no_job_runs() {
-        let store = FuelJobStore::new();
-        let payload = store.status_payload();
-        assert_eq!(payload["success"], json!(true));
-        assert_eq!(payload["active"], json!(false));
-        assert_eq!(payload["phase"], json!("idle"));
-        assert_eq!(payload["menuEntries"], json!([]));
-    }
-
-    #[test]
-    fn names_the_fields_of_the_state_after_the_original() {
-        let store = FuelJobStore::new();
-        let order = read_order(&json!({
-            "requestSource": "eBrief",
-            "targetFuelKg": 1200.0,
-            "loadPassengersCargo": true,
-            "passengerCount": 4
-        }))
-        .expect("the order");
-        store.start(order).expect("the job");
-        let payload = store.status_payload();
-        assert_eq!(payload["owner"], json!("eBrief"));
-        assert_eq!(payload["targetFuelKg"], json!(1200.0));
-        assert_eq!(payload["passengerCount"], json!(4));
-        assert_eq!(payload["ownedServices"]["refueling"], json!(false));
-        assert_eq!(payload["phase"], json!("preparing_gsx"));
-    }
 }

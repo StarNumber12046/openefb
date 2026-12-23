@@ -36,9 +36,6 @@ pub(crate) const WEATHER: &str = "https://weather.efbx.io/v1/";
 /// The address of the service of the tiles of the rain.
 pub(crate) const WEATHER_TILES: &str = "https://api2.efbx.io/weather/";
 
-/// The address of the service of the social network of efbX.
-pub(crate) const SOCIAL: &str = "https://api2.efbx.io/";
-
 /// The address of the service of the link of Discord.
 pub(crate) const DISCORD: &str = "https://api2.efbx.io/discord/";
 
@@ -326,6 +323,16 @@ pub(crate) fn service_address(variable: &str, default: &str) -> Option<String> {
         Some(format!("{}{path}", origin.trim_end_matches('/')))
     } else {
         Some(default.to_owned())
+    }
+}
+
+/// Uses the local cloud origin for social APIs and disables them when no
+/// local backend has been configured. Social requests never default to efbX.
+pub(crate) fn social_service_address() -> Option<String> {
+    match std::env::var(SOCIAL_VARIABLE) {
+        Ok(value) if !value.trim().is_empty() => Some(value),
+        Ok(_) => None,
+        Err(_) => cloud_origin(),
     }
 }
 
