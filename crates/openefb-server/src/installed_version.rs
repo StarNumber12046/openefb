@@ -374,12 +374,4 @@ mod tests {
         assert_eq!(header.length, document.len());
         assert_eq!(header.value_length, 52);
     }
-
-    #[test]
-    #[ignore = "reads the version of the installed efbX application"]
-    fn reads_the_version_of_the_installed_application() {
-        let root = std::path::Path::new(r"C:\Program Files\efbX\efbFiles");
-        let version = super::installed_efbx_version(Some(root));
-        assert_eq!(version.as_deref(), Some("1.1.5"));
-    }
 }

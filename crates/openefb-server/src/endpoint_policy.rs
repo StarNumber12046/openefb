@@ -1,5 +1,9 @@
 const REGISTERED_ROUTES: &str = include_str!("endpoint_routes.txt");
 
+/// OpenEFB-specific routes layered on top of the original 251-route inventory
+/// (e.g. same-origin proxies to the self-hosted `openefb-backend`).
+const OPENEFB_ROUTES: &[&str] = &["POST /efbx/cloud/signin", "POST /efbx/cloud/signup"];
+
 const SHARED_ROUTES: &[&str] = &[
     "GET /efbx/simdata",
     "GET /simdata/status",
@@ -41,7 +45,10 @@ pub(crate) fn is_api_path(path: &str) -> bool {
 pub(crate) fn allows(caller: &str, method: &str, path: &str) -> bool {
     let method = if method == "HEAD" { "GET" } else { method };
     let request = format!("{method} {path}");
-    if !registered_routes().any(|route| match_pattern(&request, route)) {
+    if !registered_routes()
+        .chain(OPENEFB_ROUTES.iter().copied())
+        .any(|route| match_pattern(&request, route))
+    {
         return false;
     }
 
@@ -67,7 +74,9 @@ pub(crate) fn allows(caller: &str, method: &str, path: &str) -> bool {
 pub(crate) fn is_registered(method: &str, path: &str) -> bool {
     let method = if method == "HEAD" { "GET" } else { method };
     let request = format!("{method} {path}");
-    registered_routes().any(|route| match_pattern(&request, route))
+    registered_routes()
+        .chain(OPENEFB_ROUTES.iter().copied())
+        .any(|route| match_pattern(&request, route))
 }
 
 fn registered_routes() -> impl Iterator<Item = &'static str> {

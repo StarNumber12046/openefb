@@ -8,14 +8,16 @@ use axum::http::header::{
     CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, EXPIRES, PRAGMA, RANGE,
     REFERRER_POLICY, SET_COOKIE,
 };
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
+use reqwest::Client;
 use tokio::fs::File;
 use tokio::io::SeekFrom;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 use tracing::warn;
 
+use super::vendor;
 use super::{
     app_archive::ArchiveLookup, app_catalogue::AppCatalogue, connector_api::ConnectorApiAccess,
     AppState,
@@ -69,7 +71,11 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
     };
 
     let file_segments = if segments.is_empty() {
-        vec!["index.html".to_owned()]
+        if !state.session_is_authenticated() && frontend_root.join("index_login.html").is_file() {
+            vec!["index_login.html".to_owned()]
+        } else {
+            vec!["index.html".to_owned()]
+        }
     } else {
         segments
     };
@@ -77,8 +83,9 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
     // The original resolves a request for an application folder to the
     // `index.html` entry of its archive. The shell index itself is always
     // served from disk.
-    let is_folder_request =
-        file_segments.len() == 1 && !file_segments[0].eq_ignore_ascii_case("index.html");
+    let is_folder_request = file_segments.len() == 1
+        && !file_segments[0].eq_ignore_ascii_case("index.html")
+        && !file_segments[0].eq_ignore_ascii_case("index_login.html");
     let archive_request = if file_segments.len() >= 2 {
         Some((file_segments[0].clone(), file_segments[1..].join("/")))
     } else if is_folder_request {
@@ -124,7 +131,17 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
                 }
             }
         }
-        Ok(ResolveOutcome::NotFound) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(ResolveOutcome::NotFound) => {
+            if let Some(cloud_origin) = vendor::cloud_origin() {
+                let url = format!(
+                    "{}{}",
+                    cloud_origin.trim_end_matches('/'),
+                    request.uri().path()
+                );
+                return proxy_to_cloud(&url, request.headers()).await;
+            }
+            return StatusCode::NOT_FOUND.into_response();
+        }
         Ok(ResolveOutcome::Unsafe) => return StatusCode::BAD_REQUEST.into_response(),
         Err(error) => {
             warn!(%error, "failed to resolve a frontend asset");
@@ -394,7 +411,9 @@ async fn resolve_file(
 
 fn disk_html_caller(request_path: &str, catalogue: &AppCatalogue) -> Option<String> {
     let clean_path = request_path.trim_start_matches('/').replace('\\', "/");
-    if clean_path.eq_ignore_ascii_case("index.html") {
+    if clean_path.eq_ignore_ascii_case("index.html")
+        || clean_path.eq_ignore_ascii_case("index_login.html")
+    {
         return Some("shell".to_owned());
     }
 
@@ -645,6 +664,63 @@ fn placeholder(method: Method) -> Response {
             .expect("a valid placeholder content length"),
     );
     response
+}
+
+/// Proxies a request to the OpenEFB cloud backend (self-hosted efbX replacement).
+async fn proxy_to_cloud(url: &str, headers: &HeaderMap) -> Response {
+    let client = Client::new();
+    let mut request = client.get(url);
+
+    // Forward relevant headers
+    if let Some(value) = headers.get(header::ACCEPT) {
+        request = request.header(header::ACCEPT, value.clone());
+    }
+    if let Some(value) = headers.get(header::ACCEPT_LANGUAGE) {
+        request = request.header(header::ACCEPT_LANGUAGE, value.clone());
+    }
+    if let Some(value) = headers.get(header::ACCEPT_ENCODING) {
+        request = request.header(header::ACCEPT_ENCODING, value.clone());
+    }
+    if let Some(value) = headers.get(header::USER_AGENT) {
+        request = request.header(header::USER_AGENT, value.clone());
+    }
+    if let Some(value) = headers.get(header::REFERER) {
+        request = request.header(header::REFERER, value.clone());
+    }
+    if let Some(value) = headers.get(header::ORIGIN) {
+        request = request.header(header::ORIGIN, value.clone());
+    }
+
+    match request.send().await {
+        Ok(response) => {
+            let status = response.status();
+            let resp_headers = response.headers();
+            let mut builder = Response::builder().status(status);
+
+            // Forward relevant headers back to the client
+            if let Some(ct) = resp_headers.get(header::CONTENT_TYPE) {
+                builder = builder.header(header::CONTENT_TYPE, ct.clone());
+            }
+            if let Some(cl) = resp_headers.get(header::CONTENT_LENGTH) {
+                builder = builder.header(header::CONTENT_LENGTH, cl.clone());
+            }
+            if let Some(cache_control) = resp_headers.get(header::CACHE_CONTROL) {
+                builder = builder.header(header::CACHE_CONTROL, cache_control.clone());
+            }
+            if let Some(etag) = resp_headers.get(header::ETAG) {
+                builder = builder.header(header::ETAG, etag.clone());
+            }
+            if let Some(last_modified) = resp_headers.get(header::LAST_MODIFIED) {
+                builder = builder.header(header::LAST_MODIFIED, last_modified.clone());
+            }
+
+            match response.bytes().await {
+                Ok(bytes) => builder.body(Body::from(bytes)).unwrap(),
+                Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+            }
+        }
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
 }
 
 #[cfg(test)]

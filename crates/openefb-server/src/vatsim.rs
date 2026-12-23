@@ -144,6 +144,79 @@ pub(crate) async fn sign_in(
     text_response(StatusCode::OK, "Access token saved. Restarting app...")
 }
 
+/// Forwards `POST /efbx/cloud/signin` and `POST /efbx/cloud/signup` to the
+/// configured `OPENEFB_CLOUD_ORIGIN` backend so the login page stays
+/// same-origin without cross-origin requests.
+pub(crate) async fn cloud_auth(
+    method: Method,
+    request: Request,
+    upstream_path: &str,
+    route: &str,
+) -> Response {
+    if method != Method::POST {
+        return super::frontend_api::unknown_post_endpoint(route);
+    }
+
+    let Some(origin) = super::vendor::cloud_origin() else {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::json!({ "error": "OPENEFB_CLOUD_ORIGIN is not configured." }),
+        );
+    };
+
+    let bytes = match axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "error": "Invalid request body." }),
+            );
+        }
+    };
+
+    let url = format!("{}{upstream_path}", origin.trim_end_matches('/'));
+    let response = match reqwest::Client::new()
+        .post(&url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(bytes.to_vec())
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(%error, %url, "failed to reach OpenEFB cloud backend");
+            return json_response(
+                StatusCode::BAD_GATEWAY,
+                serde_json::json!({ "error": "Unable to reach OpenEFB backend." }),
+            );
+        }
+    };
+
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("text/plain")
+        .to_owned();
+    let body = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_GATEWAY,
+                serde_json::json!({ "error": "Unable to read response from OpenEFB backend." }),
+            );
+        }
+    };
+
+    let mut answer = Response::new(Body::from(body));
+    *answer.status_mut() = status;
+    if let Ok(value) = HeaderValue::from_str(&content_type) {
+        answer.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    answer
+}
+
 /// Answers `POST /oauth/vatsim/validate`.
 ///
 /// The original asks the service of VATSIM for the profile of the pilot and

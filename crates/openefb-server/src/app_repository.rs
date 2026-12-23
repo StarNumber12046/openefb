@@ -107,18 +107,24 @@ impl AppRepository {
             .unwrap_or_default();
         Self {
             client,
-            repository: RwLock::new(super::vendor::folder(
-                super::vendor::REPOSITORY_VARIABLE,
-                super::vendor::REPOSITORY,
-            )),
-            records: RwLock::new(super::vendor::folder(
-                super::vendor::RECORDS_VARIABLE,
-                super::vendor::RECORDS,
-            )),
-            order: RwLock::new(super::vendor::folder(
-                super::vendor::ORDER_VARIABLE,
-                super::vendor::ORDER,
-            )),
+            repository: RwLock::new(
+                super::vendor::service_address(
+                    super::vendor::REPOSITORY_VARIABLE,
+                    super::vendor::REPOSITORY,
+                )
+                .map(|origin| with_trailing_slash(origin)),
+            ),
+            records: RwLock::new(
+                super::vendor::service_address(
+                    super::vendor::RECORDS_VARIABLE,
+                    super::vendor::RECORDS,
+                )
+                .map(|origin| with_trailing_slash(origin)),
+            ),
+            order: RwLock::new(
+                super::vendor::service_address(super::vendor::ORDER_VARIABLE, super::vendor::ORDER)
+                    .map(|origin| with_trailing_slash(origin)),
+            ),
         }
     }
 

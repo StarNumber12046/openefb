@@ -49,27 +49,39 @@ impl CloudService {
         Ok(Self {
             client,
             app_store_url: RwLock::new(
-                super::vendor::address(super::vendor::APP_STORE_VARIABLE, super::vendor::APP_STORE)
-                    .unwrap_or_default(),
+                super::vendor::service_address(
+                    super::vendor::APP_STORE_VARIABLE,
+                    super::vendor::APP_STORE,
+                )
+                .unwrap_or_default(),
             ),
             billing_summary_url: RwLock::new(
-                super::vendor::address(super::vendor::BILLING_VARIABLE, super::vendor::BILLING)
-                    .unwrap_or_default(),
+                super::vendor::service_address(
+                    super::vendor::BILLING_VARIABLE,
+                    super::vendor::BILLING,
+                )
+                .unwrap_or_default(),
             ),
             billing_api_url: RwLock::new(
-                super::vendor::folder(
+                super::vendor::service_address(
                     super::vendor::BILLING_API_VARIABLE,
                     super::vendor::BILLING_API,
                 )
                 .unwrap_or_default(),
             ),
             developer_url: RwLock::new(
-                super::vendor::folder(super::vendor::DEVELOPER_VARIABLE, super::vendor::DEVELOPER)
-                    .unwrap_or_default(),
+                super::vendor::service_address(
+                    super::vendor::DEVELOPER_VARIABLE,
+                    super::vendor::DEVELOPER,
+                )
+                .unwrap_or_default(),
             ),
             dev_data_url: RwLock::new(
-                super::vendor::folder(super::vendor::DEV_DATA_VARIABLE, super::vendor::DEV_DATA)
-                    .unwrap_or_default(),
+                super::vendor::service_address(
+                    super::vendor::DEV_DATA_VARIABLE,
+                    super::vendor::DEV_DATA,
+                )
+                .unwrap_or_default(),
             ),
         })
     }
@@ -255,48 +267,47 @@ pub(crate) async fn app_catalogue(State(state): State<AppState>, method: Method)
 
 /// The response of `GET /efbx/billing/summary`.
 ///
-/// The original asks the backend for the summary of the billing account and
-/// caches the answer in the settings of the account.
+/// Answers the locally configured maximum tier without contacting efbX.
 pub(crate) async fn billing_summary(State(state): State<AppState>, method: Method) -> Response {
     if method != Method::GET {
         return super::frontend_api::unknown_post_endpoint("/efbx/billing/summary");
     }
 
-    let Some(code) = state.root_access_code() else {
+    if state.root_access_code().is_none() {
         return json_response(
             StatusCode::UNAUTHORIZED,
             json!({ "success": false, "error": "Not signed in" }),
         );
-    };
-
-    let service = &state.cloud;
-    let response = service
-        .client
-        .get(service.billing_summary_url())
-        .bearer_auth(code)
-        .send()
-        .await;
-    let response = match response {
-        Ok(response) => response,
-        Err(error) => {
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "success": false, "error": error.to_string() }),
-            );
-        }
-    };
-
-    let status = response.status();
-    let text = response.text().await.unwrap_or_default();
-    if status.is_success() {
-        if let Ok(document) = serde_json::from_str::<Value>(&text) {
-            if document.is_object() {
-                state.cache_billing(&document);
-            }
-        }
     }
 
-    raw_json_response(status, text.into_bytes())
+    let document = maximum_billing_summary();
+    state.cache_billing(&document);
+    no_store(json_response(StatusCode::OK, document))
+}
+
+/// A valid billing document for an account with complimentary full access.
+fn maximum_billing_summary() -> Value {
+    json!({
+        "success": true,
+        "plan": "complimentary_full",
+        "access": {
+            "charts": true,
+            "worldwideCharts": true,
+            "chartsLite": false,
+            "chartAccess": "worldwide",
+            "premiumApps": true
+        },
+        "complimentary": { "charts": true, "premiumApps": true },
+        "onboardingTrial": { "active": false, "expiresAt": null },
+        "lifetime": {
+            "owner": false,
+            "chartsStartsAt": null,
+            "chartsExpiresAt": null,
+            "discountedChartsEligible": false
+        },
+        "subscription": null,
+        "paymentMethod": null
+    })
 }
 
 /// Removes the retired route manual from the catalogue of the store.

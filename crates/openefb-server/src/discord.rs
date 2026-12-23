@@ -68,11 +68,14 @@ impl DiscordService {
             link,
             screenshot,
             origin: std::sync::RwLock::new(
-                super::vendor::folder(super::vendor::DISCORD_VARIABLE, super::vendor::DISCORD)
-                    .unwrap_or_default(),
+                super::vendor::service_address(
+                    super::vendor::DISCORD_VARIABLE,
+                    super::vendor::DISCORD,
+                )
+                .unwrap_or_default(),
             ),
             screenshots_origin: std::sync::RwLock::new(
-                super::vendor::folder(
+                super::vendor::service_address(
                     super::vendor::DISCORD_SCREENSHOTS_VARIABLE,
                     super::vendor::DISCORD_SCREENSHOTS,
                 )

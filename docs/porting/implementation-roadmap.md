@@ -5,7 +5,8 @@ frontend remains the primary UI; feature work ports the connector behavior
 behind it.
 
 The target interfaces, invariants, and acceptance gates for the connector
-are defined in the [backend specification](backend-spec.md).
+are derived from the
+[reverse-engineering findings](../reverse-engineering/README.md).
 
 ## Phase 1 — shell and server foundation
 
@@ -333,21 +334,21 @@ are defined in the [backend specification](backend-spec.md).
 - [x] The social network of efbX.
   - [x] `GET /efbx/social/friends`, `GET /efbx/social/requests`,
         `GET /efbx/social/blocked`, `GET /efbx/social/privacy`,
-        `GET /efbx/social/summary` and `GET /efbx/social/realtime-token` relay
-        the state of the social network of the account.
+        `GET /efbx/social/summary` and `GET /efbx/social/realtime-token` read
+        local account relationships and privacy settings from SQLite.
   - [x] `GET /efbx/social/shared-screenshots`,
         `GET /efbx/social/own-screenshot-shares` and
-        `GET /efbx/social/shared-screenshot-url` relay the shares of the
-        screenshots of the pilot.
+        `GET /efbx/social/shared-screenshot-url` read local screenshot shares
+        and enforce each owner's sharing privacy.
   - [x] `GET /efbx/social/presence-track` relays the route of a pilot, and
         `GET /efbx/social/search` relays the search of a pilot, which accepts
         a text of two to sixty-four characters.
   - [x] `POST /efbx/social/request`, `POST /efbx/social/respond`,
         `POST /efbx/social/remove`, `POST /efbx/social/block`,
         `POST /efbx/social/unblock`, `POST /efbx/social/privacy` and
-        `POST /efbx/social/revoke-screenshot` change the social network of the
-        account, and the connector removes the fields that name the pilot that
-        acts from the body of the request.
+        `POST /efbx/social/revoke-screenshot` persist local social changes.
+        Screenshot shares and their image data are stored by the local cloud
+        backend. The connector removes fields that name the acting pilot.
 - [x] The billing of the account.
   - [x] `GET /efbx/billing/revision` relays the revision of the billing of the
         account, without a cache.

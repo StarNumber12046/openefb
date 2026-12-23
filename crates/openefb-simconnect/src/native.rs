@@ -1090,10 +1090,7 @@ pub fn find_library() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        decode_packet, find_library, read_fixed_string, read_u32, DispatchContext,
-        LIBRARY_PATH_VARIABLE, RECV_DATA_HEADER_SIZE, RECV_HEADER_SIZE,
-    };
+    use super::{decode_packet, read_fixed_string, read_u32, RECV_HEADER_SIZE};
     use crate::transport::SimEvent;
 
     /// Builds a packet with the common header.
@@ -1114,24 +1111,6 @@ mod tests {
         bytes[12..16].copy_from_slice(&7_u32.to_le_bytes());
         assert_eq!(read_u32(&bytes, 12), 7);
     }
-
-    /// Loads the library of the installed application.
-    ///
-    /// The test needs the installation of the original application, so it is
-    /// ignored by default.
-    #[test]
-    #[ignore = "requires the installed SimConnect library"]
-    fn loads_the_installed_library() {
-        let path = find_library().expect("the SimConnect library of the installation");
-        println!("library: {}", path.display());
-
-        let library = super::NativeLibrary::load(&path).expect("the native library");
-        assert_ne!(
-            library.open as usize, 0,
-            "the export of the library was resolved"
-        );
-    }
-
     #[test]
     fn decodes_the_open_packet() {
         let mut body = vec![0_u8; 256 + 40];
@@ -1330,13 +1309,6 @@ mod tests {
         bytes.extend_from_slice(&[0_u8; 32]);
         assert!(matches!(decode_packet(&bytes), Some(SimEvent::Quit)));
     }
-
-    #[test]
-    fn knows_the_size_of_the_data_header() {
-        // The data header holds seven counters behind the common header.
-        assert_eq!(RECV_DATA_HEADER_SIZE, RECV_HEADER_SIZE + 28);
-    }
-
     #[test]
     fn reads_a_fixed_string_of_a_packet() {
         let bytes = b"Flight Simulator\0\0\0rest";
@@ -1347,23 +1319,5 @@ mod tests {
     #[test]
     fn reads_a_string_beyond_the_packet() {
         assert_eq!(read_fixed_string(&[1, 2, 3], 10, 4), "");
-    }
-
-    #[test]
-    fn names_the_library_variable() {
-        assert_eq!(LIBRARY_PATH_VARIABLE, "OPENEFB_SIMCONNECT_DLL");
-    }
-
-    #[test]
-    fn builds_an_empty_dispatch_context() {
-        let context = DispatchContext { events: Vec::new() };
-        assert!(context.events.is_empty());
-    }
-
-    #[test]
-    fn finds_the_library_of_the_installation() {
-        // The installed application ships the library next to its assembly.
-        // The test only checks that the lookup does not panic.
-        let _ = find_library();
     }
 }

@@ -189,7 +189,7 @@ impl AirspaceService {
             pending: std::sync::Mutex::new(false),
             gate: tokio::sync::Mutex::new(()),
             aes_key: RwLock::new(None),
-            tiles: RwLock::new(super::vendor::folder(
+            tiles: RwLock::new(super::vendor::service_address(
                 super::vendor::TILES_VARIABLE,
                 super::vendor::TILES,
             )),

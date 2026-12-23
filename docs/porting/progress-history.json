@@ -1,7 +1,7 @@
 {
   "roadmap": "docs/porting/implementation-roadmap.md",
   "metric": "completed checklist items / total checklist items in implementation-roadmap.md at each commit",
-  "generated_at": "2026-12-18T07:12:42+01:00",
+  "generated_at": "2026-12-23T17:21:35+01:00",
   "points": [
     {
       "commit": "f49d167531ebc99947c9c9e2f4f68dc7d7646137",
@@ -2816,10 +2816,352 @@
       "delta_total": 0
     },
     {
-      "commit": "working-tree",
-      "short": "working tree",
-      "date": "2026-12-18T07:12:42+01:00",
-      "subject": "Uncommitted roadmap changes",
+      "commit": "457ae375dd145e1f6f6aaf414c794b7c052ee356",
+      "short": "457ae37",
+      "date": "2026-12-19T12:42:53+01:00",
+      "subject": "Add GitHub Actions CI workflows for checks and main builds (#4)",
+      "done": 230,
+      "total": 230,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "da844efa57e181bc4edffb79511753898bc4af83",
+      "short": "da844ef",
+      "date": "2026-12-19T14:31:55+01:00",
+      "subject": "Allow loading unencrypted local apps without an archive key",
+      "done": 230,
+      "total": 230,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "a5fa23ff9cce688aefb56d1df13e50547bbc0e65",
+      "short": "a5fa23f",
+      "date": "2026-12-19T14:43:15+01:00",
+      "subject": "Merge pull request #6 from StarNumber12046/t3/allow-unencrypted-apps",
+      "done": 230,
+      "total": 230,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "f4149113d07fb82c158a1236529f908e71b1b6c5",
+      "short": "f414911",
+      "date": "2026-12-19T20:05:58+01:00",
+      "subject": "Let OPENEFB_APP_DATA_ROOT override the settings directory",
+      "done": 230,
+      "total": 230,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "19ba4b7766384adcafac2ed1dacab5bb78601b98",
+      "short": "19ba4b7",
+      "date": "2026-12-19T20:31:17+01:00",
+      "subject": "Merge pull request #7 from StarNumber12046/feat/app-data-root-env",
+      "done": 230,
+      "total": 230,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "5f24c7a076665ee37cc29e9839df5d3d967c4ffd",
+      "short": "5f24c7a",
+      "date": "2026-12-20T17:09:00+01:00",
+      "subject": "Refetch missing base frontend apps and the startup page at startup",
+      "done": 230,
+      "total": 230,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "57997f93ee2405e2c1a4d1f13563de1c8205c63c",
+      "short": "57997f9",
+      "date": "2026-12-20T17:11:18+01:00",
+      "subject": "Fix formatting of the frontend bootstrap module",
+      "done": 230,
+      "total": 230,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "26071ffb7658727b9707fa93c1cb610a7c6a9557",
+      "short": "26071ff",
+      "date": "2026-12-20T17:20:28+01:00",
+      "subject": "Use LOCALAPPDATA/OpenEFB instead of ProgramFiles/efbX",
+      "done": 230,
+      "total": 230,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "29119f057b71e0703c6e19fb5e2b84573ffeeaf0",
+      "short": "29119f0",
+      "date": "2026-12-20T17:26:03+01:00",
+      "subject": "Merge pull request #11 from StarNumber12046/t3/15917273",
+      "done": 230,
+      "total": 230,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 17,
+          "total": 17
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "0706078cab88411dc48c4f09eec9f4843d306e46",
+      "short": "0706078",
+      "date": "2026-12-20T17:57:00+01:00",
+      "subject": "Skip auto updates by default",
       "done": 233,
       "total": 233,
       "percent": 100.0,
@@ -2852,6 +3194,1146 @@
       "changed": true,
       "delta_done": 3,
       "delta_total": 3
+    },
+    {
+      "commit": "3cd18ff7f9890bc93eab83eca5a98ea3b5dc63c2",
+      "short": "3cd18ff",
+      "date": "2026-12-20T18:05:57+01:00",
+      "subject": "Skip the update check when updates are disabled",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "5ab6c31df279528e7211af82573e558e6d3965f1",
+      "short": "5ab6c31",
+      "date": "2026-12-21T07:23:20+01:00",
+      "subject": "Remove outdated backend specification",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": true,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "3ad1650c04510ec65d6e42d6d36ce72c29c73052",
+      "short": "3ad1650",
+      "date": "2026-12-21T09:39:59+01:00",
+      "subject": "Record domain vocabulary and architecture decisions for self-hosted cloud service",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "49384521c668e309d81757e7ee73ef2d2ac1e8d9",
+      "short": "4938452",
+      "date": "2026-12-21T09:51:02+01:00",
+      "subject": "Add openefb-backend crate with boot-critical cloud routes",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "d25e56d7510d968e5720da0d050fb2fb97f79011",
+      "short": "d25e56d",
+      "date": "2026-12-21T09:53:32+01:00",
+      "subject": "Let the Connector point at a self-hosted OpenEFB cloud service",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "650fc1895aeefc7b0a2cb6ee706ee776dc19b96b",
+      "short": "650fc18",
+      "date": "2026-12-21T10:41:03+01:00",
+      "subject": "Stage 2: on-demand asset ingestion with encryption cache",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "5a370e36d2a645cb297567ded9ff0084af8552a8",
+      "short": "5a370e3",
+      "date": "2026-12-21T10:48:34+01:00",
+      "subject": "Stage 3: feature-level efbX route placeholders",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "ae7348afacc774a8caaad914c419c9359d9123a9",
+      "short": "ae7348a",
+      "date": "2026-12-21T10:50:19+01:00",
+      "subject": "Stage 4: deployment config, docs, and CI readiness",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "3697e2ade98c9808972568f14bfb1a519e460080",
+      "short": "3697e2a",
+      "date": "2026-12-21T17:29:53+01:00",
+      "subject": "Wire asset ingestion into serving routes; fix crate compilation",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "b2bc2553b6ca8b1a20653bb24b4da0f2b7e92d67",
+      "short": "b2bc255",
+      "date": "2026-12-21T17:35:23+01:00",
+      "subject": "Implement social route proxying to efbX cloud",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "9f3303396384a5efb0a422e019bf216eafc29156",
+      "short": "9f33033",
+      "date": "2026-12-21T17:39:43+01:00",
+      "subject": "Implement charts routes via Navigraph v2 API at charts.limitless-skies.net",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "fc4ed4c4f4c2e0ad7a123ab8a24534a2fab5591b",
+      "short": "fc4ed4c",
+      "date": "2026-12-21T17:45:19+01:00",
+      "subject": "Implement billing (max tier), discord, navigraph locally; no efbX proxying",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "06a61827d1c62f50d10b550254ceb33ce26b5ed4",
+      "short": "06a6182",
+      "date": "2026-12-21T17:52:16+01:00",
+      "subject": "Implement all 7 efbX charts endpoints via Navigraph v2 API",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "8f8cfc6ce88b46a73011b64bca621e9c33371e91",
+      "short": "8f8cfc6",
+      "date": "2026-12-21T18:13:56+01:00",
+      "subject": "Implement raven_post locally (no efbX proxying)",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "016b6720a75f767a12efd8742136ee488aef5f28",
+      "short": "016b672",
+      "date": "2026-12-21T18:14:46+01:00",
+      "subject": "Implement history_proxy locally (no efbX proxying)",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "3cf069f9b6cbcbb7df356d7613d66a41b8920d9e",
+      "short": "3cf069f",
+      "date": "2026-12-21T18:15:22+01:00",
+      "subject": "Implement airspaces_proxy locally (no efbX proxying)",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "5743b624162e84ce8cc623461b7990cac0f4ea73",
+      "short": "5743b62",
+      "date": "2026-12-21T18:17:20+01:00",
+      "subject": "Implement remaining efbX route placeholders locally (no proxying)",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "f8c323099d1b9886116257d94d052c8d67c98b63",
+      "short": "f8c3230",
+      "date": "2026-12-21T18:18:29+01:00",
+      "subject": "Implement social_get/social_post locally (no efbX proxying)",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "55f38bba088f6fd7af18d417d4483dc94f1d9453",
+      "short": "55f38bb",
+      "date": "2026-12-21T18:27:50+01:00",
+      "subject": "Always return v1.0.0 as latest version in checkVersion.php",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "c2a050a67001773931e4c81cc1db0bc638a8d3b1",
+      "short": "c2a050a",
+      "date": "2026-12-21T18:32:38+01:00",
+      "subject": "Echo back installed version as latestVersion in checkVersion.php",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "408b5e505a9f206e02a1b6e807f7b5c598012a8b",
+      "short": "408b5e5",
+      "date": "2026-12-21T18:57:29+01:00",
+      "subject": "Always return matching version in checkVersion.php",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "52dcd5390dda8a32e885ce62c9e642925e0c3e5f",
+      "short": "52dcd53",
+      "date": "2026-12-21T19:14:34+01:00",
+      "subject": "Add start-backend.ps1 launcher script",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "d3c39317a20e1eea488190231a5f323991810be3",
+      "short": "d3c3931",
+      "date": "2026-12-21T19:41:50+01:00",
+      "subject": "Echo back Connector's version in checkVersion.php",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "8c9860b82a550f555ec2d9563d12880e0267aa73",
+      "short": "8c9860b",
+      "date": "2026-12-21T19:51:39+01:00",
+      "subject": "Echo back Connector version in checkVersion.php",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "fd1d5dbbe362b5044a2ee408dd45c18c7c136b2b",
+      "short": "fd1d5db",
+      "date": "2026-12-21T21:35:15+01:00",
+      "subject": "Proxy static assets to OpenEFB backend when not found locally",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "f4ff2d3ff724331cab1b7744958482de7dd7b4d5",
+      "short": "f4ff2d3",
+      "date": "2026-12-21T21:51:47+01:00",
+      "subject": "Fix version/checkVersion.php to echo back client version",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "bf3394ddbf8715a43e461edc433caeca574346b3",
+      "short": "bf3394d",
+      "date": "2026-12-22T15:55:09+01:00",
+      "subject": "Add catch-all proxy to efbX for static assets",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "a67f4432d095e0f23cff1c5bb5b81e090521a3d4",
+      "short": "a67f443",
+      "date": "2026-12-23T11:54:55+01:00",
+      "subject": "feat(backend): self-host cloud services and presence",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "94455c1a8e3d3de079a40b4fc60d6a7e4e828bdd",
+      "short": "94455c1",
+      "date": "2026-12-23T16:31:43+01:00",
+      "subject": "feat(backend): add self-hosted cloud service integrations",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": false,
+      "delta_done": 0,
+      "delta_total": 0
+    },
+    {
+      "commit": "working-tree",
+      "short": "working tree",
+      "date": "2026-12-23T17:21:35+01:00",
+      "subject": "Uncommitted roadmap changes",
+      "done": 233,
+      "total": 233,
+      "percent": 100.0,
+      "phases": {
+        "Phase 1 — shell and server foundation": {
+          "done": 9,
+          "total": 9
+        },
+        "Phase 2 — web shell compatibility": {
+          "done": 16,
+          "total": 16
+        },
+        "Phase 3 — simulator connection": {
+          "done": 5,
+          "total": 5
+        },
+        "Phase 4 — aircraft and GSX integration": {
+          "done": 20,
+          "total": 20
+        },
+        "Phase 5 — account and lifecycle": {
+          "done": 25,
+          "total": 25
+        },
+        "Phase 6 — feature parity": {
+          "done": 158,
+          "total": 158
+        }
+      },
+      "changed": true,
+      "delta_done": 0,
+      "delta_total": 0
     }
   ]
 }

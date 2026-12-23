@@ -609,7 +609,10 @@ fn caller_from_page(page: &Url, request_url: &Url) -> Option<String> {
         return None;
     }
     let path = page.path().to_lowercase();
-    if matches!(path.as_str(), "/" | "/index.html" | "/index_inval.html") {
+    if matches!(
+        path.as_str(),
+        "/" | "/index.html" | "/index_inval.html" | "/index_login.html"
+    ) {
         return Some("shell".to_owned());
     }
     if path == "/js/pdf.worker.js" {

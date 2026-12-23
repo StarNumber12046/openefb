@@ -121,7 +121,7 @@ impl AirlineLogoService {
         Ok(Self {
             client,
             url: RwLock::new(
-                super::vendor::address(
+                super::vendor::service_address(
                     super::vendor::AIRLINE_LOGO_VARIABLE,
                     super::vendor::AIRLINE_LOGO,
                 )

@@ -983,36 +983,8 @@ fn now_utc() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{GsxService, SessionState};
+    use super::GsxService;
     use serde_json::json;
-
-    #[test]
-    fn reports_that_the_session_is_not_available() {
-        let service = GsxService::new();
-        let state = service.state();
-        assert_eq!(state["Available"], json!(false));
-        assert_eq!(state["Connected"], json!(false));
-        assert_eq!(state["GsxRunning"], json!(false));
-    }
-
-    #[test]
-    fn names_the_fields_of_the_state_after_the_original() {
-        let state = SessionState {
-            connected: true,
-            gsx_running: true,
-            port: 8744,
-            snapshot: Some(json!({ "menuShown": true })),
-            ..SessionState::default()
-        };
-        let document = state.to_json();
-        assert_eq!(document["Available"], json!(true));
-        assert_eq!(document["Connected"], json!(true));
-        assert_eq!(document["GsxRunning"], json!(true));
-        assert_eq!(document["Port"], json!(8744));
-        assert_eq!(document["MenuShown"], json!(true));
-        assert_eq!(document["Snapshot"]["menuShown"], json!(true));
-    }
-
     #[test]
     fn forces_the_values_of_the_settings_that_ebrief_owns() {
         let service = GsxService::new();

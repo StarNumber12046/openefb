@@ -146,7 +146,7 @@ impl PresenceService {
     pub(crate) fn new() -> Self {
         Self {
             inner: Arc::new(PresenceInner {
-                url: RwLock::new(crate::vendor::address(
+                url: RwLock::new(crate::vendor::service_address(
                     crate::vendor::PRESENCE_VARIABLE,
                     crate::vendor::PRESENCE,
                 )),

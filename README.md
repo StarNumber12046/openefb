@@ -30,6 +30,41 @@ without committing proprietary frontend payloads. The authenticated session
 supplies the Base64 AES key in memory; the key and decrypted assets are not
 written to the repository or persisted.
 
+## Self-hosted cloud service (`openefb-backend`)
+
+The efbX cloud (api2.efbx.io, efbx.io, repo.efbx.io, and related domains) is
+replaced by a self-hostable cloud service in `crates/openefb-backend`. It
+serves the same wire-compatible routes the Connector calls, so OpenEFB users
+no longer depend on efbX accounts. The Connector points at the service with
+`OPENEFB_CLOUD_ORIGIN`, which redirects efbX-hosted service origins and the
+efbX presence service while preserving their paths. Other partner services
+keep their own origins. Per-service `OPENEFB_ORIGIN_*` variables take
+precedence.
+
+The backend also accepts the Connector's live presence WebSocket at `/ws`.
+Point the Connector at it with `OPENEFB_ORIGIN_PRESENCE` (for example,
+`ws://127.0.0.1:8080/ws` for a local development instance). It validates the
+local account token and retains the latest presence snapshot in memory.
+
+The Instance operator supplies one efbX account for on-demand ingestion of
+efbX-hosted assets (app archives, startup shell pages). That account is never
+seen by OpenEFB users. Credentials are read from a local secret file outside
+the repo (`OPENEFB_BACKEND_OPERATOR_CREDENTIAL`) and refreshed automatically
+through the existing refresh-token flow.
+
+Build and run:
+
+```powershell
+cargo build -p openefb-backend
+OPENEFB_BACKEND_BIND=127.0.0.1:8080 \
+OPENEFB_BACKEND_DATABASE=./openefb-backend.sqlite \
+cargo run -p openefb-backend
+```
+
+A Dockerfile is provided in `crates/openefb-backend/Dockerfile`. The service
+exposes port 8080 and expects `OPENEFB_BACKEND_OPERATOR_CREDENTIAL` to point at
+a JSON file with `access_token` and `refresh_token`.
+
 ## Development
 
 ```powershell
@@ -49,8 +84,8 @@ ground equipment, the boot-adjacent store/billing/background/settings-stream
 routes, the vPilot bridge, the logbook of the account and its repair, the
 manuals of the account, the local chart routes, the public weather relays, and
 the in-progress GSX routes. The compatibility baseline
-and backend target are documented in the
-[backend specification](docs/porting/backend-spec.md).
+is documented in the
+[reverse-engineering findings](docs/reverse-engineering/README.md).
 
 ## Documentation
 
@@ -94,7 +129,7 @@ and backend target are documented in the
 - [The scenery that is installed](docs/reverse-engineering/scenery.md)
 - [The navigation of the flight](docs/reverse-engineering/navigation.md)
 - [The addresses of the services of efbX](docs/reverse-engineering/origins.md)
-- [Backend specification](docs/porting/backend-spec.md)
+- [Reverse-engineering index](docs/reverse-engineering/README.md)
 - [Rust monorepo architecture](docs/porting/monorepo-architecture.md)
 - [Implementation roadmap](docs/porting/implementation-roadmap.md)
 - [Porting progress chart](docs/porting/progress-chart.html) — checklist completion

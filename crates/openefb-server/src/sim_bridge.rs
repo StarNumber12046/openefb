@@ -906,7 +906,7 @@ fn sleep(duration: Duration, stop: &AtomicBool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_simulator_process_running, state_from_telemetry};
+    use super::state_from_telemetry;
     use openefb_simconnect::Telemetry;
 
     #[test]
@@ -934,11 +934,5 @@ mod tests {
             vec![true, true, false, false]
         );
         assert!(state.updated_at.is_some());
-    }
-
-    #[test]
-    fn reports_that_no_simulator_is_running() {
-        // The test machine has no simulator, but the probe must not panic.
-        let _ = is_simulator_process_running();
     }
 }

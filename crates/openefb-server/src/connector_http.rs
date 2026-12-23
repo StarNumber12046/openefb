@@ -41,7 +41,7 @@ fn account_portal_origin() -> &'static str {
     // port keeps it in a value that never changes.
     static ORIGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ORIGIN.get_or_init(|| {
-        super::vendor::address(
+        super::vendor::service_address(
             super::vendor::ACCOUNT_PORTAL_VARIABLE,
             ACCOUNT_PORTAL_ORIGIN,
         )

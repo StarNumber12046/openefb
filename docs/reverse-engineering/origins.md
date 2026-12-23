@@ -14,6 +14,10 @@ talks to a service reads its address from that file when it is built.
 Every address has the name of an environment variable. The port uses these
 rules:
 
+- `OPENEFB_CLOUD_ORIGIN` is set: efbX-hosted services and the efbX presence
+  service use that origin with their original paths. Other partner services
+  keep their original origins. An explicitly set per-service variable still
+  takes precedence.
 - The environment does not name the address: the port uses the address of the
   original.
 - The environment names an address: the port uses that address.
@@ -21,9 +25,9 @@ rules:
   the address serves, as if the service could not be reached. The routes that
   need the service answer the failure of the original.
 
-No address of the environment holds a token or another secret. The access code
-of the account and the token of the session travel in the requests, the way
-the original sends them.
+Service-origin values do not hold credentials. The Windy Map Forecast API key
+is configured separately with `OPENEFB_WINDY_API_KEY` and passed to Windy's
+browser API when the local WindyPLUS map initializes.
 
 ## The addresses
 
@@ -59,21 +63,20 @@ the original sends them.
 | `OPENEFB_ORIGIN_FLAPPYBIRD_SCORE` | `https://efbx.io/php/` | the storage of the score of the game of the bird that flies |
 | `OPENEFB_ORIGIN_AIRCRAFT_IMAGE` | `https://api2.efbx.io/get/planespottersImage.php` | the picture of the aircraft of the flight |
 | `OPENEFB_ORIGIN_USER_PROFILE` | `https://api2.efbx.io/user/` | the name and the picture of the account |
-| `OPENEFB_ORIGIN_WINDY_TICKET` | `https://api2.efbx.io/windy/embed-ticket.php` | the ticket of the map of the wind |
-| `OPENEFB_ORIGIN_WINDY_APPLICATION` | `https://windy.efbx.io/` | the map of the wind of efbX |
 | `OPENEFB_ORIGIN_FLIGHT_CONNECTIONS` | `https://api2.efbx.io/flight/connections.php` | the flights that connect with the flight of the pilot |
 | `OPENEFB_ORIGIN_OPEN_METEO` | `https://api.open-meteo.com/v1/forecast` | the forecast of the wind of the legs of the flight |
+
+`OPENEFB_WINDY_API_KEY` configures the Windy Map Forecast API key. It is not a
+service origin.
 
 The address of the repository, of the records and of the order is a folder, so
 that the port may append the name of a file to it. The address of the
 validation, of the renewal, of the stream, of the catalogue, of the store and
 of the billing is the whole address of the service. The address of the logos of
 the airlines, of the picture of the aircraft, of the name and of the picture of
-the account, of the ticket of the map of the wind and of the connections of the
-flights is the whole address of the service too. The address of the table of
-the scores of the game of the bird that flies and of the storage of the score
-is a folder, and the address of the map of the wind is a folder as well. The
-address of the forecast of the wind of the legs of the flight is the whole
+the account and of the connections of the flights is the whole address of the
+service too. The address of the table of the scores of the game of the bird
+that flies and of the storage of the score is a folder. The address of the forecast of the wind of the legs of the flight is the whole
 address of the service, without the parameters of the query. The address of the
 presence is the whole address of the WebSocket of the service, and it accepts `wss://`
 and `ws://` for a loopback address. The address of the social network, of the
@@ -165,7 +168,6 @@ The test suite uses these setters to point a route at a mock service:
 - `ServerHandle::set_flappybird_origins`,
 - `ServerHandle::set_aircraft_image_origin`,
 - `ServerHandle::set_user_profile_origin`,
-- `ServerHandle::set_windy_origins`,
 - `ServerHandle::set_flight_connections_origin`,
 - `ServerHandle::set_open_meteo_origin`,
 - `ServerHandle::set_vatsim_endpoints`.

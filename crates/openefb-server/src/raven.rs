@@ -57,7 +57,7 @@ impl RavenService {
         Self {
             client,
             origin: std::sync::RwLock::new(
-                super::vendor::folder(super::vendor::RAVEN_VARIABLE, super::vendor::RAVEN)
+                super::vendor::service_address(super::vendor::RAVEN_VARIABLE, super::vendor::RAVEN)
                     .unwrap_or_default(),
             ),
         }

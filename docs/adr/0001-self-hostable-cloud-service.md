@@ -1,0 +1,3 @@
+# Self-hostable cloud service
+
+The Connector currently relays account, catalogue, download and other requests to the efbX cloud, so OpenEFB users depend on efbX accounts. We will implement an OpenEFB Cloud service in the `openefb-backend` crate that anyone can self-host, and operate one shared Instance ourselves; the Connector's origin is configurable so a user can point at that Instance or their own. Users no longer need an efbX account. The Instance operator does need one: `openefb-backend` fetches and decrypts efbX-hosted assets with that account on demand (see ADR 0003). It reverses the old backend specification's non-goal of "become a cloud service" — that specification has been removed.

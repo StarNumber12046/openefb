@@ -1135,16 +1135,7 @@ impl ServerHandle {
         self.winds.set_origin(origin);
     }
 
-    /// Selects the addresses of the service of the map of the wind of efbX.
-    ///
-    /// The original asks the backend of efbX for a ticket of the map of the
-    /// wind and it sends the pilot to the map of the wind of efbX. The
-    /// addresses are configurable, because the services of efbX are to be
-    /// replaced.
-    pub fn set_windy_origins(&self, ticket: Option<String>, application: Option<String>) {
-        self.windy.set_origins(ticket, application);
-    }
-
+    /// Sets the key used by Windy's official Map Forecast API.
     /// Selects the address of the service of the connections of the flights.
     ///
     /// The original asks the backend of efbX for the flights that connect with
@@ -1203,6 +1194,11 @@ impl ServerHandle {
     /// mock service and so that the service may be replaced.
     pub fn set_vatsim_history_origin(&self, origin: Option<String>) {
         self.vatsim_history.set_origin(origin);
+    }
+
+    /// Points WindyPLUS key bootstrap at the configured OpenEFB backend.
+    pub fn set_windy_backend_url(&self, url: Option<String>) {
+        self.windy.set_backend_url(url);
     }
 
     /// Selects the address of the service that connects Navigraph.
@@ -1355,6 +1351,31 @@ impl ServerHandle {
         self.app_repository.set_order_origin(origin);
     }
 
+    /// Points the app repository, install records and order services at
+    /// `OPENEFB_CLOUD_ORIGIN` when a self-hosted cloud backend is configured.
+    /// Dedicated per-service environment variables keep precedence.
+    pub fn apply_cloud_origin(&self) {
+        let Some(origin) = vendor::cloud_origin() else {
+            return;
+        };
+        let origin = vendor::folder_or(&origin);
+        let unset = |variable: &str| {
+            std::env::var(variable)
+                .map(|value| value.trim().is_empty())
+                .unwrap_or(true)
+        };
+        if unset(vendor::REPOSITORY_VARIABLE) {
+            self.app_repository
+                .set_repository_origin(Some(origin.clone()));
+        }
+        if unset(vendor::RECORDS_VARIABLE) {
+            self.app_repository.set_records_origin(Some(origin.clone()));
+        }
+        if unset(vendor::ORDER_VARIABLE) {
+            self.app_repository.set_order_origin(Some(origin));
+        }
+    }
+
     /// The access token of the social routes of the original.
     ///
     /// The original prefers the access token of the verified session.
@@ -1428,6 +1449,92 @@ impl ServerHandle {
                 .await
             {
                 tracing::warn!(folder = %folder, %error, "failed to refetch a base application");
+            }
+        }
+    }
+
+    /// Installs the applications of the account that are missing from the
+    /// frontend tree.
+    ///
+    /// The original installs the applications of the account during onboarding
+    /// or from the App Store. When the Connector runs against a self-hosted
+    /// cloud backend, the catalogue is available on startup while the packages
+    /// are not on disk yet, so opening an application answers `404`. We fetch
+    /// the missing packages ahead of time so every listed application opens.
+    pub async fn ensure_catalogue_apps(&self, root: &std::path::Path, stream: Option<&str>) {
+        if vendor::cloud_origin().is_none() {
+            return;
+        }
+        let Some(token) = self.social_access_token() else {
+            tracing::warn!(
+                "The catalogue applications cannot be installed because no access token is available"
+            );
+            return;
+        };
+        let Some(stream) = stream.map(str::to_owned) else {
+            tracing::warn!("The catalogue applications cannot be installed without an app stream");
+            return;
+        };
+
+        let mut missing = Vec::new();
+        for entry in self.app_catalogue.entries() {
+            if frontend_bootstrap::REQUIRED_FOLDERS
+                .iter()
+                .any(|folder| folder.eq_ignore_ascii_case(&entry.folder_name))
+            {
+                continue;
+            }
+            if root.join(&entry.folder_name).join("app.bin").is_file() {
+                continue;
+            }
+            let duplicate = missing.iter().any(|(id, folder): &(String, String)| {
+                id.eq_ignore_ascii_case(&entry.id)
+                    || folder.eq_ignore_ascii_case(&entry.folder_name)
+            });
+            if !duplicate {
+                missing.push((entry.id, entry.folder_name));
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+
+        let limit = Arc::new(tokio::sync::Semaphore::new(4));
+        let mut tasks = tokio::task::JoinSet::new();
+        for (id, folder) in missing {
+            let repository = Arc::clone(&self.app_repository);
+            let root = root.to_path_buf();
+            let token = token.clone();
+            let stream = stream.clone();
+            let limit = Arc::clone(&limit);
+            tasks.spawn(async move {
+                let _permit = limit.acquire().await.ok();
+                let folder_for_log = folder.clone();
+                repository
+                    .download_package(
+                        &id,
+                        &folder,
+                        &root,
+                        &stream,
+                        &token,
+                        &move |percent, stage| {
+                            tracing::info!(folder = %folder_for_log, percent, stage, "installing catalogue application");
+                        },
+                    )
+                    .await
+                    .map(|_| folder.clone())
+                    .map_err(|error| (folder, error))
+            });
+        }
+        while let Some(result) = tasks.join_next().await {
+            match result {
+                Ok(Ok(folder)) => tracing::info!(folder, "catalogue application ready"),
+                Ok(Err((folder, error))) => {
+                    tracing::warn!(folder, %error, "failed to install a catalogue application");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "catalogue application install task failed");
+                }
             }
         }
     }
@@ -1744,8 +1851,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, std::io::Error
     // The original keeps the registration of the live activity of the flight
     // in the program.
     let live_activity = Arc::new(live_activity::LiveActivityService::new());
-    // The original asks the backend of efbX for a ticket of the map of the
-    // wind and it asks the backend for the connections of the flights.
+    // WindyPLUS runs Windy's Map Forecast API from the local application page.
     let windy = Arc::new(windy::WindyService::new());
     let flight_connections = Arc::new(flight_connections::FlightConnectionsService::new());
     // The original asks for an immediate update of the presence when the
@@ -2098,6 +2204,12 @@ async fn dispatch(
         "/oauth/callback" => oauth::callback(State(state), request.uri().clone()).await,
         "/oauth/close" => oauth::close().await,
         "/auth" => vatsim::sign_in(State(state), method, request).await,
+        "/efbx/cloud/signin" => {
+            vatsim::cloud_auth(method, request, "/signin", "/efbx/cloud/signin").await
+        }
+        "/efbx/cloud/signup" => {
+            vatsim::cloud_auth(method, request, "/signup", "/efbx/cloud/signup").await
+        }
         "/oauth/vatsim/validate" => vatsim::validate(State(state), method, request).await,
         "/oauth/vatsim/refresh" => vatsim::refresh(State(state), method, request).await,
         "/efbx/vatsim/disconnect" => vatsim::disconnect(State(state), method).await,
@@ -2164,6 +2276,7 @@ async fn dispatch(
         "/efbx/lido/navaids" => lido::navaids(State(state), method).await,
         "/efbx/lido/navaids/status" => lido::navaids_status(State(state), method).await,
         "/efbx/windy/embed" => windy::embed(State(state), method, headers, request).await,
+        "/bootstrap.php" => windy::bootstrap(State(state), method, headers, request).await,
         "/efbx/flight/connections" => {
             flight_connections::connections(State(state), method, request).await
         }

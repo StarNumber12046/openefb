@@ -32,7 +32,7 @@ impl FlightConnectionsService {
     /// Builds the service of the connections of the flights.
     pub(crate) fn new() -> Self {
         Self {
-            origin: RwLock::new(super::vendor::address(
+            origin: RwLock::new(super::vendor::service_address(
                 super::vendor::FLIGHT_CONNECTIONS_VARIABLE,
                 super::vendor::FLIGHT_CONNECTIONS,
             )),

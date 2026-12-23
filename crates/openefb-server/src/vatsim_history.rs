@@ -152,7 +152,7 @@ impl VatsimHistoryCache {
     /// may work against another service later.
     pub(crate) fn new(directory: PathBuf) -> Self {
         Self {
-            origin: RwLock::new(super::vendor::folder(
+            origin: RwLock::new(super::vendor::service_address(
                 super::vendor::VATSIM_HISTORY_VARIABLE,
                 super::vendor::VATSIM_HISTORY,
             )),

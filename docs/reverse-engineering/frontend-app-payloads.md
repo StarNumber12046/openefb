@@ -1,4 +1,4 @@
-# Installed frontend application payloads
+﻿# Installed frontend application payloads
 
 This note summarizes what is inside the encrypted `efbFiles/<app>/app.bin`
 archives installed with efbX. The archives were decrypted for analysis into the
@@ -23,7 +23,7 @@ files and 97 MB.
 | `css` / `fonts` | Shared stylesheets and font files; no app UI of their own. |
 | `audio` | Only `NewMessage.wav` and `notif.mp3`. |
 | `notPrem` | A five-file, template-derived page shown for premium-blocked apps. |
-| `windyPRO` | Includes `.htaccess` and `bootstrap.php` — server-side web artifacts inside a browser-served archive. |
+| `windyPRO` | Includes `.htaccess` and `bootstrap.php` â€” server-side web artifacts inside a browser-served archive. |
 
 ## Frame hierarchy and bootstrap
 
@@ -81,17 +81,15 @@ Map styling is stored as multiple complete Carto/MapLibre style documents
 `_OLD` variant, which suggests the frontend selects styles by version or
 preference rather than patching a single base style.
 
-## The WindyPRO oddity
+## WindyPLUS map delivery
 
-`windyPRO/bootstrap.php` is a PHP reverse proxy that accepts a POST with a
-`ticket`, checks the `Origin` header against `https://windy.efbx.io`, and
-forwards the body to `https://api2.efbx.io/windy/bootstrap.php`. Its companion
-`.htaccess` strips `X-Frame-Options` and `Content-Security-Policy`. Neither can
-execute when served by the .NET connector or the Rust port: they are inert
-artifacts of a web-origin integration, kept in the same ZIP as the browser
-files. This matches the documented `/efbx/windy/embed` exception in the
-frontend API bootstrap, where that one path is allowed to use the resource
-cookie without an application header.
+`windyPRO/main.html` uses Windy's official Map Forecast API library and needs
+an API key. The Connector serves the local map page and calls the OpenEFB
+backend's authenticated `/windy/bootstrap` endpoint from its same-origin
+`/bootstrap.php` route. The backend reads `windy_api_key` from
+`openefb-backend.json` (`OPENEFB_BACKEND_WINDY_API_KEY` overrides it). The
+OpenEFB app package omits upstream PHP bootstrap artifacts. WindyPLUS no
+longer uses the efbX-hosted Windy page or ticket services.
 
 ## Porting consequences
 
