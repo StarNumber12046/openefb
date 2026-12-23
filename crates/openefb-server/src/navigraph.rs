@@ -91,7 +91,7 @@ impl NavigraphStore {
     pub(crate) fn new() -> Self {
         Self {
             users_root: RwLock::new(None),
-            origin: RwLock::new(super::vendor::folder(
+            origin: RwLock::new(super::vendor::service_address(
                 super::vendor::NAVIGRAPH_VARIABLE,
                 super::vendor::NAVIGRAPH,
             )),

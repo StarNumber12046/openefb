@@ -53,6 +53,10 @@ pub struct IngestionService {
     access_token: Mutex<Option<String>>,
     /// The operator's refresh token.
     refresh_token: Mutex<Option<String>>,
+    /// Path to the operator credential JSON file, used to persist refreshes.
+    credential_path: Mutex<Option<std::path::PathBuf>>,
+    /// Serializes concurrent refresh attempts so rotated refresh tokens are not reused.
+    refresh_lock: Mutex<()>,
     /// The operator's archive key (Base64-decoded `aesCode`).
     aes_key: Mutex<Option<Vec<u8>>>,
     /// In-memory cache of recently ingested assets.
@@ -72,6 +76,8 @@ impl IngestionService {
             db,
             access_token: Mutex::new(None),
             refresh_token: Mutex::new(None),
+            credential_path: Mutex::new(None),
+            refresh_lock: Mutex::new(()),
             aes_key: Mutex::new(None),
             cache: Mutex::new(HashMap::new()),
         }
@@ -106,12 +112,82 @@ impl IngestionService {
             .map(|v| v.to_owned());
         *self.access_token.lock().await = access_token;
         *self.refresh_token.lock().await = refresh_token;
+        *self.credential_path.lock().await = Some(path.to_path_buf());
         Ok(())
+    }
+
+    /// Refreshes the operator's access token after a 401 response and persists
+    /// the rotated credentials back to the configured credential file.
+    pub async fn refresh_access_token(
+        &self,
+        refresh_url: &str,
+        failed_token: Option<&str>,
+    ) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
+        let _refresh_guard = self.refresh_lock.lock().await;
+
+        let current_access = self.access_token.lock().await.clone();
+        if let (Some(failed), Some(current)) = (failed_token, current_access.as_deref()) {
+            if current != failed && !current.is_empty() {
+                return Ok(Some(current.to_owned()));
+            }
+        }
+
+        let current_refresh = self.refresh_token.lock().await.clone();
+        let Some(refresh_token) = current_refresh.filter(|s| !s.trim().is_empty()) else {
+            return Ok(None);
+        };
+
+        let mut form = vec![("refresh_token", refresh_token.clone())];
+        if let Some(access) = current_access.filter(|s| !s.trim().is_empty()) {
+            form.push(("access_token", access));
+        }
+
+        let response = self.client.post(refresh_url).form(&form).send().await?;
+        let status = response.status();
+        let text = response.text().await?;
+        if !status.is_success() || text.trim().eq_ignore_ascii_case("invalid") {
+            return Err(format!("operator token refresh rejected (status {status})").into());
+        }
+
+        let body: Value = serde_json::from_str(&text)?;
+        let new_access = body
+            .get("token")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("refresh response missing token")?
+            .to_owned();
+        let new_refresh = body
+            .get("refresh_token")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or(refresh_token);
+
+        *self.access_token.lock().await = Some(new_access.clone());
+        *self.refresh_token.lock().await = Some(new_refresh.clone());
+
+        if let Some(path) = self.credential_path.lock().await.clone() {
+            let serialized = serde_json::to_string_pretty(&serde_json::json!({
+                "access_token": new_access,
+                "refresh_token": new_refresh,
+            }))?;
+            let temp_path = path.with_extension("json.tmp");
+            if let Err(error) = std::fs::write(&temp_path, &serialized)
+                .and_then(|_| std::fs::rename(&temp_path, &path))
+            {
+                warn!(%error, path = %path.display(), "failed to persist refreshed operator credential");
+            }
+        }
+
+        info!("refreshed operator access token");
+        Ok(Some(new_access))
     }
 
     /// Returns the archive key, validating or refreshing the operator session
     /// as needed.
-    async fn archive_key(
+    pub async fn archive_key(
         &self,
         validate_url: &str,
         refresh_url: &str,
@@ -124,22 +200,30 @@ impl IngestionService {
             }
         }
 
-        let access_token = self
-            .ensure_access_token(validate_url, refresh_url)
-            .await?;
-        let Some(token) = access_token else {
+        let Some(mut token) = self.access_token.lock().await.clone() else {
             return Ok(None);
         };
 
-        // Validate to obtain aesCode.
-        let response = self
+        let mut response = self
             .client
             .get(validate_url)
             .query(&[("code", token.as_str()), ("timeZone", "UTC")])
             .send()
-            .await?
-            .error_for_status()?;
-        let body: Value = response.json().await?;
+            .await?;
+
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            if let Some(new_token) = self.refresh_access_token(refresh_url, Some(&token)).await? {
+                token = new_token;
+                response = self
+                    .client
+                    .get(validate_url)
+                    .query(&[("code", token.as_str()), ("timeZone", "UTC")])
+                    .send()
+                    .await?;
+            }
+        }
+
+        let body: Value = response.error_for_status()?.json().await?;
 
         let aes_code = body
             .get("aesCode")
@@ -150,7 +234,10 @@ impl IngestionService {
             Some(code) => {
                 let decoded = BASE64.decode(code.trim())?;
                 if !matches!(decoded.len(), 16 | 24 | 32) {
-                    warn!("operator archive key has unsupported length {}", decoded.len());
+                    warn!(
+                        "operator archive key has unsupported length {}",
+                        decoded.len()
+                    );
                     None
                 } else {
                     Some(decoded)
@@ -192,7 +279,9 @@ impl IngestionService {
             return Ok(None);
         }
 
-        let refreshed = self.refresh_token(refresh_url, refresh_token.as_deref().unwrap()).await?;
+        let refreshed = self
+            .refresh_token(refresh_url, refresh_token.as_deref().unwrap())
+            .await?;
         *self.access_token.lock().await = Some(refreshed.clone());
         Ok(Some(refreshed))
     }
@@ -258,7 +347,10 @@ impl IngestionService {
         // Check SQLite cache.
         if let Ok(Some(asset)) = self.read_cache(&db, cache_key) {
             let arc = Arc::new(asset);
-            self.cache.lock().await.insert(cache_key.to_owned(), Arc::clone(&arc));
+            self.cache
+                .lock()
+                .await
+                .insert(cache_key.to_owned(), Arc::clone(&arc));
             return Some(arc);
         }
 
@@ -315,14 +407,21 @@ impl IngestionService {
 
         // Store in memory.
         let arc = Arc::new(asset);
-        self.cache.lock().await.insert(cache_key.to_owned(), Arc::clone(&arc));
+        self.cache
+            .lock()
+            .await
+            .insert(cache_key.to_owned(), Arc::clone(&arc));
 
         info!(cache_key, upstream = %upstream_url, "ingested asset from efbX");
         Some(arc)
     }
 
     /// Reads an asset from the SQLite cache.
-    fn read_cache(&self, db: &Connection, cache_key: &str) -> Result<Option<CachedAsset>, rusqlite::Error> {
+    fn read_cache(
+        &self,
+        db: &Connection,
+        cache_key: &str,
+    ) -> Result<Option<CachedAsset>, rusqlite::Error> {
         let row = db.query_row(
             "SELECT content, content_type FROM asset_cache WHERE key = ?1",
             rusqlite::params![cache_key],
@@ -370,7 +469,133 @@ pub async fn ingest_asset(
     validate_url: &str,
     refresh_url: &str,
 ) -> Option<Arc<CachedAsset>> {
-    service.ingest(cache_key, upstream_url, validate_url, refresh_url).await
+    service
+        .ingest(cache_key, upstream_url, validate_url, refresh_url)
+        .await
+}
+
+/// Returns true when `bytes` begins with a ZIP local/end/spanned signature.
+pub(crate) fn is_zip_signature(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"PK\x05\x06")
+        || bytes.starts_with(b"PK\x07\x08")
+}
+
+/// Decrypts any AES-CBC encrypted `app.bin` inside an efbX app package ZIP and
+/// returns the repackaged plaintext ZIP together with its recomputed
+/// `X-efbX-App-Hash` (matching `app_repository::folder_hash`).
+///
+/// Returns `Ok(None)` if the package contains no encrypted `app.bin`.
+pub fn decrypt_app_package_zip(
+    zip_bytes: &[u8],
+    key: &[u8],
+) -> Result<Option<(Vec<u8>, String)>, Box<dyn std::error::Error + Send + Sync>> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Cursor, Read, Write};
+    use zip::write::SimpleFileOptions;
+    use zip::{ZipArchive, ZipWriter};
+
+    let mut archive = ZipArchive::new(Cursor::new(zip_bytes))?;
+    let mut entries: Vec<(String, bool, Vec<u8>)> = Vec::with_capacity(archive.len());
+    let mut decrypted_any = false;
+
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let name = entry.name().replace('\\', "/");
+        if entry.is_dir() {
+            entries.push((name, true, Vec::new()));
+            continue;
+        }
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data)?;
+
+        let is_app_bin = name
+            .rsplit('/')
+            .next()
+            .is_some_and(|file| file.eq_ignore_ascii_case("app.bin"));
+        if is_app_bin && !is_zip_signature(&data) {
+            data = decrypt_archive(&data, key)?;
+            decrypted_any = true;
+        }
+        entries.push((name, false, data));
+    }
+
+    if !decrypted_any {
+        return Ok(None);
+    }
+
+    let mut hashed_files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut out = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut out);
+        let options = SimpleFileOptions::default();
+        for (name, is_dir, data) in entries {
+            if is_dir {
+                writer.add_directory(&name, options)?;
+            } else {
+                writer.start_file(&name, options)?;
+                writer.write_all(&data)?;
+                let relative = name
+                    .split_once('/')
+                    .map(|(_, rest)| rest)
+                    .unwrap_or(&name)
+                    .to_owned();
+                hashed_files.push((relative, Sha256::digest(&data).to_vec()));
+            }
+        }
+        writer.finish()?;
+    }
+
+    let hash = hash_relative_files(hashed_files);
+    Ok(Some((out.into_inner(), hash)))
+}
+
+/// Computes the `X-efbX-App-Hash` of a plain app-package ZIP whose entries are
+/// already the application's files (no nested encrypted `app.bin`).
+///
+/// efbX publishes a stale folder hash for some plain packages (notably
+/// `img.zip`), so we recompute the digest from the exact bytes we serve. This
+/// matches `app_repository::folder_hash` and lets the Connector verify the
+/// package.
+pub fn package_zip_folder_hash(
+    zip_bytes: &[u8],
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Cursor, Read};
+    use zip::ZipArchive;
+
+    let mut archive = ZipArchive::new(Cursor::new(zip_bytes))?;
+    let mut hashed_files = Vec::with_capacity(archive.len());
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().replace('\\', "/");
+        let relative = name
+            .split_once('/')
+            .map(|(_, rest)| rest)
+            .unwrap_or(&name)
+            .to_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data)?;
+        hashed_files.push((relative, Sha256::digest(&data).to_vec()));
+    }
+    Ok(hash_relative_files(hashed_files))
+}
+
+/// Folds the digests of the individual files of a folder into its SHA-256,
+/// sorting the relative paths the same way as `app_repository::folder_hash`.
+pub(crate) fn hash_relative_files(files: Vec<(String, Vec<u8>)>) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut files = files;
+    files.sort_by_key(|(relative, _)| relative.replace('/', "\\"));
+    let mut hasher = Sha256::new();
+    for (_, digest) in files {
+        hasher.update(digest);
+    }
+    hex::encode(hasher.finalize())
 }
 
 /// Decrypts an AES-CBC `app.bin`-style archive with a zero IV.
@@ -441,7 +666,10 @@ mod tests {
         let ct128 = enc128
             .encrypt_padded_mut::<Pkcs7>(&mut buf128, plaintext.len())
             .expect("encrypt");
-        assert_eq!(&decrypt_archive(ct128, &key128).expect("decrypt"), plaintext);
+        assert_eq!(
+            &decrypt_archive(ct128, &key128).expect("decrypt"),
+            plaintext
+        );
 
         // AES-192
         let key192 = [0x42; 24];
@@ -452,7 +680,10 @@ mod tests {
         let ct192 = enc192
             .encrypt_padded_mut::<Pkcs7>(&mut buf192, plaintext.len())
             .expect("encrypt");
-        assert_eq!(&decrypt_archive(ct192, &key192).expect("decrypt"), plaintext);
+        assert_eq!(
+            &decrypt_archive(ct192, &key192).expect("decrypt"),
+            plaintext
+        );
 
         // AES-256
         let key256 = [0x43; 32];
@@ -463,7 +694,10 @@ mod tests {
         let ct256 = enc256
             .encrypt_padded_mut::<Pkcs7>(&mut buf256, plaintext.len())
             .expect("encrypt");
-        assert_eq!(&decrypt_archive(ct256, &key256).expect("decrypt"), plaintext);
+        assert_eq!(
+            &decrypt_archive(ct256, &key256).expect("decrypt"),
+            plaintext
+        );
     }
 
     #[test]
@@ -472,17 +706,50 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[test]
+    fn hashes_plain_package_zip_like_the_connector_folder_hash() {
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+
+        let mut out = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = ZipWriter::new(&mut out);
+            let options = SimpleFileOptions::default();
+            for (name, data) in [
+                ("img/z.txt", &b"z"[..]),
+                ("img/a.txt", &b"a"[..]),
+                ("img/sub/b.txt", &b"b"[..]),
+            ] {
+                writer.start_file(name, options).unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+
+        let mut expected = Sha256::new();
+        for data in [b"a".as_slice(), b"b".as_slice(), b"z".as_slice()] {
+            expected.update(Sha256::digest(data));
+        }
+        assert_eq!(
+            package_zip_folder_hash(&out.into_inner()).unwrap(),
+            hex::encode(expected.finalize())
+        );
+    }
+
     #[tokio::test]
     async fn read_and_write_cache_round_trip() {
         let db = Connection::open_in_memory().unwrap();
         crate::db::migrate(&db).unwrap();
 
-        let service = IngestionService::new();
+        let service = IngestionService::new(std::sync::Arc::new(tokio::sync::Mutex::new(db)));
         let asset = CachedAsset {
             key: "test-key".to_owned(),
             content: b"hello world".to_vec(),
             content_type: "text/html".to_owned(),
         };
+        let db = service.db.lock().await;
         service.write_cache(&db, "test-key", &asset).unwrap();
 
         let read_back = service.read_cache(&db, "test-key").unwrap().unwrap();
@@ -501,7 +768,11 @@ mod tests {
     #[tokio::test]
     async fn live_validates_and_ingests_against_real_efbx() {
         let credential_path = std::env::var_os("LOCALAPPDATA")
-            .map(|p| std::path::PathBuf::from(p).join("OpenEFB").join("operator-credential.json"))
+            .map(|p| {
+                std::path::PathBuf::from(p)
+                    .join("OpenEFB")
+                    .join("operator-credential.json")
+            })
             .expect("LOCALAPPDATA set");
         assert!(
             credential_path.exists(),
@@ -511,9 +782,10 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         crate::db::migrate(&db).unwrap();
 
-        let service = IngestionService::new();
+        let service = IngestionService::new(std::sync::Arc::new(tokio::sync::Mutex::new(db)));
         service
             .set_credential_file(&credential_path)
+            .await
             .expect("load operator credential");
 
         // 1. Validate + extract archive key from real efbX.
@@ -524,12 +796,14 @@ mod tests {
             )
             .await
             .expect("archive key from efbX");
-        assert!(key.is_some(), "expected a valid archive key from validate.php");
+        assert!(
+            key.is_some(),
+            "expected a valid archive key from validate.php"
+        );
 
         // 2. Ingest the public startup shell page from real efbX.
         let asset = service
             .ingest(
-                &db,
                 "initfile:index.html",
                 "https://init.efbx.io/initFiles/index.html",
                 "https://api2.efbx.io/auth/validate.php",
@@ -549,6 +823,7 @@ mod tests {
         );
 
         // 3. The same URL should hit the SQLite cache on a second call.
+        let db = service.db.lock().await;
         let cached = service
             .read_cache(&db, "initfile:index.html")
             .expect("read cache")

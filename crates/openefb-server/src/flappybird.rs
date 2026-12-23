@@ -38,11 +38,11 @@ impl FlappybirdService {
     /// Builds the service of the game.
     pub(crate) fn new() -> Self {
         Self {
-            leaderboard_origin: RwLock::new(super::vendor::folder(
+            leaderboard_origin: RwLock::new(super::vendor::service_address(
                 super::vendor::FLAPPYBIRD_VARIABLE,
                 super::vendor::FLAPPYBIRD,
             )),
-            score_origin: RwLock::new(super::vendor::folder(
+            score_origin: RwLock::new(super::vendor::service_address(
                 super::vendor::FLAPPYBIRD_SCORE_VARIABLE,
                 super::vendor::FLAPPYBIRD_SCORE,
             )),

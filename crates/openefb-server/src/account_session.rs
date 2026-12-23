@@ -79,18 +79,22 @@ impl Default for AccountSessionConfig {
             device_identity_path: local_app_data_root.join("efbX").join("DeviceIdentity.json"),
             validate_url: configured_address(
                 super::vendor::VALIDATE_VARIABLE,
+                "/auth/validate.php",
                 super::vendor::VALIDATE,
             ),
             refresh_url: configured_address(
                 super::vendor::REFRESH_VARIABLE,
+                "/auth/refreshTokens.php",
                 super::vendor::REFRESH,
             ),
             app_stream_url: configured_address(
                 super::vendor::APP_STREAM_VARIABLE,
+                "/version/checkVersion.php",
                 super::vendor::APP_STREAM,
             ),
             app_catalogue_url: configured_address(
                 super::vendor::APP_CATALOGUE_VARIABLE,
+                "/php/getUserApps.php",
                 super::vendor::APP_CATALOGUE,
             ),
             time_zone: local_time_zone(),
@@ -105,9 +109,17 @@ impl Default for AccountSessionConfig {
 /// and the port keeps them, so that the port works against the services of
 /// efbX. The environment may replace every address, so that the port may work
 /// against another backend later. An empty value in the environment disables
-/// the service that the address serves.
-fn configured_address(variable: &str, default: &str) -> String {
-    super::vendor::address(variable, default).unwrap_or_default()
+/// the service that the address serves. When `OPENEFB_CLOUD_ORIGIN` is set and
+/// the per-service variable is unset, the cloud origin is used.
+fn configured_address(variable: &str, cloud_path: &str, default: &str) -> String {
+    match std::env::var(variable) {
+        Ok(value) if value.trim().is_empty() => String::new(),
+        Ok(value) => value,
+        Err(_) => match super::vendor::cloud_origin() {
+            Some(origin) => format!("{}{cloud_path}", origin.trim_end_matches('/')),
+            None => default.to_owned(),
+        },
+    }
 }
 
 /// The app data root of the connector.

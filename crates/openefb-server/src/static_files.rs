@@ -10,8 +10,6 @@ use axum::http::header::{
 };
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use bytes::Bytes;
-use http_body_util::BodyExt;
 use reqwest::Client;
 use tokio::fs::File;
 use tokio::io::SeekFrom;
@@ -73,7 +71,11 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
     };
 
     let file_segments = if segments.is_empty() {
-        vec!["index.html".to_owned()]
+        if !state.session_is_authenticated() && frontend_root.join("index_login.html").is_file() {
+            vec!["index_login.html".to_owned()]
+        } else {
+            vec!["index.html".to_owned()]
+        }
     } else {
         segments
     };
@@ -81,8 +83,9 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
     // The original resolves a request for an application folder to the
     // `index.html` entry of its archive. The shell index itself is always
     // served from disk.
-    let is_folder_request =
-        file_segments.len() == 1 && !file_segments[0].eq_ignore_ascii_case("index.html");
+    let is_folder_request = file_segments.len() == 1
+        && !file_segments[0].eq_ignore_ascii_case("index.html")
+        && !file_segments[0].eq_ignore_ascii_case("index_login.html");
     let archive_request = if file_segments.len() >= 2 {
         Some((file_segments[0].clone(), file_segments[1..].join("/")))
     } else if is_folder_request {
@@ -130,7 +133,11 @@ pub async fn serve_frontend(State(state): State<AppState>, request: Request) -> 
         }
         Ok(ResolveOutcome::NotFound) => {
             if let Some(cloud_origin) = vendor::cloud_origin() {
-                let url = format!("{}{}", cloud_origin.trim_end_matches('/'), request.uri().path());
+                let url = format!(
+                    "{}{}",
+                    cloud_origin.trim_end_matches('/'),
+                    request.uri().path()
+                );
                 return proxy_to_cloud(&url, request.headers()).await;
             }
             return StatusCode::NOT_FOUND.into_response();
@@ -404,7 +411,9 @@ async fn resolve_file(
 
 fn disk_html_caller(request_path: &str, catalogue: &AppCatalogue) -> Option<String> {
     let clean_path = request_path.trim_start_matches('/').replace('\\', "/");
-    if clean_path.eq_ignore_ascii_case("index.html") {
+    if clean_path.eq_ignore_ascii_case("index.html")
+        || clean_path.eq_ignore_ascii_case("index_login.html")
+    {
         return Some("shell".to_owned());
     }
 

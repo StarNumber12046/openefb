@@ -14,6 +14,10 @@ talks to a service reads its address from that file when it is built.
 Every address has the name of an environment variable. The port uses these
 rules:
 
+- `OPENEFB_CLOUD_ORIGIN` is set: efbX-hosted services and the efbX presence
+  service use that origin with their original paths. Other partner services
+  keep their original origins. An explicitly set per-service variable still
+  takes precedence.
 - The environment does not name the address: the port uses the address of the
   original.
 - The environment names an address: the port uses that address.

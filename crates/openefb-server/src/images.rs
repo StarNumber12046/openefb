@@ -62,7 +62,7 @@ impl AircraftImageService {
         let client = Client::builder().timeout(REQUEST_TIMEOUT).build()?;
         Ok(Self {
             client,
-            url: RwLock::new(super::vendor::address(
+            url: RwLock::new(super::vendor::service_address(
                 super::vendor::AIRCRAFT_IMAGE_VARIABLE,
                 super::vendor::AIRCRAFT_IMAGE,
             )),

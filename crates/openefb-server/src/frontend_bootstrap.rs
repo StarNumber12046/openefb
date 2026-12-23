@@ -64,6 +64,14 @@ pub(crate) async fn download_index_page(
     is_valid: bool,
 ) -> std::io::Result<()> {
     tokio::fs::create_dir_all(root).await?;
+    // When running against a self-hosted cloud backend, preserve an existing
+    // local login page instead of overwriting it with upstream efbX HTML.
+    if !is_valid
+        && super::vendor::cloud_origin().is_some()
+        && root.join("index_login.html").is_file()
+    {
+        return Ok(());
+    }
     let stream = stream.unwrap_or("public");
     let base = if stream == "public" {
         INIT_FILES

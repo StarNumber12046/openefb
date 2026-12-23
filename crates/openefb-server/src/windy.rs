@@ -40,12 +40,12 @@ impl WindyService {
     /// Builds the service of the map of the wind.
     pub(crate) fn new() -> Self {
         Self {
-            ticket_origin: RwLock::new(super::vendor::address(
+            ticket_origin: RwLock::new(super::vendor::service_address(
                 super::vendor::WINDY_TICKET_VARIABLE,
                 super::vendor::WINDY_TICKET,
             )),
             application: RwLock::new(
-                super::vendor::address(
+                super::vendor::service_address(
                     super::vendor::WINDY_APPLICATION_VARIABLE,
                     super::vendor::WINDY_APPLICATION,
                 )

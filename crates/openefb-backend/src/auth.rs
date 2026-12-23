@@ -6,9 +6,9 @@
 
 use crate::State;
 use axum::extract::{Query, State as AxumState};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use axum::http::StatusCode;
 use serde::Serialize;
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(serde::Deserialize)]
 pub struct ValidateQuery {
     pub code: String,
-    #[serde(default)]
+    #[serde(default, alias = "timeZone")]
     pub time_zone: String,
 }
 
@@ -33,27 +33,27 @@ pub struct RefreshBody {
 #[derive(Serialize)]
 pub struct ValidateResponse {
     status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "macRet", skip_serializing_if = "Option::is_none")]
     mac_ret: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "userID", skip_serializing_if = "Option::is_none")]
     user_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     useremail: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "aesCode", skip_serializing_if = "Option::is_none")]
     aes_code: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "userFirst", skip_serializing_if = "Option::is_none")]
     user_first: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "userLast", skip_serializing_if = "Option::is_none")]
     user_last: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "userImg", skip_serializing_if = "Option::is_none")]
     user_img: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "isPremium", skip_serializing_if = "Option::is_none")]
     is_premium: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    is_foundrer: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "isFounder", skip_serializing_if = "Option::is_none")]
+    is_founder: Option<bool>,
+    #[serde(rename = "hasDevEnv", skip_serializing_if = "Option::is_none")]
     has_dev_env: Option<bool>,
 }
 
@@ -63,16 +63,11 @@ pub async fn validate(
     Query(query): Query<ValidateQuery>,
 ) -> Result<impl IntoResponse, Response> {
     let db = state.db.lock().await;
-    let account = crate::db::find_account_by_access_token(&db, &query.code)
-        .map_err(internal_error)?;
+    let account =
+        crate::db::find_account_by_access_token(&db, &query.code).map_err(internal_error)?;
     let Some(account) = account else {
         return Ok((StatusCode::UNAUTHORIZED, "invalid").into_response());
     };
-
-    // Rotate the access token on every validation.
-    let new_token = issue_tokens(&db, account.id).map_err(internal_error)?;
-    crate::db::rotate_access_token(&db, &query.code, &new_token.access_token)
-        .map_err(internal_error)?;
 
     let response = ValidateResponse {
         status: "valid".to_owned(),
@@ -84,19 +79,17 @@ pub async fn validate(
         user_first: None,
         user_last: None,
         user_img: None,
-        is_premium: Some(account.is_premium),
-        is_foundrer: Some(account.is_founder),
+        // This backend grants the maximum efbX entitlement to every valid
+        // account. Keep the stored billing flag for account administration,
+        // but report the entitlement the connector uses to gate features.
+        is_premium: Some(true),
+        is_founder: Some(account.is_founder),
         has_dev_env: Some(account.is_developer),
     };
 
     Ok((
         StatusCode::OK,
-        [
-            (
-                axum::http::header::CONTENT_TYPE,
-                "application/json",
-            ),
-        ],
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
         serde_json::to_string(&response).unwrap(),
     )
         .into_response())
@@ -147,7 +140,19 @@ pub async fn signup(
         .ok_or_else(|| (StatusCode::BAD_REQUEST, "missing password").into_response())?;
 
     let db = state.db.lock().await;
-    let account = crate::db::create_account(&db, username, email, password).map_err(internal_error)?;
+    let account = match crate::db::create_account(&db, username, email, password) {
+        Ok(account) => account,
+        Err(rusqlite::Error::SqliteFailure(err, _))
+            if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            return Ok((
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": "Username or email already exists." })),
+            )
+                .into_response());
+        }
+        Err(error) => return Err(internal_error(error)),
+    };
     let tokens = issue_tokens(&db, account.id).map_err(internal_error)?;
 
     Ok((
@@ -182,7 +187,11 @@ pub async fn signin(
     let db = state.db.lock().await;
     let account = crate::db::verify_account(&db, username, password).map_err(internal_error)?;
     let Some(account) = account else {
-        return Ok((StatusCode::UNAUTHORIZED, "invalid credentials").into_response());
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Invalid username or password." })),
+        )
+            .into_response());
     };
 
     let tokens = issue_tokens(&db, account.id).map_err(internal_error)?;
@@ -256,9 +265,5 @@ fn random_token(len: usize) -> String {
 }
 
 fn internal_error<E: std::fmt::Display>(error: E) -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        error.to_string(),
-    )
-        .into_response()
+    (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
 }

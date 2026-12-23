@@ -214,27 +214,27 @@ impl OriginProxy {
             .unwrap_or_default();
         Self {
             client,
-            charts: RwLock::new(super::vendor::folder(
+            charts: RwLock::new(super::vendor::service_address(
                 super::vendor::CHARTS_VARIABLE,
                 super::vendor::CHARTS,
             )),
-            tiles: RwLock::new(super::vendor::folder(
+            tiles: RwLock::new(super::vendor::service_address(
                 super::vendor::TILES_VARIABLE,
                 super::vendor::TILES,
             )),
-            sigwx: RwLock::new(super::vendor::folder(
+            sigwx: RwLock::new(super::vendor::service_address(
                 super::vendor::SIGWX_VARIABLE,
                 super::vendor::SIGWX,
             )),
-            weather: RwLock::new(super::vendor::folder(
+            weather: RwLock::new(super::vendor::service_address(
                 super::vendor::WEATHER_VARIABLE,
                 super::vendor::WEATHER,
             )),
-            weather_tiles: RwLock::new(super::vendor::folder(
+            weather_tiles: RwLock::new(super::vendor::service_address(
                 super::vendor::WEATHER_TILES_VARIABLE,
                 super::vendor::WEATHER_TILES,
             )),
-            social: RwLock::new(super::vendor::folder(
+            social: RwLock::new(super::vendor::service_address(
                 super::vendor::SOCIAL_VARIABLE,
                 super::vendor::SOCIAL,
             )),

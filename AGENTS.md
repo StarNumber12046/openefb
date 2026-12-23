@@ -1,5 +1,11 @@
 # OpenEFB repository guidelines
 
+## Upstream integrations
+
+Do not forward requests to an upstream service unless the user explicitly
+requests forwarding. Reimplement integrations directly against their intended
+service APIs from the relevant OpenEFB crate.
+
 ## Porting progress chart
 
 `docs/porting/implementation-roadmap.md` is the progress source of truth.

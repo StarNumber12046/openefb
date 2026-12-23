@@ -32,48 +32,23 @@ const MAX_BODY_BYTES: usize = 64 * 1024;
 
 /// Answers `GET /efbx/billing/revision`.
 ///
-/// The original asks the backend for the revision of the billing of the
-/// account, so that the frontend knows whether it has to show the payment.
+/// Returns a local revision for the locally granted maximum tier.
 pub(crate) async fn revision(State(state): State<AppState>, method: Method) -> Response {
     if method != Method::GET {
         return super::frontend_api::unknown_post_endpoint("/efbx/billing/revision");
     }
 
-    let Some(code) = state.root_access_code() else {
+    if state.root_access_code().is_none() {
         return json_response(
             StatusCode::UNAUTHORIZED,
             json!({ "success": false, "error": "Not signed in" }),
         );
-    };
-
-    let url = format!(
-        "{}revision-paddle.php",
-        state.billing_api_origin().unwrap_or_default()
-    );
-    if url.trim_start_matches('/').is_empty() {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({ "success": false, "error": "billing_revision_unavailable" }),
-        );
     }
 
-    let response = state
-        .cloud
-        .client()
-        .get(&url)
-        .bearer_auth(code)
-        .send()
-        .await;
-    let Ok(response) = response else {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({ "success": false, "error": "billing_revision_unavailable" }),
-        );
-    };
-
-    let status = response.status();
-    let body = response.bytes().await.unwrap_or_default();
-    no_store(raw_json_response(status, body.to_vec()))
+    no_store(json_response(
+        StatusCode::OK,
+        json!({ "success": true, "version": "local-max-tier-v1" }),
+    ))
 }
 
 /// Answers `POST /efbx/billing/payment-method-portal`.

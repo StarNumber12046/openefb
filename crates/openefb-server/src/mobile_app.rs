@@ -52,7 +52,7 @@ impl MobileQrService {
         Ok(Self {
             client,
             portal: RwLock::new(
-                super::vendor::address(
+                super::vendor::service_address(
                     super::vendor::ACCOUNT_PORTAL_VARIABLE,
                     super::vendor::ACCOUNT_PORTAL,
                 )

@@ -36,8 +36,15 @@ The efbX cloud (api2.efbx.io, efbx.io, repo.efbx.io, and related domains) is
 replaced by a self-hostable cloud service in `crates/openefb-backend`. It
 serves the same wire-compatible routes the Connector calls, so OpenEFB users
 no longer depend on efbX accounts. The Connector points at the service with
-`OPENEFB_CLOUD_ORIGIN`; per-service `OPENEFB_ORIGIN_*` variables take
+`OPENEFB_CLOUD_ORIGIN`, which redirects efbX-hosted service origins and the
+efbX presence service while preserving their paths. Other partner services
+keep their own origins. Per-service `OPENEFB_ORIGIN_*` variables take
 precedence.
+
+The backend also accepts the Connector's live presence WebSocket at `/ws`.
+Point the Connector at it with `OPENEFB_ORIGIN_PRESENCE` (for example,
+`ws://127.0.0.1:8080/ws` for a local development instance). It validates the
+local account token and retains the latest presence snapshot in memory.
 
 The Instance operator supplies one efbX account for on-demand ingestion of
 efbX-hosted assets (app archives, startup shell pages). That account is never

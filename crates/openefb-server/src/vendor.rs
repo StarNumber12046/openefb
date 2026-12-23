@@ -243,10 +243,9 @@ pub(crate) const OPEN_METEO_VARIABLE: &str = "OPENEFB_ORIGIN_OPEN_METEO";
 
 /// The address of the OpenEFB cloud service, when self-hosted.
 ///
-/// When `OPENEFB_CLOUD_ORIGIN` is set, all efbX services are served by this
-/// backend instead of the original efbX cloud. Per-service
-/// `OPENEFB_ORIGIN_*` variables take precedence. Partner services
-/// (Simbrief, Open-Meteo, VATSIM OAuth, ourairports) are not affected.
+/// When `OPENEFB_CLOUD_ORIGIN` is set, efbX service addresses default to this
+/// origin with the service's original path. Per-service `OPENEFB_ORIGIN_*`
+/// variables take precedence; other partner services keep their own origins.
 pub(crate) const CLOUD_ORIGIN: &str = "";
 
 /// The name of the environment variable of the OpenEFB cloud service.
@@ -295,6 +294,65 @@ pub(crate) fn folder_or(address: &str) -> String {
     }
 }
 
+/// Reads the address of a service from the environment, falling back to the
+/// cloud origin when `OPENEFB_CLOUD_ORIGIN` is set and no per-service
+/// `OPENEFB_ORIGIN_*` variable names an address. This applies only to efbX
+/// service defaults, including presence; other partner services keep their
+/// original origins.
+pub(crate) fn service_address(variable: &str, default: &str) -> Option<String> {
+    // Per-service environment variable takes precedence, preserving its
+    // trailing slash when the caller expects a folder-style address.
+    if let Ok(var_value) = std::env::var(variable) {
+        if !var_value.trim().is_empty() {
+            return Some(var_value.to_owned());
+        }
+    }
+    // The cloud origin replaces efbX service origins and the presence worker.
+    // Keep each default path so callers retain their endpoint. Other partner
+    // services such as Open-Meteo retain their own origin.
+    if let Some(cloud_origin) = cloud_origin() {
+        if variable != PRESENCE_VARIABLE && !is_efbx_origin(default) {
+            return Some(default.to_owned());
+        }
+        let path = default
+            .find("://")
+            .and_then(|scheme| {
+                default[scheme + 3..]
+                    .find('/')
+                    .map(|slash| scheme + 3 + slash)
+            })
+            .map(|start| &default[start..])
+            .unwrap_or("");
+        let mut origin = cloud_origin.trim_end_matches('/').to_owned();
+        if default.starts_with("ws://") || default.starts_with("wss://") {
+            if origin.starts_with("https://") {
+                origin = origin.replacen("https://", "wss://", 1);
+            } else if origin.starts_with("http://") {
+                origin = origin.replacen("http://", "ws://", 1);
+            }
+        }
+        Some(format!("{}{path}", origin.trim_end_matches('/')))
+    } else {
+        Some(default.to_owned())
+    }
+}
+
+/// Whether a service default is hosted by an efbX domain.
+fn is_efbx_origin(default: &str) -> bool {
+    let Some(authority) = default.split_once("://").map(|(_, rest)| rest) else {
+        return false;
+    };
+    let host = authority.split('/').next().unwrap_or_default();
+    let host = host
+        .rsplit('@')
+        .next()
+        .unwrap_or(host)
+        .split(':')
+        .next()
+        .unwrap_or(host);
+    host == "efbx.io" || host.ends_with(".efbx.io")
+}
+
 #[cfg(test)]
 mod tests {
     use super::folder;
@@ -317,5 +375,39 @@ mod tests {
         std::env::set_var(variable, "");
         assert_eq!(folder(variable, "https://example.test/service"), None);
         std::env::remove_var(variable);
+    }
+
+    #[test]
+    fn keeps_the_path_of_efbx_defaults_when_falling_back_to_the_cloud_origin() {
+        let variable = "OPENEFB_ORIGIN_TEST_SERVICE_ADDRESS";
+        std::env::remove_var(variable);
+        std::env::set_var("OPENEFB_CLOUD_ORIGIN", "http://127.0.0.1:9876/");
+        std::env::remove_var(super::PRESENCE_VARIABLE);
+        assert_eq!(
+            super::service_address(variable, "https://efbx.io/php/getAppStoreData.php"),
+            Some("http://127.0.0.1:9876/php/getAppStoreData.php".to_owned())
+        );
+        assert_eq!(
+            super::service_address(variable, "https://api2.efbx.io/charts/"),
+            Some("http://127.0.0.1:9876/charts/".to_owned())
+        );
+        assert_eq!(
+            super::service_address(
+                super::PRESENCE_VARIABLE,
+                "wss://efbx-presence.katiepilot.workers.dev/ws"
+            ),
+            Some("ws://127.0.0.1:9876/ws".to_owned())
+        );
+        assert_eq!(
+            super::service_address(variable, "https://api.open-meteo.com/v1/forecast"),
+            Some("https://api.open-meteo.com/v1/forecast".to_owned())
+        );
+        std::env::set_var(variable, "http://other.test/custom/");
+        assert_eq!(
+            super::service_address(variable, "https://efbx.io/php/getAppStoreData.php"),
+            Some("http://other.test/custom/".to_owned())
+        );
+        std::env::remove_var(variable);
+        std::env::remove_var("OPENEFB_CLOUD_ORIGIN");
     }
 }

@@ -8,13 +8,18 @@
 //! The Instance operator supplies one efbX account for on-demand ingestion of
 //! efbX-hosted assets; that account is never seen by OpenEFB users.
 
+mod assets;
 mod auth;
 mod catalogue;
 mod db;
-mod assets;
 mod ingestion;
+mod local_apps;
+mod navigraph;
+mod presence;
 mod routes;
 mod version;
+
+pub use local_apps::default_dir as default_local_apps_dir;
 
 use axum::Router;
 use std::net::SocketAddr;
@@ -36,6 +41,12 @@ pub struct Config {
     pub operator_validate_url: String,
     /// The efbX refresh URL used by the operator for ingestion.
     pub operator_refresh_url: String,
+    /// Directory holding unpacked local app folders for premium packages.
+    pub local_apps: PathBuf,
+    /// Navigraph OAuth client ID for SimBrief device authorization.
+    pub navigraph_client_id: Option<String>,
+    /// Navigraph OAuth client secret for SimBrief device authorization.
+    pub navigraph_client_secret: Option<String>,
 }
 
 /// The shared state of the backend, held by every route handler.
@@ -47,6 +58,8 @@ pub struct State {
     pub db: Arc<Mutex<rusqlite::Connection>>,
     pub ingestion: Arc<ingestion::IngestionService>,
     pub config: Config,
+    pub presence: Arc<tokio::sync::RwLock<std::collections::HashMap<i64, serde_json::Value>>>,
+    pub navigraph_pending: Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>>,
 }
 
 impl State {
@@ -63,6 +76,8 @@ impl State {
             db: db.clone(),
             ingestion: Arc::new(ingestion::IngestionService::new(db.clone())),
             config,
+            presence: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+            navigraph_pending: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         })
     }
 }
@@ -75,6 +90,17 @@ pub fn app(state: State) -> Router {
 /// Runs the HTTP server until it is shut down.
 pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let state = State::new(config.clone())?;
+    if let Some(path) = config.operator_credential.as_deref() {
+        if path.is_file() {
+            state.ingestion.set_credential_file(path).await?;
+            info!(path = %path.display(), "loaded operator credential");
+        } else {
+            tracing::warn!(
+                path = %path.display(),
+                "operator credential file not found; upstream proxying is disabled"
+            );
+        }
+    }
     let listener = tokio::net::TcpListener::bind(config.bind_address).await?;
     info!(
         address = %config.bind_address,
@@ -89,5 +115,3 @@ fn _assert_state_send_sync() {
     fn _assert_send_sync<T: Send + Sync>() {}
     _assert_send_sync::<State>();
 }
-
-

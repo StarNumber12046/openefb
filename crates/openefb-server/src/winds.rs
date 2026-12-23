@@ -71,7 +71,7 @@ impl WindForecastService {
     /// Builds the service of the forecast of the wind.
     pub(crate) fn new() -> Self {
         Self {
-            origin: RwLock::new(super::vendor::address(
+            origin: RwLock::new(super::vendor::service_address(
                 super::vendor::OPEN_METEO_VARIABLE,
                 super::vendor::OPEN_METEO,
             )),

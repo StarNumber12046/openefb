@@ -14,6 +14,8 @@
 #                                  Operator credential JSON file (default: %LOCALAPPDATA%\OpenEFB\operator-credential.json)
 #   OPENEFB_BACKEND_VALIDATE_URL   efbX validate endpoint for ingestion (default: https://api2.efbx.io/auth/validate.php)
 #   OPENEFB_BACKEND_REFRESH_URL    efbX refresh endpoint for ingestion (default: https://api2.efbx.io/auth/refreshTokens.php)
+#   OPENEFB_BACKEND_NAVIGRAPH_CLIENT_ID      Navigraph OAuth client ID for SimBrief login
+#   OPENEFB_BACKEND_NAVIGRAPH_CLIENT_SECRET  Navigraph OAuth client secret for SimBrief login
 
 $ErrorActionPreference = 'Stop'
 

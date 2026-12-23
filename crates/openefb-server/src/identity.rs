@@ -49,7 +49,7 @@ impl UserProfileService {
     /// Builds the service of the account of the pilot.
     pub(crate) fn new() -> Self {
         Self {
-            origin: RwLock::new(super::vendor::folder(
+            origin: RwLock::new(super::vendor::service_address(
                 super::vendor::USER_PROFILE_VARIABLE,
                 super::vendor::USER_PROFILE,
             )),

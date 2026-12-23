@@ -6,8 +6,8 @@
 
 use crate::State;
 use axum::extract::{Query, State as AxumState};
-use axum::response::{IntoResponse, Response};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 /// Query parameters of `checkVersion.php`.
@@ -20,7 +20,7 @@ pub struct CheckVersionQuery {
 /// Body of `checkVersion.php`.
 #[derive(Deserialize)]
 pub struct CheckVersionBody {
-    #[serde(default)]
+    #[serde(default, alias = "currentVersion")]
     pub current_version: Option<String>,
 }
 
@@ -40,18 +40,15 @@ pub async fn check_version(
         "success": true,
         "deviceKnown": true,
         "userGroup": 0,
+        "maxUserGroup": 0,
+        "streamResolution": "authenticated",
         "autoDownload": "http://127.0.0.1:9877/update/placeholder.exe",
         "latestVersion": latest_version
     });
 
     Ok((
         StatusCode::OK,
-        [
-            (
-                axum::http::header::CONTENT_TYPE,
-                "application/json",
-            ),
-        ],
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
         serde_json::to_string(&response).unwrap(),
     )
         .into_response())

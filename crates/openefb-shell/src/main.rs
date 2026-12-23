@@ -445,6 +445,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         frontend_root: frontend_root.clone(),
     })?;
     server.set_oauth_user_data_root(user_data_root());
+    server.apply_cloud_origin();
     if let Some(version) = installed_version.as_deref() {
         info!(
             version,
@@ -535,6 +536,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .await;
                 if let Some(stream) = bootstrap_stream.as_deref() {
                     server.ensure_base_apps(root, stream).await;
+                    server.ensure_catalogue_apps(root, Some(stream)).await;
                 }
             });
         } else {
