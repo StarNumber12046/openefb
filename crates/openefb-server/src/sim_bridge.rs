@@ -1,4 +1,4 @@
-﻿//! The bridge between the SimConnect adapter and the server.
+//! The bridge between the SimConnect adapter and the server.
 //!
 //! The original connector drives the SimConnect session from two loops: the
 //! connection loop waits for the simulator and opens the session, the poll
@@ -906,7 +906,7 @@ fn sleep(duration: Duration, stop: &AtomicBool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_simulator_process_running, state_from_telemetry};
+    use super::state_from_telemetry;
     use openefb_simconnect::Telemetry;
 
     #[test]
@@ -935,5 +935,4 @@ mod tests {
         );
         assert!(state.updated_at.is_some());
     }
-
 }

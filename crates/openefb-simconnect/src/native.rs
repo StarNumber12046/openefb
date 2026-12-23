@@ -1,4 +1,4 @@
-﻿//! The Windows transport that binds the native `SimConnect.dll`.
+//! The Windows transport that binds the native `SimConnect.dll`.
 //!
 //! The original connector uses the managed wrapper of SimConnect. The
 //! wrapper sits on top of the native library, which exposes a plain C API
@@ -1090,9 +1090,7 @@ pub fn find_library() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        decode_packet, read_fixed_string, read_u32, RECV_DATA_HEADER_SIZE, RECV_HEADER_SIZE,
-    };
+    use super::{decode_packet, read_fixed_string, read_u32, RECV_HEADER_SIZE};
     use crate::transport::SimEvent;
 
     /// Builds a packet with the common header.

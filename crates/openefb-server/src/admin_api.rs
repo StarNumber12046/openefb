@@ -382,7 +382,7 @@ fn no_cache(mut response: Response) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_local_ipv4_payload, host_name};
+    use super::build_local_ipv4_payload;
 
     #[test]
     fn publishes_the_shape_of_the_payload_of_the_addresses() {

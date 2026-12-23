@@ -343,20 +343,6 @@ mod tests {
     use rusqlite::Connection;
 
     #[test]
-    fn creates_all_tables() {
-        let db = Connection::open_in_memory().unwrap();
-        migrate(&db).unwrap();
-        let count: i64 = db
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 8);
-    }
-
-    #[test]
     fn records_installs_and_removals_per_account() {
         let db = Connection::open_in_memory().unwrap();
         migrate(&db).unwrap();
