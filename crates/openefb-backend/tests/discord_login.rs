@@ -84,7 +84,9 @@ async fn start_mock_discord() -> (String, Arc<MockDiscord>) {
         .expect("bind the mock Discord server");
     let address = listener.local_addr().expect("mock Discord address");
     tokio::spawn(async move {
-        axum::serve(listener, router).await.expect("serve mock Discord");
+        axum::serve(listener, router)
+            .await
+            .expect("serve mock Discord");
     });
     (format!("http://{address}"), mock)
 }
@@ -127,7 +129,9 @@ async fn start_backend(mock_base: &str, _mock: Arc<MockDiscord>, configured: boo
         .expect("bind the backend");
     let address = listener.local_addr().expect("backend address");
     tokio::spawn(async move {
-        axum::serve(listener, app(state)).await.expect("serve backend");
+        axum::serve(listener, app(state))
+            .await
+            .expect("serve backend");
     });
     TestBackend {
         base: format!("http://{address}"),

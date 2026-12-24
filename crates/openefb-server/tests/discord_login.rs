@@ -160,7 +160,10 @@ fn completes_discord_sign_in_and_saves_the_session() {
             axum::serve(listener, mock).await.expect("serve mock cloud");
         });
     });
-    let origin = format!("http://{}", address_rx.recv().expect("receive mock address"));
+    let origin = format!(
+        "http://{}",
+        address_rx.recv().expect("receive mock address")
+    );
 
     std::env::set_var("OPENEFB_CLOUD_ORIGIN", &origin);
     std::env::set_var("EFBX_API_ACCESS_MODE", "audit");
@@ -198,8 +201,7 @@ fn completes_discord_sign_in_and_saves_the_session() {
     drop(requests);
 
     let settings: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(app_data.join("Settings.json"))
-            .expect("read the saved settings"),
+        &std::fs::read(app_data.join("Settings.json")).expect("read the saved settings"),
     )
     .expect("valid settings JSON");
     assert_eq!(settings["root"]["accessCode"], "local-access-token");

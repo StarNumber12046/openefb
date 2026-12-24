@@ -8,14 +8,14 @@
 
 use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::body::Body;
 use serde::Deserialize;
 
-use super::vendor;
 use super::vatsim::save_session_token;
+use super::vendor;
 use super::AppState;
 
 /// The HTML of the login page served while no account is signed in.
@@ -94,11 +94,7 @@ struct DiscordCallbackResponse {
 }
 
 /// Answers `GET /oauth/discord/callback`, where Discord returns the code.
-pub(crate) async fn callback(
-    State(state): State<AppState>,
-    method: Method,
-    uri: Uri,
-) -> Response {
+pub(crate) async fn callback(State(state): State<AppState>, method: Method, uri: Uri) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -170,7 +166,12 @@ pub(crate) async fn callback(
     if !status.is_success() {
         let reason = serde_json::from_str::<serde_json::Value>(&body)
             .ok()
-            .and_then(|value| value.get("error").and_then(serde_json::Value::as_str).map(str::to_owned))
+            .and_then(|value| {
+                value
+                    .get("error")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
             .unwrap_or_else(|| format!("the cloud service answered with HTTP {status}"));
         tracing::warn!(%reason, "Discord sign-in callback failed");
         let title = "Discord sign-in failed";
@@ -179,12 +180,7 @@ pub(crate) async fn callback(
         } else {
             &reason
         };
-        return html_response(
-            StatusCode::BAD_GATEWAY,
-            title,
-            message,
-            false,
-        );
+        return html_response(StatusCode::BAD_GATEWAY, title, message, false);
     }
     let tokens = match serde_json::from_str::<DiscordCallbackResponse>(&body) {
         Ok(tokens) if !tokens.access_token.trim().is_empty() => tokens,
@@ -204,7 +200,12 @@ pub(crate) async fn callback(
         tokens.refresh_token.as_deref().map(str::trim),
         true,
     ) {
-        return html_response(StatusCode::INTERNAL_SERVER_ERROR, "Discord sign-in failed", message, false);
+        return html_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Discord sign-in failed",
+            message,
+            false,
+        );
     }
 
     state.gui.request_restart();
@@ -223,10 +224,9 @@ fn redirect(location: String) -> Response {
         header::LOCATION,
         HeaderValue::from_str(&location).expect("the redirect URI is a valid header value"),
     );
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
@@ -252,10 +252,9 @@ fn html_response(status: StatusCode, title: &str, message: &str, success: bool) 
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 

@@ -56,8 +56,6 @@ pub struct ValidateResponse {
     has_dev_env: Option<bool>,
 }
 
-
-
 /// GET /auth/validate.php — validates an access token and returns the session.
 pub async fn validate(
     AxumState(state): AxumState<State>,

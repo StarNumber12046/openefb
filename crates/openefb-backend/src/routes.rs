@@ -51,7 +51,10 @@ pub fn routes(state: State) -> Router {
         )
         // Discord OAuth2 sign-in (replaces password sign-in/sign-up).
         .route("/auth/discord/login", get(crate::discord_oauth::login))
-        .route("/auth/discord/callback", post(crate::discord_oauth::callback))
+        .route(
+            "/auth/discord/callback",
+            post(crate::discord_oauth::callback),
+        )
         // Password sign-in/sign-up are gone; never proxy them upstream.
         .route("/signin", get(discord_only).post(discord_only))
         .route("/signup", get(discord_only).post(discord_only))

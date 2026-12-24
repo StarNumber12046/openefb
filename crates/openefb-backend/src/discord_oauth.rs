@@ -129,7 +129,10 @@ impl DiscordOAuth {
     fn authorize_url(&self, state: &str) -> Result<String, String> {
         let mut url = Url::parse(&self.config.authorize_url).map_err(|error| error.to_string())?;
         url.query_pairs_mut()
-            .append_pair("client_id", self.config.client_id.as_deref().unwrap_or_default())
+            .append_pair(
+                "client_id",
+                self.config.client_id.as_deref().unwrap_or_default(),
+            )
             .append_pair("redirect_uri", &self.config.redirect_uri)
             .append_pair("response_type", "code")
             .append_pair("scope", DISCORD_SCOPE)
@@ -143,7 +146,10 @@ impl DiscordOAuth {
             .post(&self.config.token_url)
             .header(reqwest::header::ACCEPT, "application/json")
             .form(&[
-                ("client_id", self.config.client_id.as_deref().unwrap_or_default()),
+                (
+                    "client_id",
+                    self.config.client_id.as_deref().unwrap_or_default(),
+                ),
                 (
                     "client_secret",
                     self.config.client_secret.as_deref().unwrap_or_default(),
@@ -246,10 +252,16 @@ pub async fn login(AxumState(state): AxumState<State>) -> Response {
     }
 
     let Some(state_value) = state.discord.create_state().ok() else {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "could_not_start_discord_sign_in");
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could_not_start_discord_sign_in",
+        );
     };
     let Ok(url) = state.discord.authorize_url(&state_value) else {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "invalid_discord_authorize_url");
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "invalid_discord_authorize_url",
+        );
     };
 
     Response::builder()
@@ -322,7 +334,10 @@ pub async fn callback(
     Json(body): Json<CallbackBody>,
 ) -> Response {
     if !state.discord.config().is_configured() {
-        return json_error(StatusCode::SERVICE_UNAVAILABLE, "discord_sign_in_not_configured");
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "discord_sign_in_not_configured",
+        );
     }
     if body.code.trim().is_empty() || !state.discord.consume_state(body.state.trim()) {
         return json_error(StatusCode::BAD_REQUEST, "invalid_or_expired_discord_state");
@@ -357,10 +372,7 @@ pub async fn callback(
         }
     };
     if !in_guild {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "not_in_required_discord_guild",
-        );
+        return json_error(StatusCode::FORBIDDEN, "not_in_required_discord_guild");
     }
 
     let display_name = user.display_name().to_owned();
@@ -375,9 +387,12 @@ pub async fn callback(
     let db = state.db.lock().await;
     let account = match crate::db::find_account_by_discord_id(&db, &user.id) {
         Ok(Some(account)) => {
-            if let Err(error) =
-                crate::db::update_discord_profile(&db, account.id, &display_name, avatar_hash.as_deref())
-            {
+            if let Err(error) = crate::db::update_discord_profile(
+                &db,
+                account.id,
+                &display_name,
+                avatar_hash.as_deref(),
+            ) {
                 tracing::warn!(%error, "could not refresh the Discord profile");
             }
             account
