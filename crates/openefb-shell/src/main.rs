@@ -18,10 +18,12 @@ mod file_picker;
 #[cfg(windows)]
 mod webview;
 
+mod config;
 mod update;
 
 #[cfg(windows)]
 use file_picker::ShellPathPicker;
+use config::Config;
 #[cfg(windows)]
 use webview::{HostState, WebViewHostHandle};
 
@@ -151,31 +153,6 @@ impl Render for ShellView {
 
 fn user_data_root() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|path| PathBuf::from(path).join("efbX").join("Users"))
-}
-
-fn frontend_root() -> Option<PathBuf> {
-    if let Some(configured) = std::env::var_os("OPENEFB_FRONTEND_ROOT") {
-        return Some(PathBuf::from(configured));
-    }
-
-    if let Ok(executable) = std::env::current_exe() {
-        if let Some(directory) = executable.parent() {
-            let sibling = directory.join("efbFiles");
-            if sibling.is_dir() {
-                return Some(sibling);
-            }
-        }
-    }
-
-    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
-    let installed = PathBuf::from(local_app_data)
-        .join("OpenEFB")
-        .join("efbFiles");
-    if installed.is_dir() {
-        return Some(installed);
-    }
-
-    None
 }
 
 /// Restores the efbX account session and the authenticated app catalogue.
@@ -427,8 +404,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         error
     })?;
 
-    let bind_addr = std::net::SocketAddr::from(([0, 0, 0, 0], openefb_server::CONNECTOR_PORT));
-    let frontend_root = frontend_root();
+    let config = Config::from_env();
+    let frontend_root = config.frontend_root.clone();
     if let Some(frontend_root) = frontend_root.as_ref() {
         info!(path = %frontend_root.display(), "OpenEFB frontend root selected");
     } else {
@@ -439,14 +416,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     // application and reports the version of that application.
     let installed_version = openefb_server::installed_efbx_version(frontend_root.as_deref());
     let mut server = spawn_server(ServerConfig {
-        bind_addr,
+        bind_addr: config.bind_addr,
         app_name: APP_NAME,
         app_version: APP_VERSION,
         frontend_root: frontend_root.clone(),
     })?;
     server.set_oauth_user_data_root(user_data_root());
     server.apply_cloud_origin();
-    if std::env::var_os("OPENEFB_CLOUD_ORIGIN").is_none() {
+    if config.cloud_origin.is_none() {
         warn!("OPENEFB_CLOUD_ORIGIN is not set; Discord sign-in requires an OpenEFB cloud service");
     }
     if let Some(version) = installed_version.as_deref() {
