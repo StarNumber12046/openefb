@@ -262,7 +262,11 @@ impl ConnectorApiAccess {
         }
         if matches!(
             path.as_str(),
-            "/oauth/callback" | "/oauth/close" | "/efbx/admin/macent"
+            "/oauth/callback"
+                | "/oauth/close"
+                | "/oauth/discord/login"
+                | "/oauth/discord/callback"
+                | "/efbx/admin/macent"
         ) {
             return AccessDecision::allow("connector", "connector_endpoint");
         }

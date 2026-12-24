@@ -16791,6 +16791,7 @@ fn relays_the_changes_of_the_social_network() {
 fn refuses_a_shared_screenshot_that_has_no_identifier() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
+    server.set_social_origin(Some("http://127.0.0.1:9/".to_owned()));
     let token = shell_token(&server);
     server
         .apply_session(&premium_session(), &[])
@@ -16820,6 +16821,7 @@ fn refuses_a_shared_screenshot_that_has_no_identifier() {
 fn refuses_the_route_of_a_pilot_that_has_no_identifier() {
     let frontend = TestFrontend::create();
     let mut server = frontend.start();
+    server.set_social_origin(Some("http://127.0.0.1:9/".to_owned()));
     let token = shell_token(&server);
     server
         .apply_session(&premium_session(), &[])

@@ -2,7 +2,12 @@ const REGISTERED_ROUTES: &str = include_str!("endpoint_routes.txt");
 
 /// OpenEFB-specific routes layered on top of the original 251-route inventory
 /// (e.g. same-origin proxies to the self-hosted `openefb-backend`).
-const OPENEFB_ROUTES: &[&str] = &["POST /efbx/cloud/signin", "POST /efbx/cloud/signup"];
+const OPENEFB_ROUTES: &[&str] = &[
+    "GET /oauth/discord/login",
+    "GET /oauth/discord/callback",
+    "POST /efbx/cloud/signin",
+    "POST /efbx/cloud/signup",
+];
 
 const SHARED_ROUTES: &[&str] = &[
     "GET /efbx/simdata",

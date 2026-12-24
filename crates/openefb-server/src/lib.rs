@@ -45,6 +45,7 @@ mod development;
 mod device_identity;
 mod diagnostics;
 mod discord;
+mod discord_login;
 mod disembarkation;
 mod door_api;
 mod door_core;
@@ -1391,11 +1392,10 @@ impl ServerHandle {
             .filter(|token| !token.is_empty())
     }
 
-    /// Ensures that the local login page exists.
+    /// Ensures that the local Discord sign-in page is installed.
     ///
-    /// The original writes a small fallback page when `index_login.html` is
-    /// missing, so the shell always has a page to show when signing in is
-    /// unavailable.
+    /// Rewrites `index_login.html` so that a leftover efbX login page with
+    /// password forms is never served.
     pub async fn ensure_login_page(&self, root: &std::path::Path) {
         let _ = frontend_bootstrap::ensure_login_page(root).await;
     }
@@ -1403,8 +1403,8 @@ impl ServerHandle {
     /// Downloads and saves the startup page of the account.
     ///
     /// When the account is signed in, the page of the stream of the account
-    /// is saved to `index.html`. Otherwise the invalid page is saved to
-    /// `index_login.html`.
+    /// is saved to `index.html`. Otherwise the Discord sign-in page is written
+    /// to `index_login.html`.
     pub async fn download_index_page(
         &self,
         root: &std::path::Path,
@@ -2203,13 +2203,13 @@ async fn dispatch(
         "/oauth/login" => oauth::login(State(state)).await,
         "/oauth/callback" => oauth::callback(State(state), request.uri().clone()).await,
         "/oauth/close" => oauth::close().await,
+        "/oauth/discord/login" => discord_login::login(method).await,
+        "/oauth/discord/callback" => {
+            discord_login::callback(State(state), method, request.uri().clone()).await
+        }
         "/auth" => vatsim::sign_in(State(state), method, request).await,
-        "/efbx/cloud/signin" => {
-            vatsim::cloud_auth(method, request, "/signin", "/efbx/cloud/signin").await
-        }
-        "/efbx/cloud/signup" => {
-            vatsim::cloud_auth(method, request, "/signup", "/efbx/cloud/signup").await
-        }
+        "/efbx/cloud/signin" => vatsim::cloud_auth_disabled(method, "/efbx/cloud/signin").await,
+        "/efbx/cloud/signup" => vatsim::cloud_auth_disabled(method, "/efbx/cloud/signup").await,
         "/oauth/vatsim/validate" => vatsim::validate(State(state), method, request).await,
         "/oauth/vatsim/refresh" => vatsim::refresh(State(state), method, request).await,
         "/efbx/vatsim/disconnect" => vatsim::disconnect(State(state), method).await,

@@ -49,9 +49,12 @@ pub fn routes(state: State) -> Router {
             "/stream/update.php",
             post(crate::catalogue::stream_update_post),
         )
-        // Local account management (backend-owned sign-in).
-        .route("/signup", post(crate::auth::signup))
-        .route("/signin", post(crate::auth::signin))
+        // Discord OAuth2 sign-in (replaces password sign-in/sign-up).
+        .route("/auth/discord/login", get(crate::discord_oauth::login))
+        .route("/auth/discord/callback", post(crate::discord_oauth::callback))
+        // Password sign-in/sign-up are gone; never proxy them upstream.
+        .route("/signin", get(discord_only).post(discord_only))
+        .route("/signup", get(discord_only).post(discord_only))
         .route("/token", post(crate::auth::token))
         // Windy Map Forecast bootstrap (authenticated local Connector).
         .route("/windy/bootstrap", post(crate::windy::bootstrap))
@@ -115,6 +118,16 @@ pub fn routes(state: State) -> Router {
 // Asset ingestion handlers — serve plaintext decrypted assets, ingesting
 // from efbX on a cache miss
 // ---------------------------------------------------------------------------
+
+/// Rejects the removed password sign-in/sign-up routes.
+async fn discord_only() -> Response {
+    (
+        StatusCode::GONE,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        r#"{"error":"Password sign-in and sign-up were replaced by Discord sign-in."}"#,
+    )
+        .into_response()
+}
 
 pub async fn asset_download(
     AxumState(state): AxumState<State>,

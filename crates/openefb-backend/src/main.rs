@@ -1,9 +1,10 @@
 //! The `openefb-backend` binary — a self-hostable replacement for the efbX cloud.
 
-use openefb_backend::{default_local_apps_dir, run, Config};
+use openefb_backend::{default_local_apps_dir, run, Config, DiscordConfig, REQUIRED_GUILD_ID};
 use serde::Deserialize;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use tracing::info;
 use tracing_subscriber::{EnvFilter, FmtSubscriber};
 
 #[tokio::main]
@@ -69,6 +70,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .or(file_config.windy_api_key)
         .filter(|value| !value.trim().is_empty());
 
+    let discord = DiscordConfig {
+        client_id: env_value("OPENEFB_BACKEND_DISCORD_CLIENT_ID")
+            .or(file_config.discord_client_id)
+            .filter(|value| !value.trim().is_empty()),
+        client_secret: env_value("OPENEFB_BACKEND_DISCORD_CLIENT_SECRET")
+            .or(file_config.discord_client_secret)
+            .filter(|value| !value.trim().is_empty()),
+        redirect_uri: env_value("OPENEFB_BACKEND_DISCORD_REDIRECT_URI")
+            .or(file_config.discord_redirect_uri)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "http://localhost:35810/oauth/discord/callback".to_owned()),
+        authorize_url: env_value("OPENEFB_BACKEND_DISCORD_AUTHORIZE_URL")
+            .or(file_config.discord_authorize_url)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "https://discord.com/oauth2/authorize".to_owned()),
+        token_url: env_value("OPENEFB_BACKEND_DISCORD_TOKEN_URL")
+            .or(file_config.discord_token_url)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "https://discord.com/api/oauth2/token".to_owned()),
+        user_url: env_value("OPENEFB_BACKEND_DISCORD_USER_URL")
+            .or(file_config.discord_user_url)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "https://discord.com/api/users/@me".to_owned()),
+        guilds_url: env_value("OPENEFB_BACKEND_DISCORD_GUILDS_URL")
+            .or(file_config.discord_guilds_url)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "https://discord.com/api/users/@me/guilds".to_owned()),
+        required_guild_id: env_value("OPENEFB_BACKEND_DISCORD_REQUIRED_GUILD_ID")
+            .or(file_config.discord_required_guild_id)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| REQUIRED_GUILD_ID.to_owned()),
+    };
+    if discord.is_configured() {
+        info!(redirect_uri = %discord.redirect_uri, "Discord sign-in configured");
+    } else {
+        tracing::warn!(
+            "Discord sign-in is not configured; set OPENEFB_BACKEND_DISCORD_CLIENT_ID and OPENEFB_BACKEND_DISCORD_CLIENT_SECRET"
+        );
+    }
+
     let config = Config {
         bind_address,
         database_path,
@@ -79,6 +120,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         navigraph_client_id,
         navigraph_client_secret,
         windy_api_key,
+        discord,
     };
 
     run(config).await
@@ -96,6 +138,14 @@ struct FileConfig {
     navigraph_client_id: Option<String>,
     navigraph_client_secret: Option<String>,
     windy_api_key: Option<String>,
+    discord_client_id: Option<String>,
+    discord_client_secret: Option<String>,
+    discord_redirect_uri: Option<String>,
+    discord_authorize_url: Option<String>,
+    discord_token_url: Option<String>,
+    discord_user_url: Option<String>,
+    discord_guilds_url: Option<String>,
+    discord_required_guild_id: Option<String>,
 }
 
 fn env_value(name: &str) -> Option<String> {

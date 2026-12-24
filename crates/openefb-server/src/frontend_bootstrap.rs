@@ -2,9 +2,10 @@
 //!
 //! The original connector refetches the base application folders of the
 //! installed `efbFiles` tree when they are missing and downloads the startup
-//! page (`index.html` for a signed-in account, `index_login.html` otherwise)
-//! before it starts serving. The port reproduces these checks so the WebView
-//! never opens a tree that is missing its shared modules or its shell page.
+//! page (`index.html`) before it starts serving. The port reproduces these
+//! checks so the WebView never opens a tree that is missing its shared modules
+//! or its shell page. While signed out, the port writes its own Discord
+//! sign-in page to `index_login.html` instead of the efbX login forms.
 //!
 //! Every network step is best effort: when the services of efbX cannot be
 //! reached, the connector keeps serving whatever is installed and logs the
@@ -31,46 +32,34 @@ const INIT_FILES: &str = "https://init.efbx.io/initFiles/";
 /// The address of the repository that publishes the initial files of a stream.
 const REPO_INIT_FILES: &str = "https://repo.efbx.io/initFiles/";
 
-/// The fallback page of the login screen.
+/// Ensures that the local login page presents Discord sign-in.
 ///
-/// The original writes this page when `index_login.html` is missing, so the
-/// shell always has a page to show when signing in is unavailable.
-const LOGIN_PAGE: &str = "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>\n<body style='background:#171a21;color:white;font:18px system-ui;text-align:center;padding:12vh 20px'>\n<h1>efbX</h1><p>Sign-in is currently unavailable. Check your connection, then retry.</p>\n<button onclick='fetch(&quot;/efbx/auth/retry&quot;,{method:&quot;POST&quot;}).then(()=>{document.querySelector(&quot;p&quot;).textContent=&quot;Restarting efbX…&quot;})'>Retry</button>\n</body></html>";
-
-/// Ensures that the local login page exists.
-///
-/// The original writes a small fallback page when `index_login.html` is
-/// missing, so the shell always has a page to show when signing in is
-/// unavailable.
+/// The page is rewritten on every startup so that a leftover efbX
+/// `index_login.html` with password sign-in/sign-up forms is never served.
 pub(crate) async fn ensure_login_page(root: &Path) -> std::io::Result<()> {
     tokio::fs::create_dir_all(root).await?;
     let path = root.join("index_login.html");
-    if path.is_file() {
+    let page = super::discord_login::LOGIN_PAGE;
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(page) {
         return Ok(());
     }
-    tokio::fs::write(&path, LOGIN_PAGE).await?;
+    tokio::fs::write(&path, page).await?;
     Ok(())
 }
 
 /// Downloads and saves the startup page of the account.
 ///
 /// When the account is signed in, the page of the stream of the account is
-/// saved to `index.html`. Otherwise the invalid page is saved to
-/// `index_login.html`, mirroring `DownloadAndSaveIndexHtmlAsync` of the
-/// original.
+/// saved to `index.html`. Otherwise the Discord sign-in page is written to
+/// `index_login.html`, replacing the efbX sign-in/sign-up page.
 pub(crate) async fn download_index_page(
     root: &Path,
     stream: Option<&str>,
     is_valid: bool,
 ) -> std::io::Result<()> {
     tokio::fs::create_dir_all(root).await?;
-    // When running against a self-hosted cloud backend, preserve an existing
-    // local login page instead of overwriting it with upstream efbX HTML.
-    if !is_valid
-        && super::vendor::cloud_origin().is_some()
-        && root.join("index_login.html").is_file()
-    {
-        return Ok(());
+    if !is_valid {
+        return ensure_login_page(root).await;
     }
     let stream = stream.unwrap_or("public");
     let base = if stream == "public" {
@@ -78,12 +67,7 @@ pub(crate) async fn download_index_page(
     } else {
         REPO_INIT_FILES
     };
-    let name = if is_valid {
-        "index.html"
-    } else {
-        "index_inval.html"
-    };
-    let url = format!("{base}{name}");
+    let url = format!("{base}index.html");
     let client = reqwest::Client::new();
     let response = client
         .get(&url)
@@ -106,11 +90,7 @@ pub(crate) async fn download_index_page(
             "The downloaded startup page was empty.",
         ));
     }
-    let output = root.join(if is_valid {
-        "index.html"
-    } else {
-        "index_login.html"
-    });
+    let output = root.join("index.html");
     let file_name = output
         .file_name()
         .unwrap_or_default()

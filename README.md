@@ -58,8 +58,23 @@ Build and run:
 cargo build -p openefb-backend
 OPENEFB_BACKEND_BIND=127.0.0.1:8080 \
 OPENEFB_BACKEND_DATABASE=./openefb-backend.sqlite \
+OPENEFB_BACKEND_DISCORD_CLIENT_ID=... \
+OPENEFB_BACKEND_DISCORD_CLIENT_SECRET=... \
 cargo run -p openefb-backend
 ```
+
+Discord OAuth2 sign-in replaces password sign-in and sign-up. Configure the
+OAuth application of the Instance with `OPENEFB_BACKEND_DISCORD_CLIENT_ID` and
+`OPENEFB_BACKEND_DISCORD_CLIENT_SECRET`; register the redirect URI the
+Connector uses (`http://localhost:35810/oauth/discord/callback` by default).
+Without those variables, the backend refuses the Discord sign-in routes and
+explains the setup.
+
+Sign-in is restricted to members of the configured Discord server
+(`1500496874153578608` by default, overridable with
+`OPENEFB_BACKEND_DISCORD_REQUIRED_GUILD_ID`). The OAuth flow requests the
+`guilds` scope so the backend can verify membership before issuing local
+tokens.
 
 A Dockerfile is provided in `crates/openefb-backend/Dockerfile`. The service
 exposes port 8080 and expects `OPENEFB_BACKEND_OPERATOR_CREDENTIAL` to point at

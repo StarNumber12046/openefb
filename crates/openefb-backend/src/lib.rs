@@ -13,6 +13,7 @@ mod auth;
 mod aviation_weather;
 mod catalogue;
 mod db;
+mod discord_oauth;
 mod ingestion;
 mod local_apps;
 mod navigraph;
@@ -22,6 +23,7 @@ mod social;
 mod version;
 mod windy;
 
+pub use discord_oauth::{DiscordConfig, REQUIRED_GUILD_ID};
 pub use local_apps::default_dir as default_local_apps_dir;
 
 use axum::Router;
@@ -52,6 +54,8 @@ pub struct Config {
     pub navigraph_client_secret: Option<String>,
     /// Windy Map Forecast API key delivered to signed-in WindyPLUS users.
     pub windy_api_key: Option<String>,
+    /// The Discord OAuth2 application used for sign-in.
+    pub discord: discord_oauth::DiscordConfig,
 }
 
 /// The shared state of the backend, held by every route handler.
@@ -70,6 +74,7 @@ pub struct State {
         Arc<tokio::sync::Mutex<std::collections::HashMap<String, (i64, std::time::Instant)>>>,
     pub navigraph_pending:
         Arc<tokio::sync::Mutex<std::collections::HashMap<String, (String, String)>>>,
+    pub discord: Arc<discord_oauth::DiscordOAuth>,
 }
 
 impl State {
@@ -85,6 +90,7 @@ impl State {
         Ok(Self {
             db: db.clone(),
             ingestion: Arc::new(ingestion::IngestionService::new(db.clone())),
+            discord: Arc::new(discord_oauth::DiscordOAuth::new(config.discord.clone())),
             config,
             presence: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
             social_realtime_tickets: Arc::new(tokio::sync::Mutex::new(

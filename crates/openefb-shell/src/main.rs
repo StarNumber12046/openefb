@@ -141,7 +141,7 @@ impl Render for ShellView {
                     update.latest_version.clone().unwrap_or_default()
                 ));
             } else if update.requires_device_sign_in {
-                content = content.child("Sign in to efbX to check for an update.");
+                content = content.child("Sign in with Discord to check for an update.");
             }
         }
 
@@ -446,6 +446,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
     server.set_oauth_user_data_root(user_data_root());
     server.apply_cloud_origin();
+    if std::env::var_os("OPENEFB_CLOUD_ORIGIN").is_none() {
+        warn!("OPENEFB_CLOUD_ORIGIN is not set; Discord sign-in requires an OpenEFB cloud service");
+    }
     if let Some(version) = installed_version.as_deref() {
         info!(
             version,
@@ -504,6 +507,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 server.set_loaded_shell_stream(service.app_stream().as_deref());
             } else if let Some(failure) = restored.failure {
                 info!(failure, "The efbX account session is not available");
+                info!("Discord sign-in is available at http://localhost:35810/oauth/discord/login");
                 server.set_session_failure(failure);
             }
             update_report = restored.update.clone();
@@ -517,6 +521,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         None => {
             server.set_session_failure("sign_in_required");
+            info!("Discord sign-in is available at http://localhost:35810/oauth/discord/login");
             bootstrap_root = frontend_root.clone();
         }
     }
