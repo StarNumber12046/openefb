@@ -89,31 +89,36 @@ pub(crate) async fn sign_in(
         .map(str::trim)
         .filter(|token| !token.is_empty());
 
+    if let Err(message) = save_session_token(&state, token, refresh_token, remember) {
+        return text_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+    }
+
+    // The original starts the application again, so that the session of the
+    // account uses the new access code.
+    state.gui.request_restart();
+    text_response(StatusCode::OK, "Access token saved. Restarting app...")
+}
+
+/// Writes an access token and its refresh token into the shared settings file.
+///
+/// Shared by `POST /auth` and the Discord OAuth callback.
+pub(crate) fn save_session_token(
+    state: &AppState,
+    token: &str,
+    refresh_token: Option<&str>,
+    remember: bool,
+) -> Result<(), &'static str> {
     let Some(settings_path) = state.app_data.settings_path() else {
-        return text_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The settings of efbX could not be found.",
-        );
+        return Err("The settings of efbX could not be found.");
     };
-    let mut settings = match SettingsFile::read(&settings_path) {
-        Ok(settings) => settings,
-        Err(error) => {
-            tracing::warn!(?error, "the efbX settings file could not be read");
-            return text_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The settings of efbX could not be read.",
-            );
-        }
-    };
+    let mut settings = SettingsFile::read(&settings_path)
+        .map_err(|_| "The settings of efbX could not be read.")?;
     let root = settings
         .entry("root".to_owned())
         .or_insert_with(|| Value::Object(Map::new()));
-    let Some(root) = root.as_object_mut() else {
-        return text_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The settings of efbX could not be read.",
-        );
-    };
+    let root = root
+        .as_object_mut()
+        .ok_or("The settings of efbX could not be read.")?;
     root.insert("accessCode".to_owned(), Value::String(token.to_owned()));
     if let Some(refresh_token) = refresh_token {
         if remember {
@@ -130,91 +135,22 @@ pub(crate) async fn sign_in(
             root.insert("refreshToken".to_owned(), Value::String(String::new()));
         }
     }
-    if let Err(error) = SettingsFile::write(&settings_path, &Value::Object(settings)) {
-        tracing::warn!(?error, "the efbX settings file could not be written");
-        return text_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The settings of efbX could not be written.",
-        );
-    }
-
-    // The original starts the application again, so that the session of the
-    // account uses the new access code.
-    state.gui.request_restart();
-    text_response(StatusCode::OK, "Access token saved. Restarting app...")
+    SettingsFile::write(&settings_path, &Value::Object(settings))
+        .map_err(|_| "The settings of efbX could not be written.")
 }
 
-/// Forwards `POST /efbx/cloud/signin` and `POST /efbx/cloud/signup` to the
-/// configured `OPENEFB_CLOUD_ORIGIN` backend so the login page stays
-/// same-origin without cross-origin requests.
-pub(crate) async fn cloud_auth(
-    method: Method,
-    request: Request,
-    upstream_path: &str,
-    route: &str,
-) -> Response {
+/// Answers the removed password sign-in/sign-up routes.
+pub(crate) async fn cloud_auth_disabled(method: Method, route: &str) -> Response {
     if method != Method::POST {
         return super::frontend_api::unknown_post_endpoint(route);
     }
-
-    let Some(origin) = super::vendor::cloud_origin() else {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            serde_json::json!({ "error": "OPENEFB_CLOUD_ORIGIN is not configured." }),
-        );
-    };
-
-    let bytes = match axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return json_response(
-                StatusCode::BAD_REQUEST,
-                serde_json::json!({ "error": "Invalid request body." }),
-            );
-        }
-    };
-
-    let url = format!("{}{upstream_path}", origin.trim_end_matches('/'));
-    let response = match reqwest::Client::new()
-        .post(&url)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(bytes.to_vec())
-        .send()
-        .await
-    {
-        Ok(response) => response,
-        Err(error) => {
-            tracing::warn!(%error, %url, "failed to reach OpenEFB cloud backend");
-            return json_response(
-                StatusCode::BAD_GATEWAY,
-                serde_json::json!({ "error": "Unable to reach OpenEFB backend." }),
-            );
-        }
-    };
-
-    let status = response.status();
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("text/plain")
-        .to_owned();
-    let body = match response.bytes().await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return json_response(
-                StatusCode::BAD_GATEWAY,
-                serde_json::json!({ "error": "Unable to read response from OpenEFB backend." }),
-            );
-        }
-    };
-
-    let mut answer = Response::new(Body::from(body));
-    *answer.status_mut() = status;
-    if let Ok(value) = HeaderValue::from_str(&content_type) {
-        answer.headers_mut().insert(header::CONTENT_TYPE, value);
-    }
-    answer
+    json_response(
+        StatusCode::GONE,
+        serde_json::json!({
+            "error": "Password sign-in and sign-up were replaced by Discord sign-in.",
+            "login": "/oauth/discord/login",
+        }),
+    )
 }
 
 /// Answers `POST /oauth/vatsim/validate`.

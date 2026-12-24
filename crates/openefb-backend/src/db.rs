@@ -17,6 +17,9 @@ pub struct Account {
     pub is_founder: bool,
     pub is_developer: bool,
     pub device_identity: Option<String>,
+    pub discord_id: Option<String>,
+    pub discord_username: Option<String>,
+    pub discord_avatar: Option<String>,
 }
 
 /// Runs all migrations against the database. Safe to call repeatedly.
@@ -33,8 +36,14 @@ pub fn migrate(db: &Connection) -> Result<(), rusqlite::Error> {
             is_founder       INTEGER NOT NULL DEFAULT 0,
             is_developer     INTEGER NOT NULL DEFAULT 0,
             device_identity  TEXT,
+            discord_id       TEXT UNIQUE,
+            discord_username TEXT,
+            discord_avatar   TEXT,
             created_at       TEXT NOT NULL DEFAULT (datetime('now'))
         );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS accounts_discord_id_idx
+            ON accounts(discord_id) WHERE discord_id IS NOT NULL;
 
         -- Access and refresh tokens issued to local accounts.
         CREATE TABLE IF NOT EXISTS tokens (
@@ -136,18 +145,204 @@ pub fn migrate(db: &Connection) -> Result<(), rusqlite::Error> {
         );
     ",
     )?;
-    // Upgrade existing databases created before device_identity was added.
+    // Upgrade existing databases created before device_identity or Discord
+    // sign-in was added.
     let _ = db.execute("ALTER TABLE accounts ADD COLUMN device_identity TEXT", []);
     let _ = db.execute("ALTER TABLE tokens ADD COLUMN device_identity TEXT", []);
+    let _ = db.execute("ALTER TABLE accounts ADD COLUMN discord_id TEXT", []);
+    let _ = db.execute("ALTER TABLE accounts ADD COLUMN discord_username TEXT", []);
+    let _ = db.execute("ALTER TABLE accounts ADD COLUMN discord_avatar TEXT", []);
+    db.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS accounts_discord_id_idx
+             ON accounts(discord_id) WHERE discord_id IS NOT NULL;",
+    )?;
     Ok(())
 }
 
-/// Hashes a password with SHA-256.
-fn hash_password(password: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(password.as_bytes());
-    hex::encode(hasher.finalize())
+const ACCOUNT_COLUMNS: &str = "a.id, a.username, a.email, a.is_premium, a.is_founder,
+    a.is_developer, a.device_identity, a.discord_id, a.discord_username, a.discord_avatar";
+
+fn account_from_row(
+    row: &rusqlite::Row<'_>,
+    device_identity_index: usize,
+) -> Result<Account, rusqlite::Error> {
+    Ok(Account {
+        id: row.get(0)?,
+        username: row.get(1)?,
+        email: row.get(2)?,
+        is_premium: row.get::<_, i64>(3)? != 0,
+        is_founder: row.get::<_, i64>(4)? != 0,
+        is_developer: row.get::<_, i64>(5)? != 0,
+        device_identity: row.get(device_identity_index)?,
+        discord_id: row.get(device_identity_index + 1)?,
+        discord_username: row.get(device_identity_index + 2)?,
+        discord_avatar: row.get(device_identity_index + 3)?,
+    })
+}
+
+fn optional_account(
+    row: Result<Account, rusqlite::Error>,
+) -> Result<Option<Account>, rusqlite::Error> {
+    match row {
+        Ok(account) => Ok(Some(account)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Generates an unusable password hash for Discord-only accounts.
+///
+/// `accounts.password_hash` stays `NOT NULL` for compatibility with existing
+/// databases, but no password grant exists anymore.
+fn unusable_password_hash() -> String {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).expect("system randomness is available");
+    hex::encode(bytes)
+}
+
+/// Sanitizes a Discord display name for use as a local username.
+fn sanitize_display_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|character| !character.is_control())
+        .map(|character| {
+            if character.is_whitespace() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated: String = cleaned.chars().take(32).collect();
+    if truncated.trim().is_empty() {
+        "Pilot".to_owned()
+    } else {
+        truncated.trim().to_owned()
+    }
+}
+
+fn email_available(db: &Connection, email: &str) -> Result<bool, rusqlite::Error> {
+    let exists: i64 = db.query_row(
+        "SELECT COUNT(*) FROM accounts WHERE email = ?1",
+        rusqlite::params![email],
+        |row| row.get(0),
+    )?;
+    Ok(exists == 0)
+}
+
+fn username_available(db: &Connection, username: &str) -> Result<bool, rusqlite::Error> {
+    let exists: i64 = db.query_row(
+        "SELECT COUNT(*) FROM accounts WHERE username = ?1",
+        rusqlite::params![username],
+        |row| row.get(0),
+    )?;
+    Ok(exists == 0)
+}
+
+/// Creates a local account for a Discord user who signs in for the first time.
+///
+/// Both username and email are allocated uniquely so that unrelated accounts
+/// with the same Discord display name (or a shared Discord email) never collide.
+pub fn create_discord_account(
+    db: &Connection,
+    discord_id: &str,
+    display_name: &str,
+    email: Option<&str>,
+    avatar: Option<&str>,
+) -> Result<Account, rusqlite::Error> {
+    if !discord_id.bytes().all(|byte| byte.is_ascii_digit()) || discord_id.is_empty() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let base_username = sanitize_display_name(display_name);
+    let synthetic_email = format!("discord-{discord_id}@users.noreply.openefb");
+    let email = match email.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(candidate) if email_available(db, candidate)? => candidate.to_owned(),
+        _ => {
+            let mut candidate = synthetic_email;
+            for suffix in 1..=100 {
+                if email_available(db, &candidate)? {
+                    break;
+                }
+                candidate = format!("discord-{discord_id}+{suffix}@users.noreply.openefb");
+            }
+            candidate
+        }
+    };
+
+    for suffix in 0..=100 {
+        let username = if suffix == 0 {
+            base_username.clone()
+        } else {
+            format!("{} {}", base_username, suffix)
+        };
+        if !username_available(db, &username)? {
+            continue;
+        }
+        let result = db.execute(
+            "INSERT INTO accounts (username, email, password_hash, discord_id, discord_username, discord_avatar)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                username,
+                email,
+                unusable_password_hash(),
+                discord_id,
+                display_name,
+                avatar
+            ],
+        );
+        match result {
+            Ok(_) => {
+                return Ok(Account {
+                    id: db.last_insert_rowid(),
+                    username,
+                    email,
+                    is_premium: false,
+                    is_founder: false,
+                    is_developer: false,
+                    device_identity: None,
+                    discord_id: Some(discord_id.to_owned()),
+                    discord_username: Some(display_name.to_owned()),
+                    discord_avatar: avatar.map(str::to_owned),
+                });
+            }
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+        Some("could not allocate a unique username".to_owned()),
+    ))
+}
+
+/// Refreshes the Discord profile fields of an existing account on sign-in.
+pub fn update_discord_profile(
+    db: &Connection,
+    account_id: i64,
+    discord_username: &str,
+    avatar: Option<&str>,
+) -> Result<(), rusqlite::Error> {
+    db.execute(
+        "UPDATE accounts SET discord_username = ?1, discord_avatar = ?2 WHERE id = ?3",
+        rusqlite::params![discord_username, avatar, account_id],
+    )?;
+    Ok(())
+}
+
+/// Finds the local account linked to a Discord user id.
+pub fn find_account_by_discord_id(
+    db: &Connection,
+    discord_id: &str,
+) -> Result<Option<Account>, rusqlite::Error> {
+    let sql = format!("SELECT {ACCOUNT_COLUMNS} FROM accounts a WHERE a.discord_id = ?1");
+    optional_account(db.query_row(&sql, rusqlite::params![discord_id], |row| {
+        account_from_row(row, 6)
+    }))
 }
 
 /// Finds an account by its current access token.
@@ -155,31 +350,16 @@ pub fn find_account_by_access_token(
     db: &Connection,
     access_token: &str,
 ) -> Result<Option<Account>, rusqlite::Error> {
-    let row = db.query_row(
-        "SELECT a.id, a.username, a.email, a.is_premium, a.is_founder, a.is_developer,
-                 t.device_identity
-         FROM tokens t
-         JOIN accounts a ON a.id = t.account_id
-         WHERE t.access_token = ?1
-           AND CAST(t.expires_at AS INTEGER) > CAST(strftime('%s', 'now') AS INTEGER)",
-        rusqlite::params![access_token],
-        |row| {
-            Ok(Account {
-                id: row.get(0)?,
-                username: row.get(1)?,
-                email: row.get(2)?,
-                is_premium: row.get::<_, i64>(3)? != 0,
-                is_founder: row.get::<_, i64>(4)? != 0,
-                is_developer: row.get::<_, i64>(5)? != 0,
-                device_identity: row.get(6)?,
-            })
-        },
+    let sql = format!(
+        "SELECT {ACCOUNT_COLUMNS}
+          FROM tokens t
+          JOIN accounts a ON a.id = t.account_id
+          WHERE t.access_token = ?1
+            AND CAST(t.expires_at AS INTEGER) > CAST(strftime('%s', 'now') AS INTEGER)"
     );
-    match row {
-        Ok(a) => Ok(Some(a)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(e),
-    }
+    optional_account(db.query_row(&sql, rusqlite::params![access_token], |row| {
+        account_from_row(row, 6)
+    }))
 }
 
 /// Finds an account by its refresh token.
@@ -187,87 +367,16 @@ pub fn find_account_by_refresh_token(
     db: &Connection,
     refresh_token: &str,
 ) -> Result<Option<Account>, rusqlite::Error> {
-    let row = db.query_row(
-        "SELECT a.id, a.username, a.email, a.is_premium, a.is_founder, a.is_developer,
-                 t.device_identity
-         FROM tokens t
-         JOIN accounts a ON a.id = t.account_id
-         WHERE t.refresh_token = ?1
-           AND CAST(t.expires_at AS INTEGER) > CAST(strftime('%s', 'now') AS INTEGER)",
-        rusqlite::params![refresh_token],
-        |row| {
-            Ok(Account {
-                id: row.get(0)?,
-                username: row.get(1)?,
-                email: row.get(2)?,
-                is_premium: row.get::<_, i64>(3)? != 0,
-                is_founder: row.get::<_, i64>(4)? != 0,
-                is_developer: row.get::<_, i64>(5)? != 0,
-                device_identity: row.get(6)?,
-            })
-        },
+    let sql = format!(
+        "SELECT {ACCOUNT_COLUMNS}
+          FROM tokens t
+          JOIN accounts a ON a.id = t.account_id
+          WHERE t.refresh_token = ?1
+            AND CAST(t.expires_at AS INTEGER) > CAST(strftime('%s', 'now') AS INTEGER)"
     );
-    match row {
-        Ok(a) => Ok(Some(a)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// Creates a new local account.
-pub fn create_account(
-    db: &Connection,
-    username: &str,
-    email: &str,
-    password: &str,
-) -> Result<Account, rusqlite::Error> {
-    let password_hash = hash_password(password);
-    db.execute(
-        "INSERT INTO accounts (username, email, password_hash)
-         VALUES (?1, ?2, ?3)",
-        rusqlite::params![username, email, password_hash],
-    )?;
-    let id = db.last_insert_rowid();
-    Ok(Account {
-        id,
-        username: username.to_owned(),
-        email: email.to_owned(),
-        is_premium: false,
-        is_founder: false,
-        is_developer: false,
-        device_identity: None,
-    })
-}
-
-/// Verifies account credentials and returns the account if valid.
-pub fn verify_account(
-    db: &Connection,
-    username: &str,
-    password: &str,
-) -> Result<Option<Account>, rusqlite::Error> {
-    let password_hash = hash_password(password);
-    let row = db.query_row(
-        "SELECT id, username, email, is_premium, is_founder, is_developer, device_identity
-         FROM accounts
-         WHERE username = ?1 AND password_hash = ?2",
-        rusqlite::params![username, password_hash],
-        |row| {
-            Ok(Account {
-                id: row.get(0)?,
-                username: row.get(1)?,
-                email: row.get(2)?,
-                is_premium: row.get::<_, i64>(3)? != 0,
-                is_founder: row.get::<_, i64>(4)? != 0,
-                is_developer: row.get::<_, i64>(5)? != 0,
-                device_identity: row.get(6)?,
-            })
-        },
-    );
-    match row {
-        Ok(a) => Ok(Some(a)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(e),
-    }
+    optional_account(db.query_row(&sql, rusqlite::params![refresh_token], |row| {
+        account_from_row(row, 6)
+    }))
 }
 
 /// Rotates the access token of an account after validation.

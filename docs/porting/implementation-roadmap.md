@@ -37,7 +37,8 @@ are derived from the
       and the per-application private store.
 - [x] Reproduce the `Settings.json` lifecycle: startup repair, last-known-good
       backup, hourly history and atomic replacement.
-- [x] Port the OAuth callback and account/session bootstrap.
+- [x] Port the OAuth callback and account/session bootstrap (VATSIM OAuth unchanged).
+- [x] Replace password sign-in/sign-up with Discord OAuth2 sign-in.
 - [x] Integrate the installed frontend with the Rust connector.
 - [x] Port the remaining shared routes (`/efbx/simdata`, `/simdata/status`).
 - [x] Serve the encrypted navigation pack from `/efbx/navdata`.
@@ -427,6 +428,14 @@ are derived from the
         with the names of the fields of the original.
   - [x] The addresses of the service of VATSIM are configurable, so the routes
         wait for the replacement of the origin.
+- [x] Discord sign-in replaces password sign-in and sign-up.
+  - [x] `GET /oauth/discord/login` redirects to the configured Discord OAuth2
+        authorization endpoint, through `OPENEFB_CLOUD_ORIGIN`.
+  - [x] `GET /oauth/discord/callback` exchanges the Discord code with the cloud
+        service, verifies the pilot is a member of the required Discord server,
+        and saves the issued local tokens in the settings of the pilot.
+  - [x] `POST /efbx/cloud/signin` and `POST /efbx/cloud/signup` are gone; any
+        password-based route answers `410 Gone` and points at Discord sign-in.
 - [x] The name and the picture of the account.
   - [x] `POST /efbx/settings/profileimage` cuts the picture of the account to a
         square of a hundred pixels and asks the backend of efbX to keep it.

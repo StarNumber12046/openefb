@@ -1,14 +1,13 @@
 //! Account session handlers and local account management.
 //!
 //! These implement the efbX auth surface (`auth/validate.php`,
-//! `auth/refreshTokens.php`) against local accounts, plus backend-owned
-//! sign-in, sign-up and token endpoints.
+//! `auth/refreshTokens.php`) against local accounts. Accounts are provisioned
+//! through Discord OAuth2 (`discord_oauth.rs`), which replaces passwords.
 
 use crate::State;
 use axum::extract::{Query, State as AxumState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Serialize;
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -69,6 +68,7 @@ pub async fn validate(
         return Ok((StatusCode::UNAUTHORIZED, "invalid").into_response());
     };
 
+    let user_img = crate::discord_oauth::avatar_for_account(&account);
     let response = ValidateResponse {
         status: "valid".to_owned(),
         mac_ret: account.device_identity,
@@ -78,7 +78,7 @@ pub async fn validate(
         aes_code: None, // plaintext archives are served by this backend
         user_first: None,
         user_last: None,
-        user_img: None,
+        user_img,
         // This backend grants the maximum efbX entitlement to every valid
         // account. Keep the stored billing flag for account administration,
         // but report the entitlement the connector uses to gate features.
@@ -118,92 +118,6 @@ pub async fn refresh_tokens(
     Ok(serde_json::to_string(&map).unwrap().into_response())
 }
 
-/// POST /signup — creates a local account.
-pub async fn signup(
-    AxumState(state): AxumState<State>,
-    Json(payload): Json<serde_json::Value>,
-) -> Result<impl IntoResponse, Response> {
-    let username = payload
-        .get("username")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "missing username").into_response())?;
-    let email = payload
-        .get("email")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "missing email").into_response())?;
-    let password = payload
-        .get("password")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "missing password").into_response())?;
-
-    let db = state.db.lock().await;
-    let account = match crate::db::create_account(&db, username, email, password) {
-        Ok(account) => account,
-        Err(rusqlite::Error::SqliteFailure(err, _))
-            if err.code == rusqlite::ErrorCode::ConstraintViolation =>
-        {
-            return Ok((
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({ "error": "Username or email already exists." })),
-            )
-                .into_response());
-        }
-        Err(error) => return Err(internal_error(error)),
-    };
-    let tokens = issue_tokens(&db, account.id).map_err(internal_error)?;
-
-    Ok((
-        StatusCode::CREATED,
-        Json(serde_json::json!({
-            "userId": account.id,
-            "username": account.username,
-            "email": account.email,
-            "access_token": tokens.access_token,
-            "refresh_token": tokens.refresh_token,
-        })),
-    )
-        .into_response())
-}
-
-/// POST /signin — authenticates a local account and returns tokens.
-pub async fn signin(
-    AxumState(state): AxumState<State>,
-    Json(payload): Json<serde_json::Value>,
-) -> Result<impl IntoResponse, Response> {
-    let username = payload
-        .get("username")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "missing username").into_response())?;
-    let password = payload
-        .get("password")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "missing password").into_response())?;
-
-    let db = state.db.lock().await;
-    let account = crate::db::verify_account(&db, username, password).map_err(internal_error)?;
-    let Some(account) = account else {
-        return Ok((
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "Invalid username or password." })),
-        )
-            .into_response());
-    };
-
-    let tokens = issue_tokens(&db, account.id).map_err(internal_error)?;
-
-    Ok(Json(serde_json::json!({
-        "userId": account.id,
-        "access_token": tokens.access_token,
-        "refresh_token": tokens.refresh_token,
-    }))
-    .into_response())
-}
-
 /// POST /token — exchanges a refresh token for a fresh access token.
 pub async fn token(
     AxumState(state): AxumState<State>,
@@ -213,13 +127,13 @@ pub async fn token(
 }
 
 /// Tokens issued for an account.
-struct IssuedTokens {
-    access_token: String,
-    refresh_token: Option<String>,
+pub(crate) struct IssuedTokens {
+    pub(crate) access_token: String,
+    pub(crate) refresh_token: Option<String>,
 }
 
 /// Issues a new access/refresh token pair for an account.
-fn issue_tokens(
+pub(crate) fn issue_tokens(
     db: &rusqlite::Connection,
     account_id: i64,
 ) -> Result<IssuedTokens, rusqlite::Error> {

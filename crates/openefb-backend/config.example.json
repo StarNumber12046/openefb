@@ -7,5 +7,13 @@
   "local_apps": "%LOCALAPPDATA%/OpenEFB/local-apps",
   "navigraph_client_id": "",
   "navigraph_client_secret": "",
-  "windy_api_key": ""
+  "windy_api_key": "",
+  "discord_client_id": "",
+  "discord_client_secret": "",
+  "discord_redirect_uri": "",
+  "discord_authorize_url": "",
+  "discord_token_url": "",
+  "discord_user_url": "",
+  "discord_guilds_url": "",
+  "discord_required_guild_id": ""
 }
